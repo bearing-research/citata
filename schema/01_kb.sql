@@ -1,0 +1,256 @@
+-- citata content model. Target: PostgreSQL 18. Plain SQL, no ORM.
+--
+-- A corpus is a body of documents under one set of rules. A work is one document, independent of amendments.
+-- A version is the text of a work as issued or amended. A provision is one addressable piece of a version
+-- (an article, a paragraph, a numbered item): the unit that is searched and cited.
+--
+-- Controls that hold even if application code is wrong (self-test: 90_selftest.sql):
+--   * provisions and assets are never changed or deleted;
+--   * provisions can only be added to a version that is not yet confirmed;
+--   * a version's identity and source never change, and it is never deleted;
+--   * once confirmed, a version can only be given its end (effective_to, end_reason), once;
+--   * a version of a corpus with effective dates cannot be confirmed without a start date or without provisions;
+--   * two confirmed versions of one work are never in force on the same day;
+--   * the access log is insert-only.
+-- Not built yet: correcting a confirmed version's dates. The design ("Two dates, not one") wants the earlier
+-- value kept, so that needs a history table; until then such an update is refused.
+
+CREATE EXTENSION IF NOT EXISTS btree_gist;
+
+CREATE SCHEMA kb;
+
+-- ---------------------------------------------------------------------------------------------------------
+-- Corpus: this is where a deployment's content is configured. Nothing else names a particular corpus.
+-- ---------------------------------------------------------------------------------------------------------
+CREATE TABLE kb.corpus (
+    corpus_key          text PRIMARY KEY CHECK (corpus_key ~ '^[a-z][a-z0-9_]*$'),
+    title               text NOT NULL,
+    language            text NOT NULL,                  -- 'zh', 'en', ...
+    tokenizer           text NOT NULL,                  -- full-text tokeniser for this corpus, by name
+    splitter_profile    text NOT NULL,                  -- which splitter cuts its documents into provisions
+    read_rule           text NOT NULL,                  -- who may search it: 'all', or the key of a group
+    needs_confirmation  boolean NOT NULL DEFAULT true,  -- a named person confirms each version before it is live
+    has_effective_dates boolean NOT NULL DEFAULT true,  -- false for material with no "in force" notion (papers)
+    created_at          timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE kb.work (
+    work_id     bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    corpus_key  text NOT NULL REFERENCES kb.corpus,
+    cite_key    text NOT NULL UNIQUE CHECK (cite_key <> '' AND cite_key !~ '[@#[:space:]]'),  -- first part of a citation key
+    title       text NOT NULL,
+    issuer      text,
+    doc_type    text,
+    doc_number  text,                                   -- the issuer's own number, where there is one
+    attrs       jsonb NOT NULL DEFAULT '{}',            -- set by the corpus: authors, year and DOI for a paper
+    created_at  timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE kb.version (
+    version_id          bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    work_id             bigint NOT NULL REFERENCES kb.work,
+    version_date        date NOT NULL,                  -- second part of a citation key
+    promulgated_on      date,
+    effective_from      date,
+    effective_to        date,                           -- first day it no longer applies; null while no end is known
+    end_reason          text CHECK (end_reason IN ('amended', 'repealed')),
+    replaces_version_id bigint REFERENCES kb.version,
+    source_url          text,
+    source_hash         text NOT NULL CHECK (source_hash ~ '^[0-9a-f]{64}$'),   -- SHA-256 of the file as fetched
+    retrieved_at        timestamptz NOT NULL,
+    confirmed_by        text,
+    confirmed_at        timestamptz,                    -- when this deployment's knowledge base took it as fact
+    created_at          timestamptz NOT NULL DEFAULT now(),
+    UNIQUE (work_id, version_date),
+    CHECK ((confirmed_by IS NULL) = (confirmed_at IS NULL)),
+    CHECK ((end_reason IS NULL) = (effective_to IS NULL)),
+    CHECK (effective_to IS NULL OR effective_from IS NULL OR effective_to > effective_from),
+    -- Two confirmed versions of one work never overlap. Deferred, so ending the old version and confirming
+    -- the new one can happen in either order inside one transaction.
+    CONSTRAINT version_no_overlap EXCLUDE USING gist
+        (work_id WITH =, daterange(effective_from, effective_to) WITH &&)
+        WHERE (confirmed_at IS NOT NULL AND effective_from IS NOT NULL)
+        DEFERRABLE INITIALLY DEFERRED
+);
+
+CREATE TABLE kb.provision (
+    provision_id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    version_id   bigint NOT NULL REFERENCES kb.version,
+    path         text NOT NULL CHECK (path <> '' AND path !~ '[@#]'),   -- third part of a citation key; stable across versions
+    ordinal      integer NOT NULL,                      -- reading order within the version
+    heading_path text NOT NULL DEFAULT '',
+    number       text,
+    body         text NOT NULL,
+    body_hash    text NOT NULL CHECK (body_hash ~ '^[0-9a-f]{64}$'),    -- SHA-256 of body; equal hashes across versions mean unchanged text
+    attrs        jsonb NOT NULL DEFAULT '{}',           -- set by the corpus: mandatory clause, commentary, ...
+    UNIQUE (version_id, path),
+    UNIQUE (version_id, ordinal)
+);
+
+CREATE TABLE kb.asset (
+    asset_id     bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    provision_id bigint NOT NULL REFERENCES kb.provision,
+    kind         text NOT NULL CHECK (kind IN ('table', 'figure', 'formula')),
+    ordinal      integer NOT NULL,
+    caption      text,
+    content      text,                                  -- a table as structured text
+    object_hash  text CHECK (object_hash ~ '^[0-9a-f]{64}$'),           -- an image in the object store, by SHA-256
+    UNIQUE (provision_id, ordinal),
+    CHECK (content IS NOT NULL OR object_hash IS NOT NULL)
+);
+
+CREATE TABLE kb.synonym (
+    corpus_key text NOT NULL REFERENCES kb.corpus,
+    term       text NOT NULL,
+    equivalent text NOT NULL,
+    added_by   text NOT NULL,
+    added_at   timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (corpus_key, term, equivalent),
+    CHECK (term <> equivalent)
+);
+
+-- A link between two works, or between two provisions.
+CREATE TABLE kb.relation (
+    relation_id       bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    kind              text NOT NULL CHECK (kind IN ('amends', 'repeals', 'interprets', 'implements', 'cites')),
+    from_work_id      bigint REFERENCES kb.work,
+    from_provision_id bigint REFERENCES kb.provision,
+    to_work_id        bigint REFERENCES kb.work,
+    to_provision_id   bigint REFERENCES kb.provision,
+    CHECK ((from_work_id IS NULL) <> (from_provision_id IS NULL)),
+    CHECK ((to_work_id IS NULL) <> (to_provision_id IS NULL))
+);
+
+-- A link from an object in another system (a check in an audit system, a validation rule in a permit system) to the
+-- provision it rests on. The other system owns the object; this table only records the pointer.
+CREATE TABLE kb.external_link (
+    system       text NOT NULL,
+    object_kind  text NOT NULL,
+    object_id    text NOT NULL,
+    provision_id bigint NOT NULL REFERENCES kb.provision,
+    added_by     text NOT NULL,
+    added_at     timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (system, object_kind, object_id, provision_id)
+);
+
+-- Every search and every provision opened. The query text can name a client of the calling system, so this
+-- log is as sensitive as that system's own data.
+CREATE TABLE kb.access_log (
+    log_id     bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    at         timestamptz NOT NULL DEFAULT now(),
+    person     text NOT NULL,
+    session_id text,                                    -- set when an agent acts for the person
+    action     text NOT NULL,
+    detail     jsonb NOT NULL DEFAULT '{}'
+);
+
+-- ---------------------------------------------------------------------------------------------------------
+-- Controls
+-- ---------------------------------------------------------------------------------------------------------
+CREATE FUNCTION kb.refuse_change() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    RAISE EXCEPTION '%: % is not allowed on %.%', 'citata', TG_OP, TG_TABLE_SCHEMA, TG_TABLE_NAME
+        USING ERRCODE = 'restrict_violation';
+END $$;
+
+CREATE TRIGGER provision_append_only BEFORE UPDATE OR DELETE ON kb.provision
+    FOR EACH ROW EXECUTE FUNCTION kb.refuse_change();
+CREATE TRIGGER asset_append_only BEFORE UPDATE OR DELETE ON kb.asset
+    FOR EACH ROW EXECUTE FUNCTION kb.refuse_change();
+CREATE TRIGGER access_log_insert_only BEFORE UPDATE OR DELETE ON kb.access_log
+    FOR EACH ROW EXECUTE FUNCTION kb.refuse_change();
+CREATE TRIGGER version_no_delete BEFORE DELETE ON kb.version
+    FOR EACH ROW EXECUTE FUNCTION kb.refuse_change();
+
+-- Text can only be added while the version is unconfirmed.
+CREATE FUNCTION kb.guard_provision_insert() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF (SELECT confirmed_at IS NOT NULL FROM kb.version WHERE version_id = NEW.version_id FOR SHARE) THEN
+        RAISE EXCEPTION 'citata: version % is confirmed; its text is fixed', NEW.version_id
+            USING ERRCODE = 'restrict_violation';
+    END IF;
+    RETURN NEW;
+END $$;
+CREATE TRIGGER provision_only_before_confirmation BEFORE INSERT ON kb.provision
+    FOR EACH ROW EXECUTE FUNCTION kb.guard_provision_insert();
+
+CREATE FUNCTION kb.guard_asset_insert() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF (SELECT v.confirmed_at IS NOT NULL FROM kb.provision p JOIN kb.version v USING (version_id)
+         WHERE p.provision_id = NEW.provision_id) THEN
+        RAISE EXCEPTION 'citata: the version of provision % is confirmed; its content is fixed', NEW.provision_id
+            USING ERRCODE = 'restrict_violation';
+    END IF;
+    RETURN NEW;
+END $$;
+CREATE TRIGGER asset_only_before_confirmation BEFORE INSERT ON kb.asset
+    FOR EACH ROW EXECUTE FUNCTION kb.guard_asset_insert();
+
+CREATE FUNCTION kb.guard_version_update() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+    dated boolean;
+BEGIN
+    -- Identity and source never change.
+    IF (NEW.work_id, NEW.version_date, NEW.source_hash, NEW.retrieved_at, NEW.created_at)
+       IS DISTINCT FROM (OLD.work_id, OLD.version_date, OLD.source_hash, OLD.retrieved_at, OLD.created_at)
+       OR NEW.source_url IS DISTINCT FROM OLD.source_url THEN
+        RAISE EXCEPTION 'citata: the identity and source of version % cannot change', OLD.version_id
+            USING ERRCODE = 'restrict_violation';
+    END IF;
+
+    IF OLD.confirmed_at IS NULL THEN
+        IF NEW.confirmed_at IS NOT NULL THEN                    -- being confirmed now
+            SELECT c.has_effective_dates INTO dated
+              FROM kb.work w JOIN kb.corpus c USING (corpus_key) WHERE w.work_id = NEW.work_id;
+            IF dated AND NEW.effective_from IS NULL THEN
+                RAISE EXCEPTION 'citata: version % needs an effective date before it is confirmed', OLD.version_id
+                    USING ERRCODE = 'restrict_violation';
+            END IF;
+            IF NOT EXISTS (SELECT 1 FROM kb.provision WHERE version_id = OLD.version_id) THEN
+                RAISE EXCEPTION 'citata: version % has no provisions to confirm', OLD.version_id
+                    USING ERRCODE = 'restrict_violation';
+            END IF;
+        END IF;
+        RETURN NEW;                                             -- unconfirmed: dates may still be worked out
+    END IF;
+
+    -- Confirmed: the only change left is to record its end, once.
+    IF (NEW.confirmed_by, NEW.confirmed_at) IS DISTINCT FROM (OLD.confirmed_by, OLD.confirmed_at)
+       OR NEW.promulgated_on IS DISTINCT FROM OLD.promulgated_on
+       OR NEW.effective_from IS DISTINCT FROM OLD.effective_from
+       OR NEW.replaces_version_id IS DISTINCT FROM OLD.replaces_version_id
+       OR (OLD.effective_to IS NOT NULL
+           AND (NEW.effective_to IS DISTINCT FROM OLD.effective_to OR NEW.end_reason IS DISTINCT FROM OLD.end_reason)) THEN
+        RAISE EXCEPTION 'citata: version % is confirmed; only its end can be recorded, once', OLD.version_id
+            USING ERRCODE = 'restrict_violation';
+    END IF;
+    RETURN NEW;
+END $$;
+CREATE TRIGGER version_guard_update BEFORE UPDATE ON kb.version
+    FOR EACH ROW EXECUTE FUNCTION kb.guard_version_update();
+
+-- ---------------------------------------------------------------------------------------------------------
+-- What readers see
+-- ---------------------------------------------------------------------------------------------------------
+-- A version is live once confirmed, or at once in a corpus that needs no confirmation.
+CREATE VIEW kb.v_version_live AS
+SELECT v.*, w.corpus_key, w.cite_key
+  FROM kb.version v
+  JOIN kb.work w USING (work_id)
+  JOIN kb.corpus c USING (corpus_key)
+ WHERE v.confirmed_at IS NOT NULL OR NOT c.needs_confirmation;
+
+-- The provisions in force on a day, each with its citation key. A version with no start date (a corpus
+-- without effective dates) counts as in force from the start.
+CREATE FUNCTION kb.provisions_on(as_of date)
+RETURNS TABLE (provision_id bigint, citation text, corpus_key text, version_id bigint, path text,
+               heading_path text, body text)
+LANGUAGE sql STABLE AS $$
+    SELECT p.provision_id,
+           v.cite_key || '@' || to_char(v.version_date, 'YYYY-MM-DD') || '#' || p.path,
+           v.corpus_key, v.version_id, p.path, p.heading_path, p.body
+      FROM kb.provision p
+      JOIN kb.v_version_live v USING (version_id)
+     WHERE (v.effective_from IS NULL OR v.effective_from <= as_of)
+       AND (v.effective_to IS NULL OR as_of < v.effective_to)
+$$;

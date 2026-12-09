@@ -1,0 +1,123 @@
+-- Self-test of the controls in 01_kb.sql. Run on a database that holds only the schema:
+--   psql -v ON_ERROR_STOP=1 -d <db> -f schema/01_kb.sql -f schema/90_selftest.sql
+-- Everything happens in one transaction that is rolled back. The texts are invented for the test.
+
+BEGIN;
+
+CREATE FUNCTION pg_temp.must_fail(what text, stmt text) RETURNS void LANGUAGE plpgsql AS $$
+BEGIN
+    BEGIN
+        EXECUTE stmt;
+    EXCEPTION WHEN OTHERS THEN
+        RAISE NOTICE 'ok, refused: % (%)', what, SQLERRM;
+        RETURN;
+    END;
+    RAISE EXCEPTION 'SELF-TEST FAILED, not refused: %', what;
+END $$;
+
+CREATE FUNCTION pg_temp.must_be(what text, got bigint, want bigint) RETURNS void LANGUAGE plpgsql AS $$
+BEGIN
+    IF got IS DISTINCT FROM want THEN
+        RAISE EXCEPTION 'SELF-TEST FAILED: % (got %, want %)', what, got, want;
+    END IF;
+    RAISE NOTICE 'ok: %', what;
+END $$;
+
+INSERT INTO kb.corpus (corpus_key, title, language, tokenizer, splitter_profile, read_rule)
+VALUES ('law', 'Test laws', 'zh', 'jieba', 'legal_zh', 'all');
+INSERT INTO kb.corpus (corpus_key, title, language, tokenizer, splitter_profile, read_rule, needs_confirmation, has_effective_dates)
+VALUES ('paper', 'Test papers', 'en', 'default', 'sections', 'all', false, false);
+
+INSERT INTO kb.work (corpus_key, cite_key, title) VALUES ('law', 'TESTLAW', '测试法');
+INSERT INTO kb.work (corpus_key, cite_key, title) VALUES ('paper', 'TESTPAPER', 'A test paper');
+
+SELECT pg_temp.must_fail('a cite key with @',
+    $$INSERT INTO kb.work (corpus_key, cite_key, title) VALUES ('law', 'BAD@KEY', 'x')$$);
+
+-- Version 1 of the law, with two provisions.
+INSERT INTO kb.version (work_id, version_date, source_hash, retrieved_at)
+SELECT work_id, DATE '2020-01-01', repeat('a', 64), now() FROM kb.work WHERE cite_key = 'TESTLAW';
+
+INSERT INTO kb.provision (version_id, path, ordinal, body, body_hash)
+SELECT version_id, '第一条', 1, '为了测试，制定本法。', repeat('1', 64) FROM kb.version WHERE version_date = DATE '2020-01-01';
+INSERT INTO kb.provision (version_id, path, ordinal, body, body_hash)
+SELECT version_id, '第二条', 2, '本法自2020年3月1日起施行。', repeat('2', 64) FROM kb.version WHERE version_date = DATE '2020-01-01';
+
+SELECT pg_temp.must_be('an unconfirmed version is not visible',
+    (SELECT count(*) FROM kb.provisions_on(DATE '2021-06-30')), 0);
+
+SELECT pg_temp.must_fail('confirming without an effective date',
+    $$UPDATE kb.version SET confirmed_by = 'librarian', confirmed_at = now() WHERE version_date = DATE '2020-01-01'$$);
+
+UPDATE kb.version SET effective_from = DATE '2020-03-01', confirmed_by = 'librarian', confirmed_at = now()
+ WHERE version_date = DATE '2020-01-01';
+
+SELECT pg_temp.must_be('the confirmed version is visible on a day it is in force',
+    (SELECT count(*) FROM kb.provisions_on(DATE '2021-06-30')), 2);
+SELECT pg_temp.must_be('and not before it takes effect',
+    (SELECT count(*) FROM kb.provisions_on(DATE '2020-02-01')), 0);
+SELECT pg_temp.must_be('the citation key reads work@date#path',
+    (SELECT count(*) FROM kb.provisions_on(DATE '2021-06-30') WHERE citation = 'TESTLAW@2020-01-01#第一条'), 1);
+
+SELECT pg_temp.must_fail('changing a provision',
+    $$UPDATE kb.provision SET body = 'changed' WHERE path = '第一条'$$);
+SELECT pg_temp.must_fail('deleting a provision',
+    $$DELETE FROM kb.provision WHERE path = '第一条'$$);
+SELECT pg_temp.must_fail('adding a provision to a confirmed version',
+    $$INSERT INTO kb.provision (version_id, path, ordinal, body, body_hash)
+      SELECT version_id, '第三条', 3, 'x', repeat('3', 64) FROM kb.version WHERE version_date = DATE '2020-01-01'$$);
+SELECT pg_temp.must_fail('adding an asset to a confirmed version',
+    $$INSERT INTO kb.asset (provision_id, kind, ordinal, content)
+      SELECT provision_id, 'table', 1, 'x' FROM kb.provision WHERE path = '第一条'$$);
+SELECT pg_temp.must_fail('changing a confirmed version''s effective date',
+    $$UPDATE kb.version SET effective_from = DATE '2020-04-01' WHERE version_date = DATE '2020-01-01'$$);
+SELECT pg_temp.must_fail('changing a version''s source hash',
+    $$UPDATE kb.version SET source_hash = repeat('b', 64) WHERE version_date = DATE '2020-01-01'$$);
+SELECT pg_temp.must_fail('unconfirming a version',
+    $$UPDATE kb.version SET confirmed_by = NULL, confirmed_at = NULL WHERE version_date = DATE '2020-01-01'$$);
+SELECT pg_temp.must_fail('deleting a version',
+    $$DELETE FROM kb.version WHERE version_date = DATE '2020-01-01'$$);
+
+-- Version 2 amends the law. It cannot be confirmed while version 1 is still open-ended.
+INSERT INTO kb.version (work_id, version_date, effective_from, source_hash, retrieved_at, replaces_version_id)
+SELECT w.work_id, DATE '2024-01-01', DATE '2024-07-01', repeat('c', 64), now(), v.version_id
+  FROM kb.work w JOIN kb.version v USING (work_id) WHERE w.cite_key = 'TESTLAW';
+INSERT INTO kb.provision (version_id, path, ordinal, body, body_hash)
+SELECT version_id, '第一条', 1, '为了更好地测试，制定本法。', repeat('4', 64) FROM kb.version WHERE version_date = DATE '2024-01-01';
+
+SELECT pg_temp.must_fail('two confirmed versions in force on the same day',
+    $$UPDATE kb.version SET confirmed_by = 'librarian', confirmed_at = now() WHERE version_date = DATE '2024-01-01';
+      SET CONSTRAINTS kb.version_no_overlap IMMEDIATE$$);
+SET CONSTRAINTS kb.version_no_overlap DEFERRED;
+
+-- The right way: end the old version and confirm the new one together, in either order.
+UPDATE kb.version SET confirmed_by = 'librarian', confirmed_at = now() WHERE version_date = DATE '2024-01-01';
+UPDATE kb.version SET effective_to = DATE '2024-07-01', end_reason = 'amended' WHERE version_date = DATE '2020-01-01';
+SET CONSTRAINTS kb.version_no_overlap IMMEDIATE;
+SET CONSTRAINTS kb.version_no_overlap DEFERRED;
+
+SELECT pg_temp.must_be('the day before the amendment shows the old text',
+    (SELECT count(*) FROM kb.provisions_on(DATE '2024-06-30') WHERE citation = 'TESTLAW@2020-01-01#第一条'), 1);
+SELECT pg_temp.must_be('the day of the amendment shows the new text only',
+    (SELECT count(*) FROM kb.provisions_on(DATE '2024-07-01') WHERE citation LIKE 'TESTLAW@2020%'), 0);
+SELECT pg_temp.must_be('and the new text is there',
+    (SELECT count(*) FROM kb.provisions_on(DATE '2024-07-01') WHERE citation = 'TESTLAW@2024-01-01#第一条'), 1);
+SELECT pg_temp.must_fail('recording a version''s end a second time',
+    $$UPDATE kb.version SET effective_to = DATE '2025-01-01' WHERE version_date = DATE '2020-01-01'$$);
+
+-- A corpus without confirmation or effective dates: live as soon as it is loaded.
+INSERT INTO kb.version (work_id, version_date, source_hash, retrieved_at)
+SELECT work_id, DATE '2023-05-01', repeat('d', 64), now() FROM kb.work WHERE cite_key = 'TESTPAPER';
+INSERT INTO kb.provision (version_id, path, ordinal, body, body_hash)
+SELECT version_id, '1/p1', 1, 'An invented first paragraph.', repeat('5', 64) FROM kb.version WHERE version_date = DATE '2023-05-01';
+SELECT pg_temp.must_be('a paper is visible without confirmation or dates',
+    (SELECT count(*) FROM kb.provisions_on(DATE '2024-07-01') WHERE corpus_key = 'paper'), 1);
+
+-- The access log is insert-only.
+INSERT INTO kb.access_log (person, action) VALUES ('tester', 'kb_search');
+SELECT pg_temp.must_fail('changing the access log', $$UPDATE kb.access_log SET person = 'someone else'$$);
+SELECT pg_temp.must_fail('deleting from the access log', $$DELETE FROM kb.access_log$$);
+
+ROLLBACK;
+
+\echo 'Self-test finished: every check above passed.'
