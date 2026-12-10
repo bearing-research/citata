@@ -16,7 +16,7 @@
 <td>{{ v.replaces or '' }}</td><td class=small>{{ v.confirmed_by or '' }}{% if v.confirmed_at %} {{ v.confirmed_at.date() }}{% endif %}</td>
 <td>{{ v.provisions }}</td><td class="{{ 'no' if v.indexed != v.provisions }}">{{ v.indexed }}</td>
 <td class=small><span class=mono title="{{ v.source_hash }}">{{ v.source_hash[:12] }}</span> {{ v.source_type }}
-{% if v.source_url %}<br><a href="{{ v.source_url }}" rel=noreferrer>{{ v.source_url | truncate(40) }}</a>{% endif %}</td>
+{% if v.source_url %}<br>{% if v.source_url.startswith(('http://', 'https://')) %}<a href="{{ v.source_url }}" rel=noreferrer>{{ v.source_url | truncate(40) }}</a>{% else %}{{ v.source_url | truncate(60) }}{% endif %}{% endif %}</td>
 <td class=small>{% if v.changes %}<a href="{{ href('/browse/diff', key=work.cite_key, old=loop.previtem.version_date, new=v.version_date) }}">
 {{ v.changes.changed }} changed, {{ v.changes.moved }} moved, {{ v.changes.added }} added, {{ v.changes.removed }} removed</a>{% endif %}</td></tr>
 {% endfor %}</table>

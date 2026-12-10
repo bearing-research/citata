@@ -164,6 +164,32 @@ def test_a_provision_not_in_the_index(empty_db, law_conn, load_dam, monkeypatch)
     assert '<td class="no">' in c.get("/browse", headers=h).text  # indexed differs from stored
 
 
+def test_a_tokenizer_this_database_cannot_search(empty_db, law_conn, load_dam, monkeypatch):
+    """The corpus's tokenizer was changed by hand to one with no index here: the pages say so."""
+    url = "javascript:alert(1)"
+    load_dam(law_conn, "law_v1.txt", dt.date(2024, 12, 1), effective_from=dt.date(2025, 1, 1), source_url=url)
+    load.confirm(law_conn, "DAM", dt.date(2024, 12, 1), "librarian")
+    law_conn.execute("UPDATE kb.corpus SET tokenizer = 'pdb:jieba' WHERE corpus_key = 'law'")
+    pid = law_conn.execute("SELECT provision_id FROM kb.provision WHERE path = '第四条'").fetchone()["provision_id"]
+    monkeypatch.setenv("CITATA_DSN", empty_db)
+    monkeypatch.setenv("CITATA_BROWSE_GROUP", "all")
+    c, h = TestClient(app()), {"X-Remote-User": "librarian"}
+    said = "no index for the tokenizer"
+    for path, params in (
+        ("/browse/provision", {"id": pid}),
+        ("/browse/version", {"key": "DAM", "date": "2024-12-01"}),
+        ("/browse/search", {"q": "移交", "pid": pid, "as_of": "2025-06-30"}),
+        ("/browse/search", {"q": "移交", "as_of": "2025-06-30"}),
+    ):
+        page = c.get(path, params=params, headers=h)
+        assert page.status_code == 200 and said in page.text, path
+    # The rows left in the other index do not count as indexed.
+    assert '<td class="no">0</td>' in c.get("/browse", headers=h).text
+    # A source URL that is not a web address is shown, not linked.
+    page = c.get("/browse/work", params={"key": "DAM"}, headers=h).text
+    assert url in page and f'href="{url}"' not in page
+
+
 def test_browsing_is_logged(browser, kb):
     browser.get("/browse/work", params={"key": "DAM"}, headers={**H, "X-Remote-User": "logged-person"})
     with connect(kb) as conn:

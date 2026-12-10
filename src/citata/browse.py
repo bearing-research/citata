@@ -98,16 +98,14 @@ class Browser:
 
     def _versions(self, w: dict) -> list[dict]:
         """Every version of a work, drafts included, oldest first, each with `live` and `status`."""
-        st = self._search_text()
         rows = self.conn.execute(
-            f"""SELECT v.*, (v.confirmed_at IS NOT NULL OR NOT %s) AS live,
+            f"""SELECT v.*, (v.confirmed_at IS NOT NULL OR NOT %(nc)s) AS live,
                       (SELECT version_date FROM kb.version r WHERE r.version_id = v.replaces_version_id) AS replaces,
                       (SELECT count(*) FROM kb.provision p WHERE p.version_id = v.version_id) AS provisions,
                       (SELECT count(*) FROM kb.provision p WHERE p.version_id = v.version_id
-                          AND p.provision_id IN (SELECT provision_id FROM kb.search_doc
-                                                 UNION ALL SELECT provision_id FROM {st})) AS indexed
-                 FROM kb.version v WHERE v.work_id = %s ORDER BY v.version_date""",
-            (w["needs_confirmation"], w["work_id"]),
+                          AND {self._indexed("%(tok)s")}) AS indexed
+                 FROM kb.version v WHERE v.work_id = %(w)s ORDER BY v.version_date""",
+            {"nc": w["needs_confirmation"], "w": w["work_id"], "tok": w["tokenizer"]},
         ).fetchall()
         for v in rows:
             v["status"] = self.svc._status(w, v, self.s.as_of) if v["live"] else "draft (not confirmed)"
@@ -120,29 +118,36 @@ class Browser:
             raise NotFound(f"{w['cite_key']} has no version dated {version_date}")
         return v
 
-    def _search_text(self) -> str:
-        """kb.search_text where the ParadeDB index is installed, else an empty stand-in."""
+    def _indexed(self, tokenizer: str) -> str:
+        """SQL: is provision `p` in the index its corpus searches? `tokenizer` is an SQL expression for the
+        corpus's tokenizer. A row left in the other index, or made for an earlier tokenizer, does not count."""
         has = self.conn.execute("SELECT to_regclass('kb.search_text') IS NOT NULL AS h").fetchone()["h"]
-        return "kb.search_text" if has else "(SELECT NULL::bigint AS provision_id WHERE false)"
+        bm25 = "EXISTS (SELECT 1 FROM kb.search_text s WHERE s.provision_id = p.provision_id)" if has else "false"
+        return f"""(CASE WHEN starts_with({tokenizer}, 'pdb:') THEN {bm25}
+                         ELSE EXISTS (SELECT 1 FROM kb.search_doc d
+                                       WHERE d.provision_id = p.provision_id AND d.tokenizer = {tokenizer}) END)"""
 
-    def _provisions(self, version_id: int) -> list[dict]:
-        st = self._search_text()
+    def _index_problem(self, tokenizer: str) -> str | None:
+        """Why this database cannot search a corpus with this tokenizer, or None if it can."""
+        if tokenizer in fts.known_tokenizers(self.conn.cursor()):
+            return None
+        return f"this database has no index for the tokenizer {tokenizer!r}; searches of the corpus find nothing"
+
+    def _provisions(self, version_id: int, tokenizer: str) -> list[dict]:
         return self.conn.execute(
             f"""SELECT p.*,
                       (SELECT count(*) FROM kb.asset a WHERE a.provision_id = p.provision_id) AS assets,
                       (SELECT count(*) FROM kb.relation r
                         WHERE p.provision_id IN (r.from_provision_id, r.to_provision_id)) AS relations,
                       (SELECT count(*) FROM kb.external_link l WHERE l.provision_id = p.provision_id) AS links,
-                      p.provision_id IN (SELECT provision_id FROM kb.search_doc
-                                         UNION ALL SELECT provision_id FROM {st}) AS indexed
-                 FROM kb.provision p WHERE p.version_id = %s ORDER BY p.ordinal""",
-            (version_id,),
+                      {self._indexed("%(tok)s")} AS indexed
+                 FROM kb.provision p WHERE p.version_id = %(v)s ORDER BY p.ordinal""",
+            {"v": version_id, "tok": tokenizer},
         ).fetchall()
 
     # ------------------------------------------------------------------------------------------------- pages
     def corpora(self) -> list[dict]:
         self._log("corpora")
-        st = self._search_text()
         return self.conn.execute(
             f"""SELECT c.*,
                       (SELECT count(*) FROM kb.work w WHERE w.corpus_key = c.corpus_key) AS works,
@@ -153,10 +158,9 @@ class Browser:
                           AS drafts,
                       (SELECT count(*) FROM kb.provision p JOIN kb.version v USING (version_id)
                          JOIN kb.work w USING (work_id) WHERE w.corpus_key = c.corpus_key) AS provisions,
-                      (SELECT count(*) FROM kb.search_doc d WHERE d.corpus_key = c.corpus_key)
-                    + (SELECT count(*) FROM {st} s JOIN kb.provision p USING (provision_id)
-                         JOIN kb.version v USING (version_id) JOIN kb.work w USING (work_id)
-                        WHERE w.corpus_key = c.corpus_key) AS indexed,
+                      (SELECT count(*) FROM kb.provision p JOIN kb.version v USING (version_id)
+                         JOIN kb.work w USING (work_id)
+                        WHERE w.corpus_key = c.corpus_key AND {self._indexed("c.tokenizer")}) AS indexed,
                       (SELECT count(*) FROM kb.synonym s WHERE s.corpus_key = c.corpus_key) AS synonyms
                  FROM kb.corpus c WHERE c.corpus_key = ANY(%s) ORDER BY c.corpus_key""",
             (self.svc._readable(),),
@@ -205,11 +209,18 @@ class Browser:
         w = self._work(cite_key)
         v = self._version(w, version_date)
         self._log("version", version=f"{cite_key}@{version_date}")
-        provisions = self._provisions(v["version_id"])
+        provisions = self._provisions(v["version_id"], w["tokenizer"])
+        problem = self._index_problem(w["tokenizer"])
         for p in provisions:
             p["citation"] = _citation({**w, **v, "path": p["path"]})
-            p["limit"] = fts.phrase_limit(w["tokenizer"], p["heading_path"], p["body"])
-        out = {"work": w, "version": v, "provisions": provisions, "outline": outline(provisions)}
+            p["limit"] = None if problem else fts.phrase_limit(w["tokenizer"], p["heading_path"], p["body"])
+        out = {
+            "work": w,
+            "version": v,
+            "provisions": provisions,
+            "outline": outline(provisions),
+            "index_problem": problem,
+        }
         try:
             data = objstore.get(v["source_hash"])
         except objstore.ObjectError as e:
@@ -324,6 +335,7 @@ class Browser:
             "SELECT kind, ordinal, caption, content, object_hash FROM kb.asset WHERE provision_id = %s ORDER BY ordinal",
             (provision_id,),
         ).fetchall()
+        problem = self._index_problem(w["tokenizer"])
         return {
             "work": w,
             "version": v,
@@ -335,8 +347,9 @@ class Browser:
             "relations": relations,
             "links": links,
             "elsewhere": elsewhere,
-            "index": fts.indexed(self.conn.cursor(), w["tokenizer"], provision_id),
-            "limit": fts.phrase_limit(w["tokenizer"], p["heading_path"], p["body"]),
+            "index_problem": problem,
+            "index": None if problem else fts.indexed(self.conn.cursor(), w["tokenizer"], provision_id),
+            "limit": None if problem else fts.phrase_limit(w["tokenizer"], p["heading_path"], p["body"]),
         }
 
     def _other(self, work_id: int | None, provision_id: int | None, readable: list[str]) -> dict | None:
@@ -424,6 +437,11 @@ class Browser:
         for ck in corpora:
             c = self._corpus(ck)
             entry: dict = {"corpus": c}
+            problem = self._index_problem(c["tokenizer"])
+            if problem:  # nothing below can run: there is no index to ask
+                entry["problem"] = problem
+                out.append(entry)
+                continue
             try:
                 terms, sql, params = fts.plan(cur, ck, c["tokenizer"], query, self.s.as_of, {}, limit)
                 entry["terms"] = [

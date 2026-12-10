@@ -18,6 +18,7 @@
 <p><strong>View:</strong>
 {% if view == 'source' %}<a href="{{ href('/browse/version', key=work.cite_key, date=version.version_date) }}">provisions</a> · source and split
 {% else %}provisions · <a href="{{ href('/browse/version', key=work.cite_key, date=version.version_date, view='source') }}">source and split</a>{% endif %}</p>
+{% if index_problem %}<p class=bad>Search index: {{ index_problem }}</p>{% endif %}
 {% if source_problem %}<p class=bad>Source file: {{ source_problem }}</p>{% endif %}
 {% if source %}
 {% if source.problems %}<div class=bad><strong>The file fails its profile's checks now:</strong><ul>{% for x in source.problems %}<li>{{ x }}</li>{% endfor %}</ul></div>{% endif %}

@@ -301,11 +301,13 @@ def query_tokens(cur, tokenizer: str, text: str) -> dict:
 
 
 def indexed(cur, tokenizer: str, provision_id: int) -> dict | None:
-    """What the index holds for one provision, None if it is not indexed: `tsvector` (lexemes with positions;
+    """What the index holds for one provision, None if it is not indexed for this tokenizer: `tsvector` (lexemes with positions;
     weight A is the heading path) for the tsvector index, `heading` and `body` tokens for ParadeDB."""
     if backend(tokenizer) != "pdb":
         cur.execute(
-            "SELECT tokenizer, tsv::text AS tsv, indexed_at FROM kb.search_doc WHERE provision_id = %s", (provision_id,)
+            """SELECT tokenizer, tsv::text AS tsv, indexed_at FROM kb.search_doc
+                WHERE provision_id = %s AND tokenizer = %s""",  # a row made for an earlier tokenizer is not searched
+            (provision_id, tokenizer),
         )
         r = cur.fetchone()
         return None if r is None else {"tokenizer": r["tokenizer"], "tsvector": r["tsv"], "indexed_at": r["indexed_at"]}

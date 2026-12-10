@@ -39,7 +39,8 @@
 {% else %}<p class=muted>The work has no other version.</p>{% endif %}
 <h2>Search index</h2>
 {% if limit %}<p class=bad>{{ limit }}</p>{% endif %}
-{% if index is none %}<p class=bad>Not indexed: searches cannot find it. Run <code>citata reindex</code>.</p>
+{% if index_problem %}<p class=bad>{{ index_problem }}</p>
+{% elif index is none %}<p class=bad>Not indexed: searches cannot find it. Run <code>citata reindex</code>.</p>
 {% elif index.tsvector is defined %}<p class=small>Tokenizer <code>{{ index.tokenizer }}</code> · indexed {{ index.indexed_at }} · weight A is the heading path, D the body</p><pre class=mono>{{ index.tsvector }}</pre>
 {% else %}<p class=small>Tokenizer <code>{{ index.tokenizer }}</code> · indexed {{ index.indexed_at }}</p>
 <p><strong>Heading path tokens</strong></p><pre class=mono>{{ index.heading | join(' | ') }}</pre>
