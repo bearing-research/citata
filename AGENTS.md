@@ -59,7 +59,7 @@ The command line is `uv run citata --help`; the README has a walk-through. CI ru
 
 ## Conventions
 
-- Python is managed with uv; dependencies in `pyproject.toml`, pinned in `uv.lock`. The build backend is `uv_build`. Development tools (pytest, pre-commit, ruff, ty, httpx) are in the `dev` group. `.python-version` is 3.14; the code supports 3.10+.
+- Python is managed with uv; dependencies in `pyproject.toml`, pinned in `uv.lock`. The build backend is `uv_build`. Development tools (pytest, pre-commit, ruff, ty, httpx) are in the `dev` group. `.python-version` is 3.14; the code supports 3.12+ (`requires-python`).
 - `pre-commit run --all-files` must pass; all linting goes through it, locally and in CI. Absolute imports only.
 - The read API is FastAPI. Every route calls the same `Service` method as an MCP tool; do not put logic in a route. Nothing may load from a CDN.
 - The command line is Typer (`src/citata/cli.py`), one function per command with `Annotated` options; it only parses arguments and calls `load`, `db`, `split` or the servers. A refused load exits 2, a failed `check` exits 1. Tests run it with `typer.testing.CliRunner` (`tests/test_cli.py`).

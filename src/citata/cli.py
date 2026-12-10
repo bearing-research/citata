@@ -30,12 +30,12 @@ corpus_app = typer.Typer(help="Manage corpora.", no_args_is_help=True)
 app.add_typer(corpus_app, name="corpus")
 
 
-class Reason(str, enum.Enum):
+class Reason(enum.StrEnum):
     amended = "amended"
     repealed = "repealed"
 
 
-class RelationKind(str, enum.Enum):
+class RelationKind(enum.StrEnum):
     amends = "amends"
     repeals = "repeals"
     interprets = "interprets"

@@ -120,7 +120,7 @@ def load_version(
                 prev["version_id"] if prev else None,
                 source_url,
                 h,
-                retrieved_at or dt.datetime.now(dt.timezone.utc),
+                retrieved_at or dt.datetime.now(dt.UTC),
             ),
         ).fetchone()
         for i, s in enumerate(result.provisions, 1):
