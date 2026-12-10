@@ -13,7 +13,8 @@ from __future__ import annotations
 import re
 import unicodedata
 
-RE_CJK = re.compile(r"[぀-ヿ㐀-䶿一-鿿가-힯豈-﫿]+")
+# Kana, 〇, CJK unified ideographs (extension A, and B onward: U+20000..U+323AF), hangul, compatibility ideographs.
+RE_CJK = re.compile(r"[\u3040-\u30ff\u3007\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff\U00020000-\U000323af]+")
 RE_WORD = re.compile(r"[0-9A-Za-zÀ-ɏ]+(?:[.'][0-9A-Za-zÀ-ɏ]+)*")
 RE_RUN = re.compile(RE_CJK.pattern + "|" + RE_WORD.pattern)
 

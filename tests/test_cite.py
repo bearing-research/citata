@@ -36,6 +36,9 @@ def test_not_a_citation(text):
 def test_bigrams():
     assert runs("电子档案 GB50016") == [["电子", "子档", "档案"], ["gb50016"]]
     assert runs("税") == [["税"]]
+    # 〇 and ideographs beyond the basic block (extension B, U+20000 onward) stay inside their run.
+    assert runs("二〇二〇年") == [["二〇", "〇二", "二〇", "〇年"]]
+    assert runs("\U00020000字") == [["\U00020000字"]]
 
 
 def test_tsquery_quotes_and_synonyms():

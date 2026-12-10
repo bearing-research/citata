@@ -45,14 +45,18 @@ def _citation(row: dict) -> str:
     return f"{row['cite_key']}@{row['version_date'].isoformat()}#{row['path']}"
 
 
-def _status(v: dict, as_of: dt.date) -> str:
-    if v.get("effective_from") and as_of < v["effective_from"]:
-        return "not yet in force"
+def _status(v: dict, as_of: dt.date, in_force: bool) -> str:
+    """A version's status on a day. `in_force` is whether `kb.versions_on(as_of)` returns it, the one rule for
+    which version is in force (an undated version in a dated corpus counts from its version date; where several
+    are open, the latest)."""
+    if in_force:
+        dated = v.get("has_effective_dates", True)
+        return "in force (no start date)" if dated and not v.get("effective_from") else "in force"
     if v.get("effective_to") and as_of >= v["effective_to"]:
         return "repealed" if v["end_reason"] == "repealed" else "superseded"
-    return (
-        "in force" if v.get("effective_from") or not v.get("has_effective_dates", True) else "in force (no start date)"
-    )
+    if v.get("has_effective_dates", True) and as_of < (v.get("effective_from") or v["version_date"]):
+        return "not yet in force"
+    return "superseded"
 
 
 def _d(x):
@@ -137,6 +141,17 @@ class Service:
                 return work, v, p, c.path[cut:]
         raise NotFound(f"{work['cite_key']}@{v['version_date']} has no provision {c.path_str}")
 
+    def _in_force(self, v: dict, on: dt.date) -> bool:
+        return (
+            self.conn.execute(
+                "SELECT 1 FROM kb.versions_on(%s) WHERE version_id = %s", (on, v["version_id"])
+            ).fetchone()
+            is not None
+        )
+
+    def _status(self, work: dict, v: dict, on: dt.date) -> str:
+        return _status({**v, "has_effective_dates": work["has_effective_dates"]}, on, self._in_force(v, on))
+
     def _version_info(self, work: dict, v: dict) -> dict:
         return {
             "version_date": _d(v["version_date"]),
@@ -145,7 +160,7 @@ class Service:
             "effective_to": _d(v["effective_to"]),
             "end_reason": v["end_reason"],
             "confirmed_by": v["confirmed_by"],
-            "status_on_as_of": _status({**v, "has_effective_dates": work["has_effective_dates"]}, self.s.as_of),
+            "status_on_as_of": self._status(work, v, self.s.as_of),
             "source_url": v["source_url"],
             "source_hash": v["source_hash"],
             "source_type": v["source_type"],
@@ -358,9 +373,12 @@ class Service:
                 return None
             return {"target": _citation(r), "title": r["title"]}
         r = self.conn.execute(
-            "SELECT cite_key, title, corpus_key FROM kb.work WHERE work_id = %s", (work_id,)
+            """SELECT w.cite_key, w.title, w.corpus_key FROM kb.work w
+                WHERE w.work_id = %s AND EXISTS (SELECT 1 FROM kb.v_version_live v WHERE v.work_id = w.work_id)""",
+            (work_id,),
         ).fetchone()
-        return None if r["corpus_key"] not in readable else {"target": r["cite_key"], "title": r["title"]}
+        # A work with no published version is left out too.
+        return None if r is None or r["corpus_key"] not in readable else {"target": r["cite_key"], "title": r["title"]}
 
     def source(self, ref: str) -> dict:
         """The original file of the version a reference resolves to, checked against its hash. Not an MCP tool:
@@ -395,13 +413,15 @@ class Service:
             problem = f"{_citation({**work, **v, 'path': p['path']})} has no {'/'.join(pin)}"
             self.log("check", {"ref": ref, "resolves": False})
             return {"resolves": False, "problem": problem}
-        out: dict = {"resolves": p is not None, "citation": _citation({**work, **v, "path": p["path"]}) if p else None}
+        if p is None:
+            problem = f"{work['cite_key']}@{v['version_date']} names a work or version, not a provision"
+            self.log("check", {"ref": ref, "resolves": False})
+            return {"resolves": False, "problem": problem}
+        out: dict = {"resolves": True, "citation": _citation({**work, **v, "path": p["path"]})}
         if text is not None and quote:
             out["quote_found"] = _squash(quote) in _squash(text)
         if on:
-            out["in_force_on"] = _status({**v, "has_effective_dates": work["has_effective_dates"]}, on).startswith(
-                "in force"
-            )
+            out["in_force_on"] = self._in_force(v, on)
         self.log("check", {"ref": ref, **{k: out[k] for k in out if k != "citation"}})
         return out
 

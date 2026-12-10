@@ -1,10 +1,12 @@
--- Built-in full-text search: one row per provision, its text and heading path cut by the corpus's tokeniser
--- (src/citata/tokenize.py) into a tsvector. The tokeniser runs in the application, the same code for the
--- index and the query, so no text search extension is needed.
+-- Built-in full-text search: one row per provision of a corpus whose tokenizer is `pg:<config>` or `cjk_bigram`,
+-- its text and heading path as a tsvector. For `pg:<config>` PostgreSQL makes the tsvector with that text search
+-- configuration (to_tsvector); for `cjk_bigram` the application cuts the text (src/citata/tokenize.py), the same
+-- code for the index and the query, so no text search extension is needed. Corpora whose tokenizer is
+-- `pdb:<name>` are indexed by ParadeDB pg_search instead, in the optional pg_search.sql, which runs after this
+-- file and does not replace it. src/citata/search.py is the only module that reads or writes either.
 --
 -- This table is derived data, not content: it can be emptied and rebuilt at any time (`citata reindex`), so it
--- is not append-only. A deployment that uses ParadeDB pg_search instead replaces this file and
--- src/citata/search.py; nothing else touches it.
+-- is not append-only.
 
 CREATE TABLE kb.search_doc (
     provision_id bigint PRIMARY KEY REFERENCES kb.provision,

@@ -19,7 +19,7 @@ import typer
 
 from citata import load, objstore
 from citata.db import connect, install_schema
-from citata.split import split
+from citata.split import UnknownProfile, split
 
 app = typer.Typer(
     name="citata",
@@ -71,7 +71,7 @@ def _refusals() -> Generator[None, None, None]:
         if e.diag.message_detail:
             typer.echo(f"  {e.diag.message_detail}", err=True)
         raise typer.Exit(2) from None
-    except KeyError as e:  # an unknown splitter profile
+    except UnknownProfile as e:
         typer.echo(f"refused: {e.args[0]}", err=True)
         raise typer.Exit(2) from None
     except (objstore.ObjectError, OSError) as e:  # the object store: a damaged copy, no space, no permission

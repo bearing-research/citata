@@ -155,6 +155,9 @@ def test_check_quote(svc):
     assert s.check_quote("DAM@2024-12-01#第四条", "三十日", dt.date(2026, 8, 1))["in_force_on"] is False
     assert s.check_quote("DAM#第三条", "不存在", None)["quote_found"] is False
     assert s.check_quote("DAM#第九十条", None, None)["resolves"] is False
+    # A reference to a work or version, not a provision, says so.
+    r = s.check_quote("DAM@2024-12-01", "档案", None)
+    assert r["resolves"] is False and "not a provision" in r["problem"]
     # An article that exists with a paragraph that does not is not a citation that resolves.
     r = s.check_quote("DAM@2024-12-01#第三条第九款", None, None)
     assert r["resolves"] is False and "第九款" in r["problem"]
@@ -243,6 +246,16 @@ def test_a_dated_version_without_a_start_date_counts_from_its_version_date(conn,
     assert service(conn, dt.date(2025, 7, 1)).kb_get(f"G1#{path}")["citation"] == f"G1@2025-06-01#{path}"
     with pytest.raises(NotFound):
         service(conn, dt.date(2024, 12, 1)).kb_get(f"G1#{path}")
+    # Status follows the same rule: the older version is superseded, not "in force", and neither was in force
+    # before it was issued.
+    statuses = {
+        v["version_date"]: v["status_on_as_of"]
+        for v in service(conn, dt.date(2026, 1, 1)).kb_versions("G1")["versions"]
+    }
+    assert statuses == {"2025-01-01": "superseded", "2025-06-01": "in force (no start date)"}
+    s = service(conn, dt.date(2026, 1, 1))
+    assert s.check_quote(f"G1@2025-01-01#{path}", None, dt.date(2024, 12, 1))["in_force_on"] is False
+    assert s.check_quote(f"G1@2025-01-01#{path}", None, dt.date(2025, 3, 1))["in_force_on"] is True
 
 
 def test_related_leaves_out_unpublished_versions(law_conn, load_dam, texts, service):
@@ -251,10 +264,13 @@ def test_related_leaves_out_unpublished_versions(law_conn, load_dam, texts, serv
     load.confirm(law_conn, "WH1", dt.date(2025, 3, 1), "librarian", effective_from=dt.date(2025, 6, 1))
     load_dam(law_conn)
     load.add_relation(law_conn, "interprets", "WH1@2025-03-01#3.1.2", "DAM@2024-12-01#第六条")  # DAM unconfirmed
+    load.add_relation(law_conn, "cites", "WH1", "DAM")  # work to work: DAM has no published version yet
     s = service(law_conn, dt.date(2025, 7, 1))
     assert s.kb_related("WH1#3.1.2")["relations"] == []
+    assert s.kb_related("WH1")["relations"] == []
     load.confirm(law_conn, "DAM", dt.date(2024, 12, 1), "librarian", effective_from=dt.date(2025, 1, 1))
     assert s.kb_related("WH1#3.1.2")["relations"][0]["target"] == "DAM@2024-12-01#第六条"
+    assert s.kb_related("WH1")["relations"][0]["target"] == "DAM"
 
 
 def test_a_long_provision_warns_that_phrases_will_be_missed(conn, texts, service, tmp_path):

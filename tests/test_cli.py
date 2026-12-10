@@ -54,6 +54,11 @@ def test_check_passes_and_fails(texts):
     assert "problems" in r.output
 
 
+def test_unknown_profile_is_refused(texts):
+    r = run("check", texts / "law_v1.txt", "--profile", "nope", code=2)
+    assert "unknown splitter profile" in r.output
+
+
 def test_check_missing_file_is_a_usage_error(texts):
     run("check", texts / "no_such_file.txt", "--profile", "legal_zh", code=2)
 
