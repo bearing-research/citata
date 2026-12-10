@@ -30,9 +30,9 @@ uv run citata mcp --person dev --as-of 2025-06-30  # MCP tools on stdio
 ## Develop
 
 ```
-uv run pytest            # makes and drops its own databases (libpq PG* settings)
-uv run ruff check .
-uv run ty check
+uv run pre-commit install           # lint (ruff, ty, file hygiene) on every commit
+uv run pre-commit run --all-files
+uv run pytest                       # makes and drops its own databases (libpq PG* settings)
 ```
 
 ## Licence

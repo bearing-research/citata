@@ -41,15 +41,16 @@ These come from the owner (9 December 2026). Do not relax them.
 | `src/citata/mcp_server.py`, `web.py`, `schemas.py`, `cli.py` | MCP server (stdio, MCP Python SDK 2.x), read API and search page (FastAPI; response models in `schemas.py`, OpenAPI at `/openapi.json`, `/docs` off because it loads from a CDN), command line |
 | `src/citata/objstore.py` | Original files by SHA-256 in a directory, written once |
 | `tests/` | Tests; `tests/texts/` holds the texts written for them. `test_pg_search.py` runs only with `CITATA_TEST_PG_SEARCH=1` on a server with pg_search |
-| `.github/workflows/ci.yml` | CI: ruff and ty; the tests on `postgres:18`, and again on `paradedb/paradedb:0.27.2-pg18` with the pg_search tests. Checks out by hand because `actions/checkout` cannot fetch a SHA-256 repository |
+| `.pre-commit-config.yaml` | Every lint check: file hygiene, ruff (`ruff-pre-commit`), ty (`ty-pre-commit`, which resolves the project's dependencies). Keep the ruff and ty revs equal to `uv.lock` |
+| `.github/workflows/pre-commit.yml`, `ci.yml` | CI: pre-commit on all files; the tests on `postgres:18`, and again on `paradedb/paradedb:0.27.2-pg18` with the pg_search tests. `actions/checkout@v7` (v6.0.3+) handles the SHA-256 object format itself |
 
 ## Commands
 
 ```
 uv sync
-uv run pytest            # makes and drops its own databases, including the schema self-test
-uv run ruff check .
-uv run ty check
+uv run pre-commit install           # once: lint on every commit
+uv run pre-commit run --all-files   # every lint check: ruff, ty, file hygiene
+uv run pytest                       # makes and drops its own databases, including the schema self-test
 createdb citata_selftest
 psql -v ON_ERROR_STOP=1 -d citata_selftest -f schema/01_kb.sql -f schema/02_search.sql -f schema/90_selftest.sql
 ```
@@ -58,8 +59,8 @@ The command line is `uv run citata --help`; the README has a walk-through. CI ru
 
 ## Conventions
 
-- Python is managed with uv; dependencies in `pyproject.toml`, pinned in `uv.lock`. The build backend is `uv_build`. Development tools (pytest, ruff, ty, httpx) are in the `dev` group. `.python-version` is 3.14; the code supports 3.10+.
-- `ruff check .` and `ty check` must pass. Absolute imports only.
+- Python is managed with uv; dependencies in `pyproject.toml`, pinned in `uv.lock`. The build backend is `uv_build`. Development tools (pytest, pre-commit, ruff, ty, httpx) are in the `dev` group. `.python-version` is 3.14; the code supports 3.10+.
+- `pre-commit run --all-files` must pass; all linting goes through it, locally and in CI. Absolute imports only.
 - The read API is FastAPI. Every route calls the same `Service` method as an MCP tool; do not put logic in a route. Nothing may load from a CDN.
 - The MCP SDK is 2.x (`mcp.server.mcpserver.MCPServer`; `FastMCP` is gone).
 - A new splitter profile goes in `src/citata/split/`, is registered in `get_profile`, has checks that fail on gaps and repeats, and has tests with a passing text and a failing one.

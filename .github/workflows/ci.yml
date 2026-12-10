@@ -1,5 +1,7 @@
 name: CI
 
+# Tests. Linting is in pre-commit.yml.
+
 on:
   push:
     branches: [main]
@@ -9,23 +11,6 @@ permissions:
   contents: read
 
 jobs:
-  lint:
-    runs-on: ubuntu-latest
-    steps:
-      # actions/checkout initialises a SHA-1 repository and cannot fetch from this SHA-256 one, so check out by hand.
-      - name: Check out
-        run: |
-          git init -q --object-format=sha256 .
-          git remote add origin "https://github.com/${{ github.repository }}.git"
-          git -c http.extraheader="AUTHORIZATION: basic $(printf 'x-access-token:%s' "${{ github.token }}" | base64 -w0)" \
-            fetch -q --depth=1 origin "+${{ github.ref }}:refs/remotes/origin/ci"
-          git checkout -q --detach refs/remotes/origin/ci
-          git log -1 --format='%H %s'
-      - uses: astral-sh/setup-uv@v7
-      - run: uv sync --locked
-      - run: uv run ruff check .
-      - run: uv run ty check
-
   test:
     # postgres: the built-in search on plain PostgreSQL 18.
     # paradedb: the same suite plus the pg_search (jieba, BM25) tests, on ParadeDB's PostgreSQL 18 image.
@@ -56,15 +41,7 @@ jobs:
       PGPASSWORD: citata
       CITATA_TEST_PG_SEARCH: ${{ matrix.pg_search }}
     steps:
-      # actions/checkout initialises a SHA-1 repository and cannot fetch from this SHA-256 one, so check out by hand.
-      - name: Check out
-        run: |
-          git init -q --object-format=sha256 .
-          git remote add origin "https://github.com/${{ github.repository }}.git"
-          git -c http.extraheader="AUTHORIZATION: basic $(printf 'x-access-token:%s' "${{ github.token }}" | base64 -w0)" \
-            fetch -q --depth=1 origin "+${{ github.ref }}:refs/remotes/origin/ci"
-          git checkout -q --detach refs/remotes/origin/ci
-          git log -1 --format='%H %s'
+      - uses: actions/checkout@v7      # v6.0.3 and later detect SHA-256 repositories by themselves
       - uses: astral-sh/setup-uv@v7
       - run: uv sync --locked
       - run: psql -d postgres -Atc "select version()"
