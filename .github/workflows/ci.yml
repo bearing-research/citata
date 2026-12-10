@@ -1,0 +1,55 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v7
+      - run: uv sync --locked
+      - run: uv run ruff check .
+      - run: uv run ty check
+
+  test:
+    # postgres: the built-in search on plain PostgreSQL 18.
+    # paradedb: the same suite plus the pg_search (jieba, BM25) tests, on ParadeDB's PostgreSQL 18 image.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: postgres
+            image: postgres:18
+            pg_search: ""
+          - name: paradedb
+            image: paradedb/paradedb:0.27.2-pg18
+            pg_search: "1"
+    name: test (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    services:
+      db:
+        image: ${{ matrix.image }}
+        env:
+          POSTGRES_PASSWORD: citata
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    env:
+      PGHOST: localhost
+      PGUSER: postgres
+      PGPASSWORD: citata
+      CITATA_TEST_PG_SEARCH: ${{ matrix.pg_search }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v7
+      - run: uv sync --locked
+      - run: psql -d postgres -Atc "select version()"
+      - run: uv run pytest -ra
