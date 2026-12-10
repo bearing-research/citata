@@ -7,6 +7,7 @@ requires-python = ">=3.12"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 dependencies = [
+    "cn2an>=0.5.23",
     "fastapi>=0.120",
     "jinja2>=3.1",
     "mcp>=2.3,<3",

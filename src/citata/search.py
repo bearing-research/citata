@@ -12,13 +12,21 @@
                    `citata.tokenize`, stored in the same tsvector index, ranked the same way.
 
 All three apply the same filters (corpus, as_of, issuer, doc_type, work), widen each word with the corpus's synonyms,
-and return (provision_id, rank). Only the version of each work in force on as_of is searched (`kb.versions_on`).
+and return (provision_id, rank). Before either the text is indexed or a query word is looked up, both pass through
+the same normalising for the corpus's language (`citata.normalize`: for Chinese, full-width forms, variant
+characters and numbers written in Chinese numerals), and so do the synonyms.
+
+A search matches every word (`match="all"`, the default) or any word (`match="any"`). Any-word search is for text
+typed as a sentence or a question, where requiring every word finds nothing: ParadeDB matches any token of any
+word (`|||`) and BM25 ranks provisions that share the rarer words first; the tsvector index matches any token and
+ranks with ts_rank_cd, which has no idea which tokens are rare, so on cjk_bigram it is much weaker. Only the version of each work in force on as_of is searched (`kb.versions_on`).
 The tsvector index inherits PostgreSQL's limits (positions up to 16383, 256 per lexeme): in a provision past them
 phrases are missed, and a load warns about every such provision (`phrase_limit`). ParadeDB has no such limits. BM25 and ts_rank_cd are on different scales; a search over corpora served by
 different indexes interleaves them by rank anyway, which is a known weakness.
 
 This module and the two schema files are the only places that know how search is stored. The pdb:jieba path is
-tested in CI on ParadeDB 0.27.2 (PostgreSQL 18). How good any of them is has not been measured for any corpus.
+tested in CI on ParadeDB 0.27.2 (PostgreSQL 18). cjk_bigram and pdb:jieba have been measured once on Chinese laws and
+auditing standards (AGENTS.md); pg:<config> and the other pdb: tokenizers have not been measured.
 """
 
 from __future__ import annotations
@@ -27,6 +35,7 @@ import re
 from collections import Counter
 
 from citata import tokenize
+from citata.normalize import for_language, label
 from citata.tokenize import (
     MAX_POSITION,
     MAX_POSITIONS_PER_LEXEME,
@@ -39,6 +48,10 @@ from citata.tokenize import (
 
 class UnknownTokenizer(ValueError):
     """This database has no index for the tokenizer named."""
+
+
+class UnknownMatch(ValueError):
+    """A match mode other than "all" or "any"."""
 
 
 WEIGHTS = "{0.1, 0.2, 0.4, 1.0}"  # D, C, B, A
@@ -77,7 +90,7 @@ def known_tokenizers(cur) -> tuple[str, ...]:
 def index_version(cur, version_id: int) -> int:
     """(Re)index every provision of one version for its corpus's tokenizer. Returns the number indexed."""
     cur.execute(
-        """SELECT p.provision_id, p.heading_path, p.body, w.corpus_key, c.tokenizer
+        """SELECT p.provision_id, p.heading_path, p.body, w.corpus_key, c.tokenizer, c.language
              FROM kb.provision p JOIN kb.version v USING (version_id) JOIN kb.work w USING (work_id)
              JOIN kb.corpus c USING (corpus_key) WHERE p.version_id = %s""",
         (version_id,),
@@ -85,12 +98,21 @@ def index_version(cur, version_id: int) -> int:
     rows = cur.fetchall()
     for r in rows:
         kind = backend(r["tokenizer"])
+        norm = for_language(r["language"], r["tokenizer"])
+        r = {
+            **r,
+            "heading_path": norm(r["heading_path"]),
+            "body": norm(r["body"]),
+            "norm": label(r["language"], r["tokenizer"]),
+        }
         if kind == "pdb":
             cur.execute(
-                """INSERT INTO kb.search_text (provision_id, corpus_key, heading_path, body) VALUES (%s, %s, %s, %s)
+                """INSERT INTO kb.search_text (provision_id, corpus_key, heading_path, body, normalized)
+                   VALUES (%s, %s, %s, %s, %s)
                    ON CONFLICT (provision_id) DO UPDATE SET corpus_key = EXCLUDED.corpus_key,
-                       heading_path = EXCLUDED.heading_path, body = EXCLUDED.body, indexed_at = now()""",
-                (r["provision_id"], r["corpus_key"], r["heading_path"], r["body"]),
+                       heading_path = EXCLUDED.heading_path, body = EXCLUDED.body, normalized = EXCLUDED.normalized,
+                       indexed_at = now()""",
+                (r["provision_id"], r["corpus_key"], r["heading_path"], r["body"], r["norm"]),
             )
             continue
         if kind == "pg":
@@ -103,19 +125,22 @@ def index_version(cur, version_id: int) -> int:
             tsv_sql = "%(tsv)s::tsvector"
             params = {"tsv": tsvector_literal([("A", r["heading_path"]), ("D", r["body"])])}
         cur.execute(
-            f"""INSERT INTO kb.search_doc (provision_id, corpus_key, tokenizer, tsv)
-                VALUES (%(p)s, %(c)s, %(t)s, {tsv_sql})
+            f"""INSERT INTO kb.search_doc (provision_id, corpus_key, tokenizer, tsv, normalized)
+                VALUES (%(p)s, %(c)s, %(t)s, {tsv_sql}, %(nz)s)
                 ON CONFLICT (provision_id) DO UPDATE
                 SET corpus_key = EXCLUDED.corpus_key, tokenizer = EXCLUDED.tokenizer, tsv = EXCLUDED.tsv,
-                    indexed_at = now()""",
-            {"p": r["provision_id"], "c": r["corpus_key"], "t": r["tokenizer"], **params},
+                    normalized = EXCLUDED.normalized, indexed_at = now()""",
+            {"p": r["provision_id"], "c": r["corpus_key"], "t": r["tokenizer"], "nz": r["norm"], **params},
         )
     return len(rows)
 
 
-def phrase_limit(tokenizer: str, heading: str, body: str) -> str | None:
+def phrase_limit(tokenizer: str, heading: str, body: str, language: str = "") -> str | None:
     """Why phrase search will miss matches in this provision, or None. Only the tsvector index has limits
-    (PostgreSQL's: positions up to 16383, 256 per lexeme); for pg:<config> the count is of words, an estimate."""
+    (PostgreSQL's: positions up to 16383, 256 per lexeme); for pg:<config> the count is of words, an estimate.
+    The text is normalised for the corpus's language first, as it is indexed."""
+    norm = for_language(language, tokenizer)
+    heading, body = norm(heading), norm(body)
     kind = backend(tokenizer)
     if kind == "pdb":
         return None
@@ -134,14 +159,51 @@ def phrase_limit(tokenizer: str, heading: str, body: str) -> str | None:
     return None
 
 
-def synonyms(cur, corpus_key: str, word: str) -> list[str]:
-    """The word and its equivalents in this corpus, both directions."""
+def stale(cur, corpus_key: str, tokenizer: str) -> bool:
+    """Whether some of this corpus's index rows were made with other normalising than its language gets now (or by
+    a citata from before normalising), so that queries and indexed text may not meet: run `citata reindex`."""
+    table = "kb.search_text" if backend(tokenizer) == "pdb" else "kb.search_doc"
     cur.execute(
-        """SELECT equivalent AS t FROM kb.synonym WHERE corpus_key = %(c)s AND term = %(w)s
-           UNION SELECT term FROM kb.synonym WHERE corpus_key = %(c)s AND equivalent = %(w)s""",
-        {"c": corpus_key, "w": word},
+        "SELECT column_name FROM information_schema.columns WHERE table_schema = 'kb' AND table_name = %s"
+        " AND column_name = 'normalized'",
+        (table[3:],),
     )
-    return [word, *sorted(r["t"] for r in cur.fetchall())]
+    if cur.fetchone() is None:
+        return True
+    cur.execute(
+        f"SELECT EXISTS (SELECT 1 FROM {table} WHERE corpus_key = %s AND normalized <> %s) AS s",
+        (corpus_key, label(language(cur, corpus_key), tokenizer)),
+    )
+    return cur.fetchone()["s"]
+
+
+def language(cur, corpus_key: str) -> str:
+    cur.execute("SELECT language FROM kb.corpus WHERE corpus_key = %s", (corpus_key,))
+    r = cur.fetchone()
+    return r["language"] if r else ""
+
+
+def synonyms(cur, corpus_key: str, norm) -> dict[str, list[str]]:
+    """Each term of this corpus's synonym list, normalised, with its equivalents (both directions), normalised."""
+    cur.execute("SELECT term, equivalent FROM kb.synonym WHERE corpus_key = %s", (corpus_key,))
+    out: dict[str, set[str]] = {}
+    for r in cur.fetchall():
+        a, b = norm(r["term"]), norm(r["equivalent"])
+        if a != b:
+            out.setdefault(a, set()).add(b)
+            out.setdefault(b, set()).add(a)
+    return {k: sorted(v) for k, v in out.items()}
+
+
+def terms(cur, corpus_key: str, query: str, tokenizer: str) -> list[list[str]]:
+    """The query's words, normalised, each followed by its synonyms: what is searched for, one list per word."""
+    norm = for_language(language(cur, corpus_key), tokenizer)
+    syn = synonyms(cur, corpus_key, norm)
+    out = []
+    for w in query_words(query):
+        n = norm(w)
+        out.append([n, *(x for x in syn.get(n, []) if x != n)])
+    return out
 
 
 def _filters(filters: dict, params: dict) -> str:
@@ -156,28 +218,38 @@ def _filters(filters: dict, params: dict) -> str:
     return "".join(" AND " + x for x in where)
 
 
-def plan(cur, corpus_key: str, tokenizer: str, query: str, as_of, filters: dict, limit: int):
-    """What a search runs: the query's words each with its synonyms, and the SQL with its parameters (None, None
-    for a query with nothing to search)."""
-    terms = [synonyms(cur, corpus_key, w) for w in query_words(query)]
+MATCHES = ("all", "any")
+
+
+def plan(cur, corpus_key: str, tokenizer: str, query: str, as_of, filters: dict, limit: int, match: str = "all"):
+    """What a search runs: the query's words, normalised, each with its synonyms, and the SQL with its parameters
+    (None, None for a query with nothing to search)."""
+    if match not in MATCHES:
+        raise UnknownMatch(f"match must be one of {MATCHES}, not {match!r}")
+    t = terms(cur, corpus_key, query, tokenizer)
     kind = backend(tokenizer)
-    sql, params = (pdb_sql if kind == "pdb" else tsvector_sql)(terms, corpus_key, tokenizer, as_of, filters, limit)
-    return terms, sql, params
+    sql, params = (pdb_sql if kind == "pdb" else tsvector_sql)(t, corpus_key, tokenizer, as_of, filters, limit, match)
+    return t, sql, params
 
 
-def search(cur, corpus_key: str, tokenizer: str, query: str, as_of, filters: dict, limit: int) -> list[dict]:
-    """Provisions of one corpus in force on as_of that match every word of the query (or a synonym of it)."""
-    _, sql, params = plan(cur, corpus_key, tokenizer, query, as_of, filters, limit)
+def search(
+    cur, corpus_key: str, tokenizer: str, query: str, as_of, filters: dict, limit: int, match: str = "all"
+) -> list[dict]:
+    """Provisions of one corpus in force on as_of that match every word of the query (or a synonym of it), or with
+    match="any", at least one."""
+    _, sql, params = plan(cur, corpus_key, tokenizer, query, as_of, filters, limit, match)
     if sql is None:
         return []
     cur.execute(sql, params)
     return cur.fetchall()
 
 
-def _tsquery(terms: list[list[str]], tokenizer: str, params: dict) -> str | None:
-    """The tsquery expression for the tsvector index, its values added to params; None if nothing can be searched."""
+def _tsquery(terms: list[list[str]], tokenizer: str, params: dict, match: str = "all") -> str | None:
+    """The tsquery expression for the tsvector index, its values added to params; None if nothing can be searched.
+    match="all": every word, each as a phrase; "any": any token of any word (cjk_bigram) or any word (pg:<config>,
+    whose words are already the tokens)."""
     if tokenizer == tokenize.NAME:
-        lit = tsquery_literal(terms)
+        lit = tsquery_literal(terms, any_token=match == "any")
         if lit is None:
             return None
         params["q"] = lit
@@ -191,13 +263,16 @@ def _tsquery(terms: list[list[str]], tokenizer: str, params: dict) -> str | None
             ors.append(f"phraseto_tsquery(%(cfg)s::regconfig, %(t{i}_{j})s)")
         if ors:
             ands.append("(" + " || ".join(ors) + ")")
-    return "(" + " && ".join(ands) + ")" if ands else None
+    joiner = " || " if match == "any" else " && "
+    return "(" + joiner.join(ands) + ")" if ands else None
 
 
-def tsvector_sql(terms: list[list[str]], corpus_key: str, tokenizer: str, as_of, filters: dict, limit: int):
+def tsvector_sql(
+    terms: list[list[str]], corpus_key: str, tokenizer: str, as_of, filters: dict, limit: int, match: str = "all"
+):
     """SQL for the tsvector index (cjk_bigram and pg:<config>). Returns (None, None) for an empty query."""
     params: dict = {"c": corpus_key, "d": as_of, "n": limit}
-    q = _tsquery(terms, tokenizer, params)
+    q = _tsquery(terms, tokenizer, params, match)
     if q is None:
         return None, None
     extra = _filters(filters, params)
@@ -220,14 +295,16 @@ def _pdb_name(tokenizer: str) -> str:
     return name
 
 
-def _pdb_match(terms: list[list[str]], name: str, params: dict) -> str | None:
-    """The condition for the ParadeDB index, its values added to params; None if nothing can be searched."""
+def _pdb_match(terms: list[list[str]], name: str, params: dict, match: str = "all") -> str | None:
+    """The condition for the ParadeDB index, its values added to params; None if nothing can be searched.
+    match="all": every word with all its tokens (`&&&`); "any": any token of any word (`|||`)."""
     if name == "jieba":
         heading, body, cast = "s.heading_path", "s.body", f"::{JIEBA_QUERY}"
     else:
         heading = f"s.heading_path::pdb.alias('heading_{name}')"
         body = f"s.body::pdb.alias('body_{name}')"
         cast = ""  # the query is tokenised by the field's own tokenizer
+    op = "|||" if match == "any" else "&&&"
     ands = []
     for i, alts in enumerate(terms):
         ors = []
@@ -236,17 +313,20 @@ def _pdb_match(terms: list[list[str]], name: str, params: dict) -> str | None:
                 continue  # punctuation alone: no tokens, so it would match nothing; the other backends skip it too
             key = f"t{i}_{j}"
             params[key] = alt
-            ors.append(f"{heading} &&& %({key})s{cast} OR {body} &&& %({key})s{cast}")
+            ors.append(f"{heading} {op} %({key})s{cast} OR {body} {op} %({key})s{cast}")
         if ors:
             ands.append("(" + " OR ".join(ors) + ")")
-    return " AND ".join(ands) if ands else None
+    return (" OR " if match == "any" else " AND ").join(ands) if ands else None
 
 
-def pdb_sql(terms: list[list[str]], corpus_key: str, tokenizer: str, as_of, filters: dict, limit: int):
+def pdb_sql(
+    terms: list[list[str]], corpus_key: str, tokenizer: str, as_of, filters: dict, limit: int, match: str = "all"
+):
     """SQL for the ParadeDB index: each word (or one of its synonyms) must match the heading path or the body with
-    all its tokens (`&&&`); the rank is BM25. Returns (None, None) for an empty query."""
+    all its tokens (`&&&`), or with match="any" any token of any word must (`|||`); the rank is BM25. Returns
+    (None, None) for an empty query."""
     params: dict = {"c": corpus_key, "d": as_of, "n": limit}
-    cond = _pdb_match(terms, _pdb_name(tokenizer), params)
+    cond = _pdb_match(terms, _pdb_name(tokenizer), params, match)
     if cond is None:
         return None, None
     extra = _filters(filters, params)

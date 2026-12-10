@@ -158,7 +158,7 @@ def load_version(
             )
         index_version(conn.cursor(), v["version_id"])
         for s in result.provisions:
-            why = phrase_limit(c["tokenizer"], s.heading_path, s.body)
+            why = phrase_limit(c["tokenizer"], s.heading_path, s.body, c["language"])
             if why:
                 result.warnings.append(f"{s.path}: search will miss some phrases: {why}")
         h = objstore.hash_of(data)
@@ -251,6 +251,43 @@ def add_synonym(conn, corpus: str, term: str, equivalent: str, by: str) -> None:
         (corpus, term, equivalent, by),
     )
     conn.commit()
+
+
+def read_synonyms(text: str) -> list[tuple[str, str]]:
+    """Pairs from a synonym list: one group of equivalent terms per line, separated by tabs; every term of a group is
+    paired with every other. Blank lines and lines starting with # are skipped. Refused, with every bad line named,
+    if a line has fewer than two terms."""
+    pairs, problems = [], []
+    for n, line in enumerate(text.splitlines(), 1):
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        fields = [t.strip() for t in line.split("\t")]
+        cut = next((i for i, t in enumerate(fields) if t.startswith("#")), len(fields))
+        terms = list(dict.fromkeys(t for t in fields[:cut] if t))
+        if len(terms) < 2:
+            problems.append(f"line {n}: needs at least two different terms separated by tabs")
+            continue
+        pairs += [(a, b) for i, a in enumerate(terms) for b in terms[i + 1 :]]
+    if problems:
+        raise LoadRefused("the synonym list has lines that are not groups of terms", problems)
+    return pairs
+
+
+def add_synonyms(conn, corpus: str, pairs: list[tuple[str, str]], by: str) -> int:
+    """Add pairs of equivalent search terms in one transaction; pairs already there (either way round) are skipped.
+    Returns the number added."""
+    n = 0
+    with conn.transaction():
+        for term, equivalent in pairs:
+            r = conn.execute(
+                """INSERT INTO kb.synonym (corpus_key, term, equivalent, added_by)
+                   SELECT %(c)s, %(t)s, %(e)s, %(b)s
+                    WHERE NOT EXISTS (SELECT 1 FROM kb.synonym WHERE corpus_key = %(c)s
+                                         AND ((term, equivalent) = (%(t)s, %(e)s) OR (term, equivalent) = (%(e)s, %(t)s)))""",
+                {"c": corpus, "t": term, "e": equivalent, "b": by},
+            )
+            n += r.rowcount
+    return n
 
 
 def reindex(conn, corpus: str | None = None) -> int:

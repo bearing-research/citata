@@ -13,6 +13,7 @@ CREATE TABLE kb.search_doc (
     corpus_key   text NOT NULL REFERENCES kb.corpus,
     tokenizer    text NOT NULL,
     tsv          tsvector NOT NULL,
+    normalized   text NOT NULL,                    -- citata.normalize.label of the corpus language when indexed
     indexed_at   timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX search_doc_tsv ON kb.search_doc USING gin (tsv);
