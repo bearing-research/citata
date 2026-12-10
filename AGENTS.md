@@ -6,7 +6,7 @@ Read this before changing anything. It records what the owner has decided, what 
 
 citata is a knowledge base service for text that is cited precisely: laws, standards, codes, guides, papers. It stores each document as a work with versions, splits every version into addressable provisions, and serves them through tools (fetch by citation, full-text search, version history, related provisions), a read API and a search page.
 
-The design is `docs/design.md`.
+The design document is kept outside this repository (owner's decision, 10 December 2026); do not add one here. These notes, the README and the docstrings describe what is built.
 
 This repository is public and the tool is general. Keep it that way: nothing about a particular organisation, its people, its systems or its plans belongs here. A deployment's corpora, sources and settings live with that deployment.
 
@@ -29,7 +29,6 @@ These come from the owner (9 December 2026). Do not relax them.
 
 | Path | Contents |
 |---|---|
-| `docs/design.md` | The design |
 | `schema/01_kb.sql` | The content model: corpus, work, version, provision, asset, synonym, relation, external link, access log, with the append-only and confirmation controls |
 | `schema/90_selftest.sql` | Self-test of those controls; run it after any schema change |
 | `schema/02_search.sql` | The built-in full-text index (`kb.search_doc`): derived data, rebuildable, not append-only |
@@ -85,4 +84,4 @@ Built (phase 1, 10 December 2026), tested only on texts written for the tests:
 
 Not built: release numbers on publish, the publish endpoint, the ParadeDB backend, asset extraction, notifying owners of external links when a provision changes, correcting a confirmed version's dates, an S3 object store, connection pooling.
 
-Next: try the profiles on real public documents (needs an environment that can reach the issuers' sites), then the design's measurement step.
+Next: try the profiles on real public documents (needs an environment that can reach the issuers' sites), then measurement: an answer key of real questions with the provisions that answer them, and a scored run with an agent using the full-text tools alone.

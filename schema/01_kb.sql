@@ -12,8 +12,8 @@
 --   * a version of a corpus with effective dates cannot be confirmed without a start date or without provisions;
 --   * two confirmed versions of one work are never in force on the same day;
 --   * the access log is insert-only.
--- Not built yet: correcting a confirmed version's dates. The design ("Two dates, not one") wants the earlier
--- value kept, so that needs a history table; until then such an update is refused.
+-- Not built yet: correcting a confirmed version's dates. The earlier value is meant to be
+-- kept, so that needs a history table; until then such an update is refused.
 
 CREATE EXTENSION IF NOT EXISTS btree_gist;
 
