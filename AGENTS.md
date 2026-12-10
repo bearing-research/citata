@@ -41,7 +41,7 @@ These come from the owner (9 December 2026). Do not relax them.
 | `src/citata/mcp_server.py`, `web.py`, `schemas.py`, `cli.py` | MCP server (stdio, MCP Python SDK 2.x), read API and search page (FastAPI; response models in `schemas.py`, OpenAPI at `/openapi.json`, `/docs` off because it loads from a CDN), command line |
 | `src/citata/objstore.py` | Original files by SHA-256 in a directory, written once |
 | `tests/` | Tests; `tests/texts/` holds the texts written for them. `test_pg_search.py` runs only with `CITATA_TEST_PG_SEARCH=1` on a server with pg_search |
-| `.pre-commit-config.yaml` | Every lint check: file hygiene, ruff (`ruff-pre-commit`), ty (`ty-pre-commit`, which resolves the project's dependencies). Keep the ruff and ty revs equal to `uv.lock` |
+| `.pre-commit-config.yaml` | Every lint and format check: file hygiene, ruff check and ruff format (`ruff-pre-commit`), ty (`ty-pre-commit`, which resolves the project's dependencies). Keep the ruff and ty revs equal to `uv.lock` |
 | `.github/workflows/pre-commit.yml`, `ci.yml` | CI: pre-commit on all files; the tests on `postgres:18`, and again on `paradedb/paradedb:0.27.2-pg18` with the pg_search tests. `actions/checkout@v7` (v6.0.3+) handles the SHA-256 object format itself |
 
 ## Commands
@@ -49,7 +49,7 @@ These come from the owner (9 December 2026). Do not relax them.
 ```
 uv sync
 uv run pre-commit install           # once: lint on every commit
-uv run pre-commit run --all-files   # every lint check: ruff, ty, file hygiene
+uv run pre-commit run --all-files   # every check: ruff check and format, ty, file hygiene
 uv run pytest                       # makes and drops its own databases, including the schema self-test
 createdb citata_selftest
 psql -v ON_ERROR_STOP=1 -d citata_selftest -f schema/01_kb.sql -f schema/02_search.sql -f schema/90_selftest.sql
