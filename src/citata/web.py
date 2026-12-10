@@ -20,12 +20,12 @@ import html
 import os
 from collections.abc import Iterator
 from typing import Annotated, Any
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, Response
 
-from citata import schemas
+from citata import objstore, schemas
 from citata.db import connect
 from citata.service import NotFound, Service, Session
 
@@ -45,6 +45,7 @@ LABELS = {
         "source": "Source",
         "pinpoint": "Cited part",
         "back": "Back to search",
+        "original": "Original file",
     },
     "zh": {
         "search": "搜索",
@@ -61,6 +62,7 @@ LABELS = {
         "source": "来源",
         "pinpoint": "所引部分",
         "back": "返回搜索",
+        "original": "原始文件",
     },
 }
 
@@ -156,6 +158,7 @@ def page_provision(svc: Service, ref: str) -> HTMLResponse:
     r = svc.kb_get(ref, 1)
     v = r["version"]
     back = "/?" + urlencode({"as_of": svc.s.as_of.isoformat()})
+    original = "/api/source?" + urlencode({"ref": r["citation"].split("#", 1)[0], "as_of": svc.s.as_of.isoformat()})
     parts = [
         f"<p><a href='{_e(back)}'>{_t('back')}</a></p>",
         f"<h1>{_e(r['work']['title'])}</h1><div class=hp>{_e(r['heading_path'])}</div>",
@@ -174,7 +177,8 @@ def page_provision(svc: Service, ref: str) -> HTMLResponse:
     parts.append(
         f"<table><tr><th>{_t('status')}</th><td>{_e(v['status_on_as_of'])} ({_e(svc.s.as_of)})</td></tr>"
         f"<tr><th>{_t('effective')}</th><td>{_e(v['effective_from'])} – {_e(v['effective_to'])}</td></tr>"
-        f"<tr><th>{_t('source')}</th><td>{_e(v['source_url'])}</td></tr></table>"
+        f"<tr><th>{_t('source')}</th><td>{_e(v['source_url'])}</td></tr>"
+        f"<tr><th>{_t('original')}</th><td><a href='{_e(original)}'>{_e(v['source_hash'][:12])}</a></td></tr></table>"
     )
     if r.get("context"):
         parts.append(f"<h3>{_t('context')}</h3>")
@@ -216,6 +220,10 @@ def app() -> FastAPI:
     @api.exception_handler(NotFound)
     def not_found(request: Request, exc: NotFound) -> JSONResponse:
         return JSONResponse({"detail": str(exc)}, status_code=404)
+
+    @api.exception_handler(objstore.ObjectError)
+    def object_error(request: Request, exc: objstore.ObjectError) -> JSONResponse:
+        return JSONResponse({"detail": str(exc)}, status_code=500)
 
     @api.get("/api/corpora", response_model=schemas.Corpora, responses=ERRORS, tags=["read"])
     def corpora(svc: Svc):
@@ -285,6 +293,31 @@ def app() -> FastAPI:
         """For another system checking a citation: does the reference resolve, does the quote occur in the
         provision (white space ignored), and was that version in force on a given day. A lookup, no model."""
         return svc.check_quote(ref, quote, on)
+
+    @api.get(
+        "/api/source",
+        response_class=Response,
+        responses={
+            200: {"description": "The original file, byte for byte", "content": {"text/plain": {}}},
+            **ERRORS,
+            500: {"model": schemas.Error, "description": "The file is missing from the object store or damaged"},
+        },
+        tags=["read"],
+    )
+    def source(svc: Svc, ref: Ref) -> Response:
+        """The original file of the version a reference resolves to, as loaded, checked against its SHA-256.
+        The hash is also the ETag. A reference without a date gives the version in force on `as_of`."""
+        f = svc.source(ref)
+        media = f["media_type"] + ("; charset=utf-8" if f["media_type"].startswith("text/") else "")
+        return Response(
+            f["data"],
+            media_type=media,
+            headers={
+                "ETag": f'"{f["hash"]}"',
+                "Content-Disposition": f"inline; filename*=UTF-8''{quote(f['filename'])}",
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
 
     @api.get("/", response_class=HTMLResponse, include_in_schema=False)
     def search_page(svc: Svc, q: str = "", corpus: str = ""):

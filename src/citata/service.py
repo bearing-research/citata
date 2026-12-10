@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 
 from psycopg.types.json import Jsonb
 
+from citata import objstore
 from citata import search as fts
 from citata.cite import Citation, parse
 from citata.split import get_profile
@@ -149,6 +150,7 @@ class Service:
             "status_on_as_of": _status({**v, "has_effective_dates": work["has_effective_dates"]}, self.s.as_of),
             "source_url": v["source_url"],
             "source_hash": v["source_hash"],
+            "source_type": v["source_type"],
         }
 
     # ----------------------------------------------------------------------------------------------- tools
@@ -356,6 +358,22 @@ class Service:
             "SELECT cite_key, title, corpus_key FROM kb.work WHERE work_id = %s", (work_id,)
         ).fetchone()
         return None if r["corpus_key"] not in readable else {"target": r["cite_key"], "title": r["title"]}
+
+    def source(self, ref: str) -> dict:
+        """The original file of the version a reference resolves to, checked against its hash. Not an MCP tool:
+        agents get the text through kb_get; this is for people and systems that want the file itself."""
+        work, v, _, _ = self.resolve(ref)
+        citation = f"{work['cite_key']}@{v['version_date']}"
+        data = objstore.get(v["source_hash"])
+        self.log("source", {"ref": ref, "version": citation})
+        suffix = {"text/plain": ".txt", "text/markdown": ".md"}.get(v["source_type"], "")
+        return {
+            "citation": citation,
+            "filename": f"{citation}{suffix}",
+            "media_type": v["source_type"],
+            "hash": v["source_hash"],
+            "data": data,
+        }
 
     def check_quote(self, ref: str, quote: str | None, on: dt.date | None) -> dict:
         """For other systems: does the reference resolve, does the quote occur in it, was it in force on a day."""

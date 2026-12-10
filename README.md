@@ -29,11 +29,13 @@ uv run citata mcp --person dev --as-of 2025-06-30  # MCP tools on stdio
 
 `uv run citata --help` lists every command; each command has its own `--help`.
 
+Each loaded file is kept as it was, by SHA-256, in an object store (a directory, `CITATA_OBJECTS`, one per database). `GET /api/source?ref=DAM@2024-12-01` returns it, and `uv run citata verify` checks every stored file against its hash and against the database (`--remove-orphans` deletes files no version names, once they are an hour old).
+
 ## Develop
 
 ```
 uv run pre-commit install           # lint (ruff, ty, file hygiene) on every commit
-uv run pre-commit run --all-files
+uv run pre-commit run --all-files   # checks tracked files only: git add new files first
 uv run pytest                       # makes and drops its own databases (libpq PG* settings)
 ```
 

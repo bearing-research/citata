@@ -57,6 +57,7 @@ CREATE TABLE kb.version (
     replaces_version_id bigint REFERENCES kb.version,
     source_url          text,
     source_hash         text NOT NULL CHECK (source_hash ~ '^[0-9a-f]{64}$'),   -- SHA-256 of the file as fetched
+    source_type         text NOT NULL CHECK (source_type ~ '^[a-z]+/[a-z0-9.+-]+$'),  -- media type of that file
     retrieved_at        timestamptz NOT NULL,
     confirmed_by        text,
     confirmed_at        timestamptz,                    -- when this deployment's knowledge base took it as fact
@@ -191,8 +192,9 @@ DECLARE
     dated boolean;
 BEGIN
     -- Identity and source never change.
-    IF (NEW.work_id, NEW.version_date, NEW.source_hash, NEW.retrieved_at, NEW.created_at)
-       IS DISTINCT FROM (OLD.work_id, OLD.version_date, OLD.source_hash, OLD.retrieved_at, OLD.created_at)
+    IF (NEW.work_id, NEW.version_date, NEW.source_hash, NEW.source_type, NEW.retrieved_at, NEW.created_at)
+       IS DISTINCT FROM (OLD.work_id, OLD.version_date, OLD.source_hash, OLD.source_type, OLD.retrieved_at,
+                         OLD.created_at)
        OR NEW.source_url IS DISTINCT FROM OLD.source_url THEN
         RAISE EXCEPTION 'citata: the identity and source of version % cannot change', OLD.version_id
             USING ERRCODE = 'restrict_violation';

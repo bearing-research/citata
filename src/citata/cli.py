@@ -1,8 +1,8 @@
 """Command line: set up the database, load and confirm documents, run the servers.
 
 `uv run citata --help` lists the commands; each has its own `--help`. The database is the one named by
-CITATA_DSN. Exit codes: 0 done, 1 a file failed its profile's checks (`check`), 2 the database refused a load
-or the arguments were wrong.
+CITATA_DSN. Exit codes: 0 done, 1 a file failed its profile's checks (`check`) or the object store is missing or
+has damaged files (`verify`), 2 the database refused a load or the arguments were wrong.
 """
 
 import datetime as dt
@@ -195,6 +195,32 @@ def reindex(corpus: Annotated[str | None, typer.Option(help="Only this corpus.")
     with _refusals(), connect() as conn:
         n = load.reindex(conn, corpus)
     typer.echo(f"{n} provisions indexed")
+
+
+@app.command()
+def verify(
+    remove_orphans: Annotated[
+        bool, typer.Option(help="Delete orphaned and temporary files older than the grace period.")
+    ] = False,
+    grace_minutes: Annotated[int, typer.Option(min=0, help="Leave files younger than this alone.")] = 60,
+) -> None:
+    """Check every file in the object store against its hash and against the database."""
+    from citata.verify import verify as run_verify
+
+    with connect() as conn:
+        r = run_verify(conn, remove_orphans=remove_orphans, grace=dt.timedelta(minutes=grace_minutes))
+    typer.echo(f"{r.objects} files stored, {r.references} references")
+    for h, ref in r.missing:
+        typer.echo(f"  missing: {h} ({ref})")
+    for h in r.damaged:
+        typer.echo(f"  damaged: {h}")
+    for h in r.orphans:
+        typer.echo(f"  orphan: {h}" + (" (removed)" if h in r.removed else ""))
+    for p in r.leftovers:
+        typer.echo(f"  temporary file: {p}" + (" (removed)" if str(p) in r.removed else ""))
+    typer.echo("store matches the database" if r.ok else f"{len(r.missing)} missing, {len(r.damaged)} damaged")
+    if not r.ok:
+        raise typer.Exit(1)
 
 
 @app.command()

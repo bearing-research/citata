@@ -3,6 +3,10 @@
 A version is loaded only if its file passes every check of its corpus's splitter profile; otherwise nothing is
 written and the problems are reported, for a person to look at. Loading stores the original file in the object
 store, inserts the version unconfirmed with its provisions, and indexes them. Confirmation is a separate step.
+
+The file is stored last, inside the transaction: if storing fails nothing is written, and a version row never
+names a file the store lacks. Only a failure at commit, after the file is stored, leaves an object no version
+refers to; `citata verify` lists those.
 """
 
 from __future__ import annotations
@@ -14,7 +18,8 @@ from citata import objstore
 from citata.search import index_version, known_tokenizers
 from citata.split import SplitResult, get_profile, split
 
-TEXT_SUFFIXES = (".txt", ".md", ".markdown")
+MEDIA_TYPES = {".txt": "text/plain", ".md": "text/markdown", ".markdown": "text/markdown"}
+TEXT_SUFFIXES = tuple(MEDIA_TYPES)
 
 
 class LoadRefused(Exception):
@@ -107,11 +112,10 @@ def load_version(
                ORDER BY version_date DESC LIMIT 1""",
             (work["work_id"], version_date),
         ).fetchone()
-        h = objstore.put(data)
         v = conn.execute(
             """INSERT INTO kb.version (work_id, version_date, promulgated_on, effective_from, replaces_version_id,
-                                       source_url, source_hash, retrieved_at)
-               VALUES (%s, %s, %s, %s, %s, %s, %s, %s) RETURNING version_id""",
+                                       source_url, source_hash, source_type, retrieved_at)
+               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING version_id""",
             (
                 work["work_id"],
                 version_date,
@@ -119,7 +123,8 @@ def load_version(
                 effective_from,
                 prev["version_id"] if prev else None,
                 source_url,
-                h,
+                objstore.hash_of(data),
+                MEDIA_TYPES[path.suffix.lower()],
                 retrieved_at or dt.datetime.now(dt.UTC),
             ),
         ).fetchone()
@@ -130,6 +135,7 @@ def load_version(
                 (v["version_id"], s.path, i, s.heading_path, s.number, s.body, s.body_hash, _json(s.attrs)),
             )
         index_version(conn.cursor(), v["version_id"])
+        objstore.put(data)
     return v["version_id"], result
 
 

@@ -64,7 +64,8 @@ class VersionInfo(BaseModel):
     confirmed_by: str | None
     status_on_as_of: str
     source_url: str | None
-    source_hash: str
+    source_hash: str = Field(description="SHA-256 of the original file; GET /api/source returns the file")
+    source_type: str = Field(description="Media type of the original file")
     provisions: int | None = None
     changes_from_previous: Changes | None = None
 

@@ -35,8 +35,8 @@ SELECT pg_temp.must_fail('a cite key with @',
     $$INSERT INTO kb.work (corpus_key, cite_key, title) VALUES ('law', 'BAD@KEY', 'x')$$);
 
 -- Version 1 of the law, with two provisions.
-INSERT INTO kb.version (work_id, version_date, source_hash, retrieved_at)
-SELECT work_id, DATE '2020-01-01', repeat('a', 64), now() FROM kb.work WHERE cite_key = 'TESTLAW';
+INSERT INTO kb.version (work_id, version_date, source_hash, source_type, retrieved_at)
+SELECT work_id, DATE '2020-01-01', repeat('a', 64), 'text/plain', now() FROM kb.work WHERE cite_key = 'TESTLAW';
 
 INSERT INTO kb.provision (version_id, path, ordinal, body, body_hash)
 SELECT version_id, '第一条', 1, '为了测试，制定本法。', repeat('1', 64) FROM kb.version WHERE version_date = DATE '2020-01-01';
@@ -73,14 +73,17 @@ SELECT pg_temp.must_fail('changing a confirmed version''s effective date',
     $$UPDATE kb.version SET effective_from = DATE '2020-04-01' WHERE version_date = DATE '2020-01-01'$$);
 SELECT pg_temp.must_fail('changing a version''s source hash',
     $$UPDATE kb.version SET source_hash = repeat('b', 64) WHERE version_date = DATE '2020-01-01'$$);
+SELECT pg_temp.must_fail('changing a version''s source media type',
+    $$UPDATE kb.version SET source_type = 'text/markdown' WHERE version_date = DATE '2020-01-01'$$);
 SELECT pg_temp.must_fail('unconfirming a version',
     $$UPDATE kb.version SET confirmed_by = NULL, confirmed_at = NULL WHERE version_date = DATE '2020-01-01'$$);
 SELECT pg_temp.must_fail('deleting a version',
     $$DELETE FROM kb.version WHERE version_date = DATE '2020-01-01'$$);
 
 -- Version 2 amends the law. It cannot be confirmed while version 1 is still open-ended.
-INSERT INTO kb.version (work_id, version_date, effective_from, source_hash, retrieved_at, replaces_version_id)
-SELECT w.work_id, DATE '2024-01-01', DATE '2024-07-01', repeat('c', 64), now(), v.version_id
+INSERT INTO kb.version (work_id, version_date, effective_from, source_hash, source_type, retrieved_at,
+                        replaces_version_id)
+SELECT w.work_id, DATE '2024-01-01', DATE '2024-07-01', repeat('c', 64), 'text/plain', now(), v.version_id
   FROM kb.work w JOIN kb.version v USING (work_id) WHERE w.cite_key = 'TESTLAW';
 INSERT INTO kb.provision (version_id, path, ordinal, body, body_hash)
 SELECT version_id, '第一条', 1, '为了更好地测试，制定本法。', repeat('4', 64) FROM kb.version WHERE version_date = DATE '2024-01-01';
@@ -106,8 +109,8 @@ SELECT pg_temp.must_fail('recording a version''s end a second time',
     $$UPDATE kb.version SET effective_to = DATE '2025-01-01' WHERE version_date = DATE '2020-01-01'$$);
 
 -- A corpus without confirmation or effective dates: live as soon as it is loaded.
-INSERT INTO kb.version (work_id, version_date, source_hash, retrieved_at)
-SELECT work_id, DATE '2023-05-01', repeat('d', 64), now() FROM kb.work WHERE cite_key = 'TESTPAPER';
+INSERT INTO kb.version (work_id, version_date, source_hash, source_type, retrieved_at)
+SELECT work_id, DATE '2023-05-01', repeat('d', 64), 'text/markdown', now() FROM kb.work WHERE cite_key = 'TESTPAPER';
 INSERT INTO kb.provision (version_id, path, ordinal, body, body_hash)
 SELECT version_id, '1/p1', 1, 'An invented first paragraph.', repeat('5', 64) FROM kb.version WHERE version_date = DATE '2023-05-01';
 SELECT pg_temp.must_be('a paper is visible without confirmation or dates',

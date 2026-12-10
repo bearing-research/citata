@@ -29,7 +29,7 @@ These come from the owner (9 December 2026). Do not relax them.
 
 | Path | Contents |
 |---|---|
-| `schema/kb.sql` | The content model: corpus, work, version, provision, asset, synonym, relation, external link, access log, with the append-only and confirmation controls |
+| `schema/kb.sql` | The content model: corpus, work, version (with its file's hash and media type), provision, asset, synonym, relation, external link, access log, with the append-only and confirmation controls |
 | `schema/selftest.sql` | Self-test of the controls in `kb.sql`; run it after any schema change |
 | `schema/search.sql` | The tsvector index (`kb.search_doc`) for `pg:<config>` and `cjk_bigram` corpora: derived data, rebuildable, not append-only |
 | `schema/pg_search.sql` | Optional ParadeDB pg_search BM25 index (`kb.search_text`) for corpora whose tokenizer is `pdb:<name>`: one pair of fields per tokenizer (jieba unaliased; `icu` and `english` aliased). A new language is a new aliased pair, no code change. Only where the extension is installed (`citata init --pg-search`). Tested in CI on ParadeDB 0.27.2 |
@@ -39,7 +39,7 @@ These come from the owner (9 December 2026). Do not relax them.
 | `src/citata/load.py` | Corpus, load (refused unless the file passes its profile's checks), confirm (ends the replaced version), end, relations, synonyms, reindex |
 | `src/citata/service.py` | The four tools (`kb_search`, `kb_get`, `kb_versions`, `kb_related`) and the quote check, over a `Session` (person, groups, session id, `as_of`); read rules and the access log |
 | `src/citata/mcp_server.py`, `web.py`, `schemas.py`, `cli.py` | MCP server (stdio, MCP Python SDK 2.x), read API and search page (FastAPI; response models in `schemas.py`, OpenAPI at `/openapi.json`, `/docs` off because it loads from a CDN), command line (Typer; `citata --help`) |
-| `src/citata/objstore.py` | Original files by SHA-256 in a directory, written once |
+| `src/citata/objstore.py`, `verify.py` | Original files by SHA-256 in a directory (`CITATA_OBJECTS`, one per database), written once: a private temporary file, fsync, read-only, then a hard link, which never replaces an existing file, so concurrent writers of the same bytes are safe. Every read is checked against the hash. A load stores its file last, inside its transaction, so no version names a file the store lacks. `citata verify` finds missing, damaged and orphaned files (an orphan is left only if a commit fails after the file is stored); `--remove-orphans` deletes orphans and temporary files older than a grace period, never a damaged or named file. The read API serves a version's file at `/api/source` |
 | `tests/` | Tests; `tests/texts/` holds the texts written for them. `test_pg_search.py` runs only with `CITATA_TEST_PG_SEARCH=1` on a server with pg_search |
 | `.pre-commit-config.yaml` | Every lint and format check: file hygiene, ruff check and ruff format (`ruff-pre-commit`), ty (`ty-pre-commit`, which resolves the project's dependencies). Keep the ruff and ty revs equal to `uv.lock` |
 | `.github/workflows/pre-commit.yml`, `ci.yml` | CI: pre-commit on all files; the tests on `postgres:18`, and again on `paradedb/paradedb:0.27.2-pg18` with the pg_search tests. `actions/checkout@v7` (v6.0.3+) handles the SHA-256 object format itself |
@@ -60,7 +60,7 @@ The command line is `uv run citata --help`; the README has a walk-through. CI ru
 ## Conventions
 
 - Python is managed with uv; dependencies in `pyproject.toml`, pinned in `uv.lock`. The build backend is `uv_build`. Development tools (pytest, pre-commit, ruff, ty, httpx) are in the `dev` group. `.python-version` is 3.14; the code supports 3.12+ (`requires-python`).
-- `pre-commit run --all-files` must pass; all linting goes through it, locally and in CI. Absolute imports only.
+- `pre-commit run --all-files` must pass; all linting goes through it, locally and in CI. It only sees files git tracks, so `git add` new files before running it. Absolute imports only.
 - The read API is FastAPI. Every route calls the same `Service` method as an MCP tool; do not put logic in a route. Nothing may load from a CDN.
 - The command line is Typer (`src/citata/cli.py`), one function per command with `Annotated` options; it only parses arguments and calls `load`, `db`, `split` or the servers. A refused load exits 2, a failed `check` exits 1. Tests run it with `typer.testing.CliRunner` (`tests/test_cli.py`).
 - The MCP SDK is 2.x (`mcp.server.mcpserver.MCPServer`; `FastMCP` is gone).

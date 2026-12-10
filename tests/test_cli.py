@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
+from citata import objstore
 from citata.cli import app
 from citata.db import connect
 
@@ -111,6 +112,7 @@ def test_workflow(dsn):
     run("synonym", "law", "电子档案", "数字档案", "--by", "librarian")
     assert "provisions indexed" in run("reindex", "--corpus", "law").output
     run("end", "DAM", "2024-12-01", "--on", "2027-01-01", "--reason", "repealed")
+    assert "store matches the database" in run("verify").output
 
     with connect(dsn) as conn:
         corpora = conn.execute(
@@ -162,3 +164,20 @@ def test_refusals_exit_2(dsn):
 )
 def test_bad_arguments_exit_2(args):
     run(*args, code=2)
+
+
+def test_verify_reports_a_missing_file(dsn, tmp_path, monkeypatch):
+    monkeypatch.setenv("CITATA_OBJECTS", str(tmp_path / "objects"))
+    run("init")
+    run(
+        "corpus", "add", "law", "--title", "T", "--language", "zh", "--tokenizer", "cjk_bigram", "--profile", "legal_zh"
+    )
+    base = ("--corpus", "law", "--work", "DAM", "--title", "T", "--version-date", "2024-12-01")
+    run("load", TEXTS / "law_v1.txt", *base)
+    orphan = objstore.put(b"orphan")
+    r = run("verify", "--remove-orphans", "--grace-minutes", "0")
+    assert f"orphan: {orphan} (removed)" in r.output
+    for _, path in objstore.objects():
+        path.unlink()
+    r = run("verify", code=1)
+    assert "missing:" in r.output and "(DAM@2024-12-01)" in r.output
