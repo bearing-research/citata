@@ -16,7 +16,7 @@ dependencies = [
 
 [dependency-groups]
 dev = [
-    "httpx>=0.29.0",
+    "httpx2>=2.18.1",
     "pre-commit>=4.6.2",
     "pytest>=9.2.0",
     "ruff>=0.17.6",
@@ -44,3 +44,11 @@ python-version = "3.12"
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 markers = ["e2e: runs the installed citata command as separate processes (deselect with -m 'not e2e')"]
+# Deprecations and leaked connections, files or sockets fail the run, so they are fixed when they appear.
+filterwarnings = [
+    "error::DeprecationWarning",
+    "error::PendingDeprecationWarning",
+    "error::FutureWarning",
+    "error::ResourceWarning",
+    "error::pytest.PytestUnraisableExceptionWarning",
+]

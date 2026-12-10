@@ -15,11 +15,15 @@ TEXTS = Path(__file__).parent / "texts"
 
 @pytest.fixture
 def svc(kb):
-    def make(as_of=dt.date(2025, 6, 30), groups=()):
-        conn = connect(kb)
-        return Service(conn, Session(person="tester", as_of=as_of, groups=groups, session_id="s1"))
+    conns = []
 
-    return make
+    def make(as_of=dt.date(2025, 6, 30), groups=()):
+        conns.append(connect(kb))
+        return Service(conns[-1], Session(person="tester", as_of=as_of, groups=groups, session_id="s1"))
+
+    yield make
+    for c in conns:
+        c.close()
 
 
 @pytest.mark.skipif(shutil.which("psql") is None, reason="needs psql")

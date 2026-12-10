@@ -15,8 +15,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7      # v6.0.3 and later detect SHA-256 repositories by themselves
-      - uses: astral-sh/setup-uv@v7
-      - uses: actions/cache@v4
+      - uses: astral-sh/setup-uv@v10.4.2  # no major tags since v8: pin the full version
+      - uses: actions/cache@v6
         with:
           path: ~/.cache/pre-commit
           key: pre-commit-${{ runner.os }}-${{ hashFiles('.pre-commit-config.yaml') }}

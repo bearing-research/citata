@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
+from citata.db import connect
 from citata.mcp_server import build
 from citata.service import Session
 from citata.web import app
@@ -80,8 +81,11 @@ def test_page_escapes_the_query(client):
 
 
 def test_mcp_tools(kb):
-    server = build(Session(person="agent-user", as_of=dt.date(2025, 6, 30), session_id="sess"), kb)
+    with connect(kb) as conn:
+        _mcp_tools(build(Session(person="agent-user", as_of=dt.date(2025, 6, 30), session_id="sess"), conn))
 
+
+def _mcp_tools(server):
     async def go():
         tools = {t.name: t for t in await server.list_tools()}
         assert set(tools) == {"kb_search", "kb_get", "kb_versions", "kb_related"}

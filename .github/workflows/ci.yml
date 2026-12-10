@@ -42,7 +42,7 @@ jobs:
       CITATA_TEST_PG_SEARCH: ${{ matrix.pg_search }}
     steps:
       - uses: actions/checkout@v7      # v6.0.3 and later detect SHA-256 repositories by themselves
-      - uses: astral-sh/setup-uv@v7
+      - uses: astral-sh/setup-uv@v10.4.2  # no major tags since v8: pin the full version
       - run: uv sync --locked
       - run: psql -d postgres -Atc "select version()"
       - run: uv run pytest -ra
@@ -56,6 +56,6 @@ jobs:
       CITATA_TEST_DB: container
     steps:
       - uses: actions/checkout@v7
-      - uses: astral-sh/setup-uv@v7
+      - uses: astral-sh/setup-uv@v10.4.2  # no major tags since v8: pin the full version
       - run: uv sync --locked
       - run: uv run pytest -ra

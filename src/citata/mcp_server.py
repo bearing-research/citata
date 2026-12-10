@@ -20,8 +20,8 @@ FORMS = (
 )
 
 
-def build(session: Session, dsn: str | None = None) -> MCPServer:
-    conn = connect(dsn)
+def build(session: Session, conn) -> MCPServer:
+    """The server over one open connection, which the caller owns and closes."""
     svc = Service(conn, session)
     corpora = svc.corpora()
     listing = "; ".join(f"{c['corpus_key']} ({c['title']}, {c['language']})" for c in corpora) or "none"
@@ -85,4 +85,5 @@ def build(session: Session, dsn: str | None = None) -> MCPServer:
 
 
 def run(session: Session, dsn: str | None = None) -> None:
-    build(session, dsn).run("stdio")
+    with connect(dsn) as conn:
+        build(session, conn).run("stdio")

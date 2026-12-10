@@ -13,7 +13,7 @@ import sys
 import time
 from pathlib import Path
 
-import httpx
+import httpx2
 import pytest
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
@@ -37,6 +37,8 @@ def env(make_db, tmp_path_factory) -> dict[str, str]:
     """A database loaded through the command line: the test regulation in two versions and the test paper."""
     e = {k: v for k, v in os.environ.items() if not k.startswith("CITATA_DEV_")}
     e |= {"CITATA_DSN": make_db(), "CITATA_OBJECTS": str(tmp_path_factory.mktemp("e2e-objects"))}
+    # A deprecation in the processes themselves fails the run, as in the in-process tests (pyproject.toml).
+    e["PYTHONWARNINGS"] = "error::DeprecationWarning,error::PendingDeprecationWarning,error::FutureWarning"
     cli(e, "init")
     law = ("--language", "zh", "--tokenizer", "cjk_bigram", "--profile", "legal_zh")
     cli(e, "corpus", "add", "law", "--title", "Test regulations", *law)
@@ -80,24 +82,25 @@ def server(env):
     deadline = time.monotonic() + 30
     while True:
         try:
-            if httpx.get(f"{base}/openapi.json", timeout=1).status_code == 200:
+            if httpx2.get(f"{base}/openapi.json", timeout=1).status_code == 200:
                 break
-        except httpx.TransportError:
+        except httpx2.TransportError:
             pass
         if proc.poll() is not None or time.monotonic() > deadline:
             proc.kill()
-            out = proc.stdout.read().decode() if proc.stdout else ""
-            pytest.fail(f"citata serve did not start:\n{out}")
+            out, _ = proc.communicate(timeout=10)
+            pytest.fail(f"citata serve did not start:\n{out.decode()}")
         time.sleep(0.2)
     try:
-        yield httpx.Client(base_url=base, headers={"X-Remote-User": "e2e"}, timeout=10)
+        with httpx2.Client(base_url=base, headers={"X-Remote-User": "e2e"}, timeout=10) as client:
+            yield client
     finally:
         proc.terminate()
-        proc.wait(timeout=10)
+        proc.communicate(timeout=10)  # waits, and closes the pipe
 
 
 def test_http(server):
-    assert httpx.get(f"{server.base_url}/api/corpora").status_code == 401  # no signed-in person
+    assert httpx2.get(f"{server.base_url}/api/corpora").status_code == 401  # no signed-in person
     corpora = server.get("/api/corpora").json()["corpora"]
     assert {c["corpus_key"] for c in corpora} == {"law", "paper"}
 

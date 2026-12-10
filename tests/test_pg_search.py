@@ -11,10 +11,15 @@ from citata.service import Service, Session
 
 @pytest.fixture
 def svc(kb_bm25):
-    def make(as_of=dt.date(2025, 6, 30)):
-        return Service(connect(kb_bm25), Session(person="tester", as_of=as_of))
+    conns = []
 
-    return make
+    def make(as_of=dt.date(2025, 6, 30)):
+        conns.append(connect(kb_bm25))
+        return Service(conns[-1], Session(person="tester", as_of=as_of))
+
+    yield make
+    for c in conns:
+        c.close()
 
 
 def test_rows_go_to_the_bm25_table(kb_bm25):
