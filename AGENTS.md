@@ -40,9 +40,9 @@ These come from the owner (9 December 2026). Do not relax them.
 | `src/citata/service.py` | The four tools (`kb_search`, `kb_get`, `kb_versions`, `kb_related`) and the quote check, over a `Session` (person, groups, session id, `as_of`); read rules and the access log |
 | `src/citata/mcp_server.py`, `web.py`, `schemas.py`, `cli.py` | MCP server (stdio, MCP Python SDK 2.x), read API and search page (FastAPI; response models in `schemas.py`, OpenAPI at `/openapi.json`, `/docs` off because it loads from a CDN), command line (Typer; `citata --help`) |
 | `src/citata/objstore.py`, `verify.py` | Original files by SHA-256 in a directory (`CITATA_OBJECTS`, one per database), written once: a private temporary file, fsync, read-only, then a hard link, which never replaces an existing file, so concurrent writers of the same bytes are safe. Every read is checked against the hash. A load stores its file last, inside its transaction, so no version names a file the store lacks. `citata verify` finds missing, damaged and orphaned files (an orphan is left only if a commit fails after the file is stored); `--remove-orphans` deletes orphans and temporary files older than a grace period, never a damaged or named file. The read API serves a version's file at `/api/source` |
-| `tests/` | Tests; `tests/texts/` holds the texts written for them. `test_pg_search.py` runs only with `CITATA_TEST_PG_SEARCH=1` on a server with pg_search |
+| `tests/` | Tests; `tests/texts/` holds the texts written for them. `conftest.py` chooses the server (`CITATA_TEST_DB`): with no `PGHOST` and Docker running, a ParadeDB PostgreSQL 18 container started by testcontainers, so every test runs, pg_search included; otherwise the server libpq finds, where `test_pg_search.py` runs only with `CITATA_TEST_PG_SEARCH=1`. `test_e2e.py` (marker `e2e`) runs the installed `citata` as separate processes: loads through the command line, then `citata serve` over HTTP and `citata mcp` over stdio with the MCP SDK's client |
 | `.pre-commit-config.yaml` | Every lint and format check: file hygiene, ruff check and ruff format (`ruff-pre-commit`), ty (`ty-pre-commit`, which resolves the project's dependencies). Keep the ruff and ty revs equal to `uv.lock` |
-| `.github/workflows/pre-commit.yml`, `ci.yml` | CI: pre-commit on all files; the tests on `postgres:18`, and again on `paradedb/paradedb:0.27.2-pg18` with the pg_search tests. `actions/checkout@v7` (v6.0.3+) handles the SHA-256 object format itself |
+| `.github/workflows/pre-commit.yml`, `ci.yml` | CI: pre-commit on all files; the tests on `postgres:18`, again on `paradedb/paradedb:0.27.2-pg18` with the pg_search tests, and once more through testcontainers with no server given, as on a developer's machine. `actions/checkout@v7` (v6.0.3+) handles the SHA-256 object format itself |
 
 ## Commands
 
@@ -50,12 +50,14 @@ These come from the owner (9 December 2026). Do not relax them.
 uv sync
 uv run pre-commit install           # once: lint on every commit
 uv run pre-commit run --all-files   # every check: ruff check and format, ty, file hygiene
-uv run pytest                       # makes and drops its own databases, including the schema self-test
+uv run pytest                       # Docker running and no PGHOST: starts its own ParadeDB container; runs everything
+CITATA_TEST_DB=server uv run pytest # or use the server libpq finds (PGHOST, ...); makes and drops its own databases
+uv run pytest -m 'not e2e'          # skip the end-to-end tests
 createdb citata_selftest
 psql -v ON_ERROR_STOP=1 -d citata_selftest -f schema/kb.sql -f schema/search.sql -f schema/selftest.sql
 ```
 
-The command line is `uv run citata --help`; the README has a walk-through. CI runs the suite on PostgreSQL 18 (plain, and ParadeDB's image). Development containers may only have PostgreSQL 16, which also passes; the pg_search tests need ParadeDB, so CI is where they run.
+The command line is `uv run citata --help`; the README has a walk-through. CI runs the suite on PostgreSQL 18 (plain, ParadeDB's image, and through testcontainers). Locally, Docker is the easy path: the first run pulls the ParadeDB image (about 1.6 GB unpacked), after which a run takes about half a minute. Without Docker, any PostgreSQL 16 or later passes the tests except the pg_search ones. The schema self-test needs `psql` on the PATH in both cases. In a cloud development container, `dockerd` may need starting by hand (`sudo dockerd &`).
 
 ## Conventions
 

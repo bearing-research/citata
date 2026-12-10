@@ -36,7 +36,8 @@ Each loaded file is kept as it was, by SHA-256, in an object store (a directory,
 ```
 uv run pre-commit install           # lint (ruff, ty, file hygiene) on every commit
 uv run pre-commit run --all-files   # checks tracked files only: git add new files first
-uv run pytest                       # makes and drops its own databases (libpq PG* settings)
+uv run pytest                       # with Docker: starts a ParadeDB PostgreSQL 18 container and runs everything
+CITATA_TEST_DB=server uv run pytest # or use your own server (libpq PG* settings); pg_search tests need ParadeDB
 ```
 
 ## Licence

@@ -46,3 +46,16 @@ jobs:
       - run: uv sync --locked
       - run: psql -d postgres -Atc "select version()"
       - run: uv run pytest -ra
+
+  test-container:
+    # The local default: no server given, so the tests start ParadeDB's PostgreSQL 18 image themselves with
+    # testcontainers (tests/conftest.py). Proves `uv run pytest` works on a machine with only Docker.
+    name: test (testcontainers)
+    runs-on: ubuntu-latest
+    env:
+      CITATA_TEST_DB: container
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
+      - run: uv sync --locked
+      - run: uv run pytest -ra
