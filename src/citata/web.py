@@ -11,6 +11,11 @@ Unlike the MCP server, where the launcher fixes the date for a session, each req
 default is today.
 
 Labels on the pages are in English or Chinese (CITATA_UI_LANG=en|zh); the documents are shown as they are.
+
+The browsing pages under /browse (`citata.browse`: corpora, works, versions with drafts, provisions, the source
+against its split, version pairings, search explained) are for the people who load and debug the knowledge base.
+They are off unless CITATA_BROWSE_GROUP names the group allowed to use them ('all' for everyone signed in), are in
+English only, and are not part of the API schema.
 """
 
 from __future__ import annotations
@@ -19,13 +24,15 @@ import datetime as dt
 import html
 import os
 from collections.abc import Iterator
+from pathlib import Path
 from typing import Annotated, Any
 from urllib.parse import quote, urlencode
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, JSONResponse, Response
+from fastapi.templating import Jinja2Templates
 
-from citata import objstore, schemas
+from citata import browse, objstore, schemas
 from citata.db import connect
 from citata.service import NotFound, Service, Session
 
@@ -89,12 +96,34 @@ def get_session(
     )
 
 
+TEMPLATES = Jinja2Templates(directory=Path(__file__).resolve().parent / "templates")
+# On a changed piece of a diff, its code points: variant characters (帐 U+5E10, 账 U+8D26) look alike.
+TEMPLATES.env.filters["codepoints"] = lambda t: " ".join(f"U+{ord(c):04X}" for c in t[:20])
+
+
+def _linker(as_of: str):
+    def href(path: str, **params) -> str:
+        """A link inside the pages that keeps the page's date."""
+        params = {k: v for k, v in params.items() if v is not None and v != ""}
+        return path + "?" + urlencode({**params, "as_of": as_of})
+
+    return href
+
+
 def get_service(session: Annotated[Session, Depends(get_session)]) -> Iterator[Service]:
     with connect() as conn:
         yield Service(conn, session)
 
 
 Svc = Annotated[Service, Depends(get_service)]
+
+
+def get_browser(svc: Svc) -> browse.Browser:
+    browse.check_allowed(svc.s.groups)
+    return browse.Browser(svc)
+
+
+Browser = Annotated[browse.Browser, Depends(get_browser)]
 ERRORS: dict[int | str, dict[str, Any]] = {401: {"model": schemas.Error}, 404: {"model": schemas.Error}}
 Ref = Annotated[
     str, Query(min_length=1, description="A citation: KEY@DATE#PATH, KEY#PATH, 《title》第十条第二款, KEY 5.3.2")
@@ -109,11 +138,12 @@ padding-left:1rem}.note{background:#fff6d6;padding:.4rem .8rem}table{border-coll
 border-bottom:1px solid #ddd;text-align:left}"""
 
 
-def _page(title: str, body: str) -> HTMLResponse:
+def _page(title: str, body: str, status_code: int = 200) -> HTMLResponse:
     return HTMLResponse(
-        f"<!doctype html><html><head><meta charset=utf-8><meta name=viewport "
+        status_code=status_code,
+        content=f"<!doctype html><html><head><meta charset=utf-8><meta name=viewport "
         f"content='width=device-width,initial-scale=1'><title>{html.escape(title)}</title>"
-        f"<style>{CSS}</style></head><body>{body}</body></html>"
+        f"<style>{CSS}</style></head><body>{body}</body></html>",
     )
 
 
@@ -128,6 +158,20 @@ def _e(x) -> str:
 def _made_on(link: dict) -> str:
     """For a link carried over from another version of the provision: which one it was made on."""
     return f" ({_t('made_on')} {_e(link['made_on'])})" if link.get("made_on") else ""
+
+
+def _file(f: dict) -> Response:
+    """An original file, byte for byte, with its hash as the ETag."""
+    media = f["media_type"] + ("; charset=utf-8" if f["media_type"].startswith("text/") else "")
+    return Response(
+        f["data"],
+        media_type=media,
+        headers={
+            "ETag": f'"{f["hash"]}"',
+            "Content-Disposition": f"inline; filename*=UTF-8''{quote(f['filename'], safe='')}",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
 
 
 def page_search(svc: Service, query: str, corpus: str) -> HTMLResponse:
@@ -226,8 +270,18 @@ def app() -> FastAPI:
     )
 
     @api.exception_handler(NotFound)
-    def not_found(request: Request, exc: NotFound) -> JSONResponse:
+    def not_found(request: Request, exc: NotFound) -> Response:
+        if request.url.path.startswith("/browse"):
+            return _page("Not found", f"<p><a href='/browse'>Browse</a></p><p>{_e(exc)}</p>", 404)
         return JSONResponse({"detail": str(exc)}, status_code=404)
+
+    @api.exception_handler(browse.BrowseOff)
+    def browse_off(request: Request, exc: browse.BrowseOff) -> Response:
+        return _page("Not found", f"<p>{_e(exc)}</p>", 404)
+
+    @api.exception_handler(browse.BrowseRefused)
+    def browse_refused(request: Request, exc: browse.BrowseRefused) -> Response:
+        return _page("Forbidden", f"<p>{_e(exc)}</p>", 403)
 
     @api.exception_handler(objstore.ObjectError)
     def object_error(request: Request, exc: objstore.ObjectError) -> JSONResponse:
@@ -321,17 +375,7 @@ def app() -> FastAPI:
     def source(svc: Svc, ref: Ref) -> Response:
         """The original file of the version a reference resolves to, as loaded, checked against its SHA-256.
         The hash is also the ETag. A reference without a date gives the version in force on `as_of`."""
-        f = svc.source(ref)
-        media = f["media_type"] + ("; charset=utf-8" if f["media_type"].startswith("text/") else "")
-        return Response(
-            f["data"],
-            media_type=media,
-            headers={
-                "ETag": f'"{f["hash"]}"',
-                "Content-Disposition": f"inline; filename*=UTF-8''{quote(f['filename'], safe='')}",
-                "X-Content-Type-Options": "nosniff",
-            },
-        )
+        return _file(svc.source(ref))
 
     @api.get("/", response_class=HTMLResponse, include_in_schema=False)
     def search_page(svc: Svc, q: str = "", corpus: str = ""):
@@ -340,5 +384,48 @@ def app() -> FastAPI:
     @api.get("/p", response_class=HTMLResponse, include_in_schema=False)
     def provision_page(svc: Svc, ref: Ref):
         return page_provision(svc, ref)
+
+    def render(request: Request, b: browse.Browser, name: str, keep: dict | None = None, **context):
+        as_of = b.s.as_of.isoformat()
+        return TEMPLATES.TemplateResponse(
+            request, f"browse/{name}.html", {"as_of": as_of, "href": _linker(as_of), "keep": keep or {}, **context}
+        )
+
+    @api.get("/browse", response_class=HTMLResponse, include_in_schema=False)
+    def browse_corpora(request: Request, b: Browser):
+        return render(request, b, "corpora", corpora=b.corpora())
+
+    @api.get("/browse/corpus", response_class=HTMLResponse, include_in_schema=False)
+    def browse_corpus(request: Request, b: Browser, key: str):
+        return render(request, b, "corpus", {"key": key}, **b.corpus(key))
+
+    @api.get("/browse/work", response_class=HTMLResponse, include_in_schema=False)
+    def browse_work(request: Request, b: Browser, key: str):
+        return render(request, b, "work", {"key": key}, **b.work(key))
+
+    @api.get("/browse/version", response_class=HTMLResponse, include_in_schema=False)
+    def browse_version(request: Request, b: Browser, key: str, date: dt.date, view: str = "provisions"):
+        keep = {"key": key, "date": date.isoformat(), "view": view}
+        return render(request, b, "version", keep, view=view, **b.version(key, date))
+
+    @api.get("/browse/source", include_in_schema=False)
+    def browse_source(b: Browser, key: str, date: dt.date) -> Response:
+        return _file(b.source(key, date))
+
+    @api.get("/browse/provision", response_class=HTMLResponse, include_in_schema=False)
+    def browse_provision(request: Request, b: Browser, id: int):
+        return render(request, b, "provision", {"id": id}, **b.provision(id))
+
+    @api.get("/browse/diff", response_class=HTMLResponse, include_in_schema=False)
+    def browse_diff(request: Request, b: Browser, key: str, old: dt.date, new: dt.date, all: bool = False):
+        keep = {"key": key, "old": old.isoformat(), "new": new.isoformat(), **({"all": 1} if all else {})}
+        return render(request, b, "diff", keep, show_all=all, **b.diff(key, old, new))
+
+    @api.get("/browse/search", response_class=HTMLResponse, include_in_schema=False)
+    def browse_search(request: Request, b: Browser, q: str = "", corpus: str = "", pid: int | None = None):
+        keep = {k: v for k, v in (("q", q), ("corpus", corpus), ("pid", pid)) if v}
+        return render(
+            request, b, "explain", keep, all_corpora=b.svc.corpora(), **b.explain(q.strip(), corpus or None, pid)
+        )
 
     return api

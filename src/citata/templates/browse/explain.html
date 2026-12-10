@@ -1,0 +1,36 @@
+{% extends "browse/base.html" %}
+{% block title %}Explain {{ query }}{% endblock %}
+{% macro yn(v) %}{% if v is none %}<span class=muted>n/a</span>{% elif v %}<span class=ok>matches</span>{% else %}<span class=no>no match</span>{% endif %}{% endmacro %}
+{% block body %}
+<h1>Explain a search</h1>
+<form method=get action="/browse/search"><input type=search name=q value="{{ query }}" required size=40>
+<select name=corpus><option value="">{{ 'Its corpus' if target else 'All corpora' }}</option>{% for c in all_corpora %}<option{% if c.corpus_key == corpus %} selected{% endif %}>{{ c.corpus_key }}</option>{% endfor %}</select>
+{% if target %}<input type=hidden name=pid value="{{ target.provision.provision_id }}">{% endif %}
+<input type=hidden name=as_of value="{{ as_of }}"><button>Explain</button></form>
+{% if target %}<p>Against <a class=mono href="{{ href('/browse/provision', id=target.provision.provision_id) }}">{{ target.citation }}</a>
+· <a href="{{ href('/browse/search', q=query, corpus=corpus) }}">explain without it</a></p>{% endif %}
+<p class="muted small">Every word is required; a word matches if it or one of its synonyms does. Only the version of each work in force on {{ as_of }} is searched. A query that reads as a citation is also looked up as one on the search page; that is not shown here.</p>
+{% if query %}{% for e in corpora %}
+<h2>{{ e.corpus.corpus_key }} <span class="muted small">tokenizer <code>{{ e.corpus.tokenizer }}</code></span></h2>
+{% if e.problem %}<p class=bad>{{ e.problem }}</p>{% else %}
+<table><tr><th>Word</th><th>Searched as</th><th>Tokens</th><th>Query</th>{% if e.target %}<th>This provision</th>{% endif %}</tr>
+{% for t in e.terms %}{% set ti = loop.index0 %}{% for a in t.alternatives %}<tr>{% if loop.first %}<td rowspan="{{ t.alternatives | length }}">{{ t.word }}</td>{% endif %}
+<td>{{ a.text }}{% if not loop.first %} <span class="muted small">synonym</span>{% endif %}</td>
+<td class=mono>{{ a.tokens | join(' | ') if a.tokens else '(none: nothing to search)' }}</td><td class="mono small">{{ a.query }}</td>
+{% if e.target %}<td>{{ yn(e.target.words[ti].alternatives[loop.index0].matches) }}</td>{% endif %}</tr>{% endfor %}{% endfor %}</table>
+{% if e.target %}<p class="{{ 'ok' if e.target.position else 'note' }}">
+{% if e.target.position %}This provision is hit {{ e.target.position }}.
+{% elif not e.target.in_force %}This provision's version is not in force on {{ as_of }}{% if not target.version.live %} (it is a draft){% endif %}, so it is not searched.
+{% elif not e.target.indexed %}This provision is not in the search index, so no search finds it. Run <code>citata reindex</code>.
+{% elif e.target.missing %}This provision is not found: {{ e.target.missing | join(', ') }} {{ 'does' if e.target.missing | length == 1 else 'do' }} not match it.
+{% else %}Every word matches this provision, but it ranks below the first {{ limit }} hits.{% endif %}</p>{% endif %}
+<details><summary>SQL</summary><pre class=mono>{{ e.sql or '(nothing to search)' }}</pre><pre class=mono>{% for k, v in e.params.items() %}{{ k }} = {{ v }}
+{% endfor %}</pre></details>
+<h3>Hits</h3>
+{% if e.hits %}<table><tr><th>#</th><th>Citation</th><th>Rank</th><th>Snippet</th></tr>
+{% for h in e.hits %}<tr{% if target and h.provision_id == target.provision.provision_id %} class=note{% endif %}><td>{{ h.position }}</td>
+<td><a class=mono href="{{ href('/browse/provision', id=h.provision_id) }}">{{ h.citation }}</a><div class="small muted">{{ h.heading_path }}</div></td>
+<td class=mono>{{ h.rank }}</td><td class=small>{{ h.snippet }}</td></tr>{% endfor %}</table>
+{% else %}<p class=muted>No hits.</p>{% endif %}
+{% endif %}{% endfor %}{% endif %}
+{% endblock %}

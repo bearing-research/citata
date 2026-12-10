@@ -38,6 +38,12 @@ uv run citata check 某某法.txt --profile legal_zh
 
 Prefer the Word file where an issuer publishes both: a PDF has no paragraphs, only positioned lines, and conversion rebuilds them from the layout. A scanned PDF has no text layer and needs OCR first.
 
+To see what a knowledge base holds, open the browsing pages at `/browse` (off unless `CITATA_BROWSE_GROUP` names who may use them, `all` for everyone signed in): corpora, works and their versions (drafts included), each version's outline and provisions, its original file cut into segments by its profile (and whether a fresh split still gives what was stored), how the articles of two versions pair up with the differences in wording, the links made on each provision, what the search index holds for it, and a search taken apart (how each word is cut, the SQL, the ranks, and for one provision which words do not match it). They are read only, every view is logged, and they are in English.
+
+```
+CITATA_DEV_PERSON=dev CITATA_BROWSE_GROUP=all uv run citata serve   # then http://127.0.0.1:8000/browse
+```
+
 Each loaded file is kept as it was, by SHA-256, in an object store (a directory, `CITATA_OBJECTS`, one per database). `GET /api/source?ref=DAM@2024-12-01` returns it, and `uv run citata verify` checks every stored file against its hash and against the database (`--remove-orphans` deletes files no version names, once they are an hour old).
 
 ## Develop

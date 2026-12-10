@@ -5,6 +5,8 @@ import datetime as dt
 
 import pytest
 
+from citata import browse
+from citata import search as fts
 from citata.db import connect
 
 
@@ -69,3 +71,36 @@ def test_english_field_stems(svc):
     hits = svc().kb_search("spread rising", corpus="paper_english")["hits"]
     assert [h["citation"] for h in hits] == ["OB_ENGLISH@2025-01-01#Results"]
     assert svc().kb_search("spread rising", corpus="paper_icu")["hits"] == []  # icu does not stem
+
+
+def test_explaining(svc):
+    """What the browsing pages show for pdb:* corpora: how a word is cut, what the index holds for a provision,
+    and whether one word matches it."""
+    s = svc()
+    cur = s.conn.cursor()
+    assert fts.query_tokens(cur, "pdb:jieba", "电子档案")["tokens"] == ["电子", "档案"]
+    assert fts.query_tokens(cur, "pdb:english", "Running walls")["tokens"] == ["run", "wall"]
+    pid = s.conn.execute(
+        """SELECT p.provision_id FROM kb.provision p JOIN kb.version v USING (version_id)
+            JOIN kb.work w USING (work_id) WHERE w.cite_key = 'DAM' AND v.version_date = '2024-12-01'
+              AND p.path = '第六条'"""
+    ).fetchone()["provision_id"]
+    held = fts.indexed(cur, "pdb:jieba", pid)
+    assert held is not None and "开放" in held["body"]
+    assert fts.matches(cur, "pdb:jieba", pid, "开放") is True
+    assert fts.matches(cur, "pdb:jieba", pid, "飞机") is False
+    assert fts.matches(cur, "pdb:jieba", pid, "，") is None  # nothing to search
+    out = browse.Browser(s).explain("开放 飞机", None, pid)
+    (law,) = out["corpora"]
+    assert law["hits"] == [] and law["target"]["position"] is None
+    assert [a["matches"] for t in law["target"]["words"] for a in t["alternatives"]] == [True, False]
+    for tok in ("icu", "english"):  # the fields of other tokenizers are aliased
+        pid = s.conn.execute(
+            """SELECT p.provision_id FROM kb.provision p JOIN kb.version v USING (version_id)
+                JOIN kb.work w USING (work_id) WHERE w.cite_key = %s ORDER BY p.ordinal LIMIT 1""",
+            (f"OB_{tok.upper()}",),
+        ).fetchone()["provision_id"]
+        held = fts.indexed(cur, f"pdb:{tok}", pid)
+        assert held is not None and held["body"] and "heading" in held
+    v = browse.Browser(s).version("DAM", dt.date(2024, 12, 1))["version"]
+    assert v["indexed"] == v["provisions"] > 0

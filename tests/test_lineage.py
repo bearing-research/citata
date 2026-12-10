@@ -91,3 +91,21 @@ def test_a_retitled_section_is_reworded():
     old = rows("# Paper\n\nIntro text of the paper.\n\n## Scope\n\nThe same text stays here in both versions.\n")
     new = rows("# Paper\n\nIntro text of the paper.\n\n## Coverage\n\nThe same text stays here in both versions.\n")
     assert match(old, new).changes()["moved"] == [{"from": "Paper/Scope", "to": "Paper/Coverage", "text_changed": True}]
+
+
+def test_the_most_similar_article_wins_over_the_same_number():
+    """Two neighbouring clauses share boilerplate. An article is inserted before them and both are lightly
+    reworded: each old clause is still more than half like the new clause under its old number, but it is the
+    clause one number on."""
+    common = "违反本办法规定的，由主管机关责令限期改正，给予警告，可以并处罚款；"
+    nine, ten = common + "拒不移交档案的，对直接责任人员依法给予处分。", common + "擅自销毁档案的，依法追究刑事责任。"
+    old = _rows(("八", "档案应当妥善保管。"), ("九", nine), ("十", ten))
+    new = _rows(
+        ("八", "新增加的一条，与其他各条都不相同。"),
+        ("九", "档案应当妥善保管。"),
+        ("十", nine.replace("限期改正", "改正")),
+        ("十一", ten.replace("限期改正", "改正")),
+    )
+    m = match(old, new)
+    assert [(p.old, p.new) for p in m.pairs] == [("八", "九"), ("九", "十"), ("十", "十一")]
+    assert m.added == ["八"] and m.removed == []

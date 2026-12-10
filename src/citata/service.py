@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import datetime as dt
 import re
+import threading
 from dataclasses import dataclass, field, replace
 
 from psycopg.types.json import Jsonb
@@ -29,6 +30,8 @@ MAX_CONTEXT = 5
 SNIPPET = 120
 MAX_MATCHINGS = 64
 _MATCHINGS: dict[tuple, lineage.Matching] = {}  # see Service._matching
+_MATCHINGS_LOCK = threading.Lock()
+_MATCHING_NOW: dict[tuple, threading.Lock] = {}  # one lock per pairing being worked out
 
 
 class NotFound(Exception):
@@ -171,24 +174,37 @@ class Service:
         }
 
     def _matching(self, old: dict, new: dict) -> lineage.Matching:
-        """The pairing of two published versions' provisions. Kept per process: provisions are never changed or
-        deleted (the database refuses it), so the pairing only changes if one is added, which the count shows
-        (possible only in a corpus without confirmation)."""
+        """The pairing of two versions' provisions. Kept per process: provisions are never changed or deleted (the
+        database refuses it), so the pairing only changes if one is added, which the count shows (possible only in
+        a corpus without confirmation). The source hashes are in the key too, so a database rebuilt under the same
+        name, whose identity values start again, never gets another file's pairing."""
         ids = [old["version_id"], new["version_id"]]
         n = self.conn.execute("SELECT count(*) AS n FROM kb.provision WHERE version_id = ANY(%s)", (ids,)).fetchone()
-        key = (self.conn.info.dsn, *ids, n["n"])
-        if key not in _MATCHINGS:
-            rows = [
-                self.conn.execute(
-                    "SELECT path, wording_hash, body, number FROM kb.provision WHERE version_id = %s ORDER BY ordinal",
-                    (v["version_id"],),
-                ).fetchall()
-                for v in (old, new)
-            ]
-            if len(_MATCHINGS) >= MAX_MATCHINGS:
-                _MATCHINGS.pop(next(iter(_MATCHINGS)))
-            _MATCHINGS[key] = lineage.match(*rows)
-        return _MATCHINGS[key]
+        key = (self.conn.info.dsn, *ids, old["source_hash"], new["source_hash"], n["n"])
+        with _MATCHINGS_LOCK:
+            found = _MATCHINGS.get(key)
+            wait = _MATCHING_NOW.setdefault(key, threading.Lock())
+        if found is not None:
+            return found
+        with wait:  # pairing a long law takes seconds: requests that ask meanwhile wait for the one at work
+            with _MATCHINGS_LOCK:
+                found = _MATCHINGS.get(key)
+            if found is None:
+                rows = [
+                    self.conn.execute(
+                        "SELECT path, wording_hash, body, number FROM kb.provision WHERE version_id = %s ORDER BY ordinal",
+                        (v["version_id"],),
+                    ).fetchall()
+                    for v in (old, new)
+                ]
+                found = lineage.match(*rows)
+                with _MATCHINGS_LOCK:  # the read API serves requests on several threads
+                    while len(_MATCHINGS) >= MAX_MATCHINGS:
+                        _MATCHINGS.pop(next(iter(_MATCHINGS)))
+                    _MATCHINGS[key] = found
+        with _MATCHINGS_LOCK:
+            _MATCHING_NOW.pop(key, None)
+        return found
 
     @staticmethod
     def _twin_args(work: dict, v: dict, p: dict) -> dict:
@@ -232,7 +248,7 @@ class Service:
         for ck in targets:
             try:
                 found += fts.search(self.conn.cursor(), ck, tokenizers[ck], query, self.s.as_of, filters, limit + 1)
-            except ValueError:
+            except fts.UnknownTokenizer:
                 continue  # a tokenizer this backend does not have
         found.sort(key=lambda r: (-r["rank"], r["provision_id"]))
         words = query_words(query)
@@ -308,7 +324,7 @@ class Service:
                 for r in rows
             ]
         newer = self.conn.execute(
-            """SELECT version_id, version_date FROM kb.v_version_live
+            """SELECT version_id, version_date, source_hash FROM kb.v_version_live
                 WHERE work_id = %s AND version_date > %s ORDER BY version_date DESC LIMIT 1""",
             (work["work_id"], v["version_date"]),
         ).fetchone()

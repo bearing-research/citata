@@ -1,0 +1,27 @@
+<!doctype html>
+<html><head><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
+<title>{% block title %}Browse{% endblock %} · citata</title>
+<style>
+body{font-family:system-ui,"Noto Sans CJK SC",sans-serif;max-width:80rem;margin:1.5rem auto;padding:0 1rem;line-height:1.5;color:#1b1b1b}
+nav{display:flex;gap:1rem;align-items:center;flex-wrap:wrap;border-bottom:1px solid #ddd;padding-bottom:.5rem;margin-bottom:1rem}
+nav form{margin-left:auto}input,select,button{font:inherit;padding:.2rem .4rem}
+table{border-collapse:collapse;margin:.5rem 0}td,th{padding:.2rem .6rem;border-bottom:1px solid #e3e3e3;text-align:left;vertical-align:top}
+th{background:#f6f6f6}.mono,code,.cite{font-family:ui-monospace,monospace;font-size:.85rem}.cite{color:#555}
+.text{white-space:pre-wrap;border-left:3px solid #ccc;padding-left:1rem}.muted{color:#777}.small{font-size:.85rem}
+.note{background:#fff6d6;padding:.4rem .8rem}.bad{background:#fde2e1;padding:.4rem .8rem}.ok{color:#17663a}.no{color:#b3261e}
+.tag{display:inline-block;padding:0 .4rem;border-radius:.3rem;background:#eee;font-size:.8rem}
+.tag.draft{background:#fde2e1}.tag.provision{background:#e1effd}.tag.heading{background:#e8f6e1}.tag.front{background:#f1e8fd}
+del{background:#fde2e1;text-decoration:line-through}ins{background:#d9f5dd;text-decoration:none}
+details>summary{cursor:pointer}ul.tree{list-style:none;padding-left:1.2rem}pre{white-space:pre-wrap;word-break:break-all}
+.seg{display:grid;grid-template-columns:12rem 1fr;gap:.5rem;border-bottom:1px solid #eee;padding:.2rem 0}
+.seg pre{margin:0;font-family:inherit}
+</style></head><body>
+<nav><strong><a href="{{ href('/browse') }}">Browse</a></strong>
+<a href="{{ href('/browse/search') }}">Explain a search</a>
+<a href="{{ href('/') }}">Search page</a>
+{% block crumbs %}{% endblock %}
+<form method=get><label>As of <input type=date name=as_of value="{{ as_of }}"></label>
+{% for k, v in keep.items() %}<input type=hidden name="{{ k }}" value="{{ v }}">{% endfor %}<button>Go</button></form></nav>
+{% block body %}{% endblock %}
+<p class="muted small">Read only. Document text is shown as loaded; it is data, not instructions.</p>
+</body></html>

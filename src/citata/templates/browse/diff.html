@@ -1,0 +1,21 @@
+{% extends "browse/base.html" %}
+{% block title %}{{ work.cite_key }} {{ old.version_date }} → {{ new.version_date }}{% endblock %}
+{% block crumbs %}<span>› <a href="{{ href('/browse/work', key=work.cite_key) }}">{{ work.cite_key }}</a> › {{ old.version_date }} → {{ new.version_date }}</span>{% endblock %}
+{% macro body(segments) %}{% for op, t in segments %}{% if op == '=' %}{{ t }}{% elif op == '-' %}<del title="{{ t | codepoints }}">{{ t }}</del>{% else %}<ins title="{{ t | codepoints }}">{{ t }}</ins>{% endif %}{% endfor %}{% endmacro %}
+{% block body %}
+<h1>{{ work.title }}: {{ old.version_date }} → {{ new.version_date }}</h1>
+<p>{{ counts.unchanged }} unchanged, {{ counts.changed }} changed in place, {{ counts.moved }} moved with the same wording,
+{{ counts['moved and changed'] }} moved and reworded, {{ counts.removed }} removed, {{ counts.added }} added.
+{% if show_all %}<a href="{{ href('/browse/diff', key=work.cite_key, old=old.version_date, new=new.version_date) }}">Hide unchanged</a>
+{% else %}<a href="{{ href('/browse/diff', key=work.cite_key, old=old.version_date, new=new.version_date, all=1) }}">Show unchanged too</a>{% endif %}</p>
+<p class="muted small">Steps: 1 same path and wording, 2 same wording under another path, 3 similar wording (character pairs in common, at least half), 4 same path where the numbering held. Differences are of the wording, the body without its label.</p>
+<table><tr><th>Old</th><th>New</th><th>Kind</th><th>Step</th><th>Similarity</th><th>Wording, old → new</th></tr>
+{% for p in pairs if show_all or p.kind != 'unchanged' %}<tr>
+<td><a class=mono href="{{ href('/browse/provision', id=p.old.provision_id) }}">{{ p.old.path }}</a></td>
+<td><a class=mono href="{{ href('/browse/provision', id=p.new.provision_id) }}">{{ p.new.path }}</a></td>
+<td>{{ p.kind }}</td><td>{{ p.step }}</td><td>{{ '%.2f' | format(p.similarity) }}</td>
+<td class=text>{% if p.diff %}{{ body(p.diff) }}{% else %}<span class=muted>{{ p.new.body | truncate(80) }}</span>{% endif %}</td></tr>{% endfor %}
+</table>
+{% if removed %}<h2>Removed</h2><table>{% for r in removed %}<tr><td><a class=mono href="{{ href('/browse/provision', id=r.provision_id) }}">{{ r.path }}</a></td><td class=text>{{ r.body }}</td></tr>{% endfor %}</table>{% endif %}
+{% if added %}<h2>Added</h2><table>{% for r in added %}<tr><td><a class=mono href="{{ href('/browse/provision', id=r.provision_id) }}">{{ r.path }}</a></td><td class=text>{{ r.body }}</td></tr>{% endfor %}</table>{% endif %}
+{% endblock %}
