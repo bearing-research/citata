@@ -250,6 +250,6 @@ def test_convert_writes_text_and_never_overwrites(tmp_path):
     run("check", tmp_path / "law.txt", "--profile", "legal_zh")
     (tmp_path / "broken.pdf").write_bytes(b"not a pdf")
     r = run("convert", tmp_path / "broken.pdf", code=2)
-    assert "could not be converted" in r.output
+    assert "not a readable PDF" in r.output
     (tmp_path / "law.rtf").write_text("x")
     run("convert", tmp_path / "law.rtf", "-o", tmp_path / "rtf.txt", code=2)

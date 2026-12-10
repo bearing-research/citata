@@ -149,8 +149,8 @@ def convert(
     except ImportError as e:
         typer.echo(f"refused: conversion needs the convert extra (pip install 'citata[convert]'): {e}", err=True)
         raise typer.Exit(2) from None
-    except Exception as e:  # not a format it converts, or a damaged file: python-docx and pdfminer raise their own
-        typer.echo(f"refused: {file.name} could not be converted: {e}", err=True)
+    except conversion.ConversionError as e:  # not a format it converts, or a damaged file
+        typer.echo(f"refused: {e}", err=True)
         raise typer.Exit(2) from None
     try:
         with open(out, "x", encoding="utf-8") as f:

@@ -4,7 +4,7 @@ from collections.abc import Sequence
 
 import pytest
 
-from citata.convert import _gutter, _Line, convert, fix_chars, paragraphs
+from citata.convert import ConversionError, _gutter, _Line, convert, fix_chars, paragraphs
 from citata.split import split
 
 docx = pytest.importorskip("docx")
@@ -37,8 +37,24 @@ def test_docx_paragraphs_tables_and_numbering(tmp_path):
 
 
 def test_unknown_format(tmp_path):
-    with pytest.raises(ValueError):
+    with pytest.raises(ConversionError):
         convert(tmp_path / "law.html")
+
+
+@pytest.mark.parametrize("name,data", [("a.pdf", b"not a pdf"), ("a.docx", b"not a docx")])
+def test_damaged_files_raise_conversion_error(tmp_path, name, data):
+    (tmp_path / name).write_bytes(data)
+    with pytest.raises(ConversionError):
+        convert(tmp_path / name)
+
+
+def test_zip_that_is_not_a_word_file(tmp_path):
+    import zipfile
+
+    with zipfile.ZipFile(tmp_path / "a.docx", "w") as z:
+        z.writestr("x.txt", "hi")
+    with pytest.raises(ConversionError):
+        convert(tmp_path / "a.docx")
 
 
 def _page(page: int, rows: Sequence[tuple[float, float, str]], top: float = 80.0) -> list[_Line]:

@@ -26,6 +26,7 @@ from __future__ import annotations
 import re
 import statistics
 import unicodedata
+import zipfile
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -40,6 +41,10 @@ RE_LATIN_END = re.compile(r"[A-Za-z0-9]$")
 RE_LATIN_START = re.compile(r"^[A-Za-z0-9]")
 
 
+class ConversionError(Exception):
+    """The file could not be converted: not a format this module converts, or a damaged file."""
+
+
 @dataclass
 class Conversion:
     text: str
@@ -52,7 +57,7 @@ def convert(path: Path) -> Conversion:
         return docx_to_text(path)
     if suffix == ".pdf":
         return pdf_to_text(path)
-    raise ValueError(f"{path.name}: can convert {', '.join(SUFFIXES)} only")
+    raise ConversionError(f"{path.name}: can convert {', '.join(SUFFIXES)} only")
 
 
 def fix_chars(text: str) -> str:
@@ -85,7 +90,15 @@ def docx_to_text(path: Path) -> Conversion:
     from docx.table import Table
     from docx.text.paragraph import Paragraph
 
-    document = docx.Document(str(path))
+    from docx.opc.exceptions import PackageNotFoundError
+    from lxml.etree import XMLSyntaxError
+
+    try:
+        document = docx.Document(str(path))
+    except PackageNotFoundError as e:  # not a zip file, or not found
+        raise ConversionError(f"{path.name} is not a Word (.docx) file") from e
+    except (KeyError, zipfile.BadZipFile, XMLSyntaxError) as e:  # a zip without the parts, or broken XML in them
+        raise ConversionError(f"{path.name} is a damaged Word file: {e}") from e
     lines: list[str] = []
     numbered = 0
     skipped: set[str] = set()
@@ -162,19 +175,25 @@ class _Line:
 
 def pdf_to_text(path: Path) -> Conversion:
     import pdfplumber
+    from pdfminer.pdftypes import PDFException
+    from pdfminer.psexceptions import PSException
+    from pdfplumber.utils.exceptions import PdfminerException
 
     warnings: list[str] = []
     lines: list[_Line] = []
     sizes: list[float] = []  # font sizes: the em, which a Chinese character's width equals
     page_width = page_height = 0.0
-    with pdfplumber.open(str(path)) as pdf:
-        for pno, page in enumerate(pdf.pages, 1):
-            page_width, page_height = float(page.width), float(page.height)
-            if not page.chars:
-                warnings.append(f"page {pno} has no text layer (a scan?): it needs OCR, and is left out")
-                continue
-            sizes += [float(c["size"]) for c in page.chars]
-            lines += _page_lines(page, pno, statistics.median(float(c["size"]) for c in page.chars))
+    try:
+        with pdfplumber.open(str(path)) as pdf:
+            for pno, page in enumerate(pdf.pages, 1):
+                page_width, page_height = float(page.width), float(page.height)
+                if not page.chars:
+                    warnings.append(f"page {pno} has no text layer (a scan?): it needs OCR, and is left out")
+                    continue
+                sizes += [float(c["size"]) for c in page.chars]
+                lines += _page_lines(page, pno, statistics.median(float(c["size"]) for c in page.chars))
+    except (PdfminerException, PDFException, PSException) as e:  # not a PDF, or a damaged one
+        raise ConversionError(f"{path.name} is not a readable PDF: {e}") from e
     if not lines:
         return Conversion("", [*warnings, "no text found"])
     em = statistics.median(sizes)
