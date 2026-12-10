@@ -332,3 +332,36 @@ def test_html_root_and_encoding(tmp_path):
         convert(page, "nowhere")
     with pytest.raises(ConversionError, match="HTML files only"):
         convert(tmp_path / "a.pdf", "text")
+
+
+def test_html_xhtml_legacy_charsets_and_whitespace(tmp_path):
+    page = tmp_path / "x.html"
+    page.write_bytes(
+        b'<?xml version="1.0" encoding="utf-8"?><html><body><p>build\xc2\xadings\xe2\x80\x80here</p></body></html>'
+    )
+    assert convert(page).text == "buildings here\n"
+    # labels read as browsers read them: gb2312 as GB18030 (\u9555 is GBK only), iso-8859-1 as Windows-1252
+    page.write_bytes(
+        b"<html><head><meta charset='gb2312'></head><body><p>" + "朱镕基".encode("gbk") + b"</p></body></html>"
+    )
+    c = convert(page)
+    assert (c.text, c.warnings) == ("朱镕基\n", [])
+    page.write_bytes(b"<html><head><meta charset='iso-8859-1'></head><body><p>\x93x\x94</p></body></html>")
+    assert convert(page).text == "\u201cx\u201d\n"
+    # bytes that do not decode are replaced, with a warning
+    page.write_bytes(b"<html><head><meta charset='utf-8'></head><body><p>a\xffb</p></body></html>")
+    c = convert(page)
+    assert c.text == "a\ufffdb\n" and any("U+FFFD" in w for w in c.warnings)
+
+
+def test_html_pre_sectioning_headers_and_hidden_cells(tmp_path):
+    page = tmp_path / "p.html"
+    page.write_bytes(
+        b"<html><body><header>Site</header><article><header><h1>Chapter 16.04</h1></header>"
+        b"<pre>16.04.010 Purpose.\n16.04.020   Definitions.</pre>"
+        b"<table><tr><td>Roof</td><td style='display:none'>id 42</td><td>25</td></tr></table>"
+        b"<footer>Ord. 1 \xc2\xa7 1, 2020.</footer></article><footer>Contact</footer></body></html>"
+    )
+    assert convert(page).text == (
+        "Chapter 16.04\n16.04.010 Purpose.\n16.04.020 Definitions.\nRoof\t25\nOrd. 1 \u00a7 1, 2020.\n"
+    )

@@ -24,15 +24,17 @@ text of other documents printed on the same page (a gazette runs one document in
 splitter's checks catch some of this, not all. Prefer the Word file where an issuer publishes both.
 
 HTML pages carry their paragraphs as block elements (p, div, headings, list items, table rows); each becomes a line,
-with runs of white space inside it (line ends in the source, non-breaking spaces) collapsed to one space and a
-<br> kept as a line break. Table rows become tab-separated lines, as from Word. A page's own furniture (script, style,
-nav, header, footer, forms, buttons, links styled as buttons, hidden elements) is dropped. Where the text sits inside
+with runs of white space inside it (line ends in the source, non-breaking spaces) collapsed to one space, soft hyphens
+removed, and a <br> kept as a line break; a <pre> keeps its line ends. Table rows become tab-separated lines, as from
+Word. A page's own furniture (script, style, nav, forms, buttons, links styled as buttons, hidden elements, and a
+header or footer outside any article, section or main element) is dropped. Where the text sits inside
 the site's menus and listings, name the element that holds it (`root`, an id or a tag name); otherwise the page's
 <main>, else its <body>, is read. Needs the `convert` extra (`pdfplumber`, `python-docx`, `lxml`).
 """
 
 from __future__ import annotations
 
+import codecs
 import re
 import statistics
 import unicodedata
@@ -214,30 +216,59 @@ HTML_DROP = {
     "button", "footer", "form", "head", "header", "iframe", "input", "nav", "noscript", "object", "script", "select",
     "style", "svg", "template", "textarea", "title",
 }  # fmt: skip
-RE_SPACE = re.compile(r"[ \t\n\r\f\v\u00a0\u2002-\u200a\u202f\u205f\u3000]+")  # not U+200B..U+200D, which join
-RE_ZERO_WIDTH = re.compile(r"[\u200b\ufeff]")
+RE_SPACE = re.compile(r"[ \t\n\r\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+")  # not U+200B..D
+RE_ZERO_WIDTH = re.compile(r"[\u00ad\u200b\ufeff]")  # soft hyphens too: Word puts them inside words
+HTML_SECTIONING = {"article", "main", "section"}  # a <header> or <footer> inside one belongs to the text
 
 
 RE_META_CHARSET = re.compile(rb"""<meta[^>]+charset\s*=\s*["']?([A-Za-z0-9_.:-]+)""", re.IGNORECASE)
+RE_XML_DECLARATION = re.compile(r"^\s*<\?xml[^>]*\?>")
+# Labels that browsers read as a wider encoding (WHATWG Encoding Standard): pages that say gb2312 or iso-8859-1 are
+# routinely written in GBK or Windows-1252, and the narrower codec would lose their characters.
+CHARSET_ALIASES = {
+    **dict.fromkeys(("gb2312", "gb_2312", "gb_2312-80", "gbk", "x-gbk", "csgb2312", "chinese", "iso-ir-58"), "gb18030"),
+    **dict.fromkeys(("big5", "x-x-big5", "cn-big5", "csbig5", "big5-hkscs"), "big5hkscs"),
+    **dict.fromkeys(("shift_jis", "shift-jis", "sjis", "x-sjis", "ms_kanji", "csshiftjis", "windows-31j"), "cp932"),
+    **dict.fromkeys(("euc-kr", "ks_c_5601-1987", "korean", "cseuckr", "windows-949"), "cp949"),
+    **dict.fromkeys(
+        ("iso-8859-1", "iso8859-1", "iso_8859-1", "latin1", "l1", "cp819", "ibm819", "us-ascii", "ascii",
+         "ansi_x3.4-1968", "windows-1252", "x-cp1252"),
+        "cp1252",
+    ),
+}  # fmt: skip
 
 
-def _html_decode(data: bytes) -> str:
-    """A page's text: by its byte-order mark, else its <meta charset>, else UTF-8 if it decodes, else Windows-1252
-    (what browsers assume for a page that names no encoding). The server's Content-Type header is not kept with a
-    saved file, so it cannot be consulted."""
+def _decode(data: bytes, encoding: str, warnings: list[str]) -> str:
+    try:
+        return data.decode(encoding)
+    except UnicodeDecodeError:
+        text = data.decode(encoding, errors="replace")
+        warnings.append(f"bytes that are not {encoding} were replaced with U+FFFD; check the page's encoding")
+        return text
+
+
+def _html_decode(data: bytes, warnings: list[str]) -> str:
+    """A page's text: by its byte-order mark, else its <meta charset> (read as browsers read it), else UTF-8 if it
+    decodes, else Windows-1252 (what browsers assume for a page that names no encoding). The server's Content-Type
+    header is not kept with a saved file, so it cannot be consulted. Bytes that do not decode are replaced, and a
+    warning says so."""
     for bom, enc in ((b"\xef\xbb\xbf", "utf-8"), (b"\xff\xfe", "utf-16-le"), (b"\xfe\xff", "utf-16-be")):
         if data.startswith(bom):
-            return data[len(bom) :].decode(enc, errors="replace")
+            return _decode(data[len(bom) :], enc, warnings)
     m = RE_META_CHARSET.search(data[:4096])
     if m:
+        label = m.group(1).decode("ascii").lower()
+        enc = CHARSET_ALIASES.get(label, label)
         try:
-            return data.decode(m.group(1).decode("ascii"), errors="replace")
+            codecs.lookup(enc)
         except LookupError:
             pass  # an encoding Python does not know: fall back as if none were named
+        else:
+            return _decode(data, enc, warnings)
     try:
         return data.decode("utf-8")
     except UnicodeDecodeError:
-        return data.decode("cp1252", errors="replace")
+        return _decode(data, "cp1252", warnings)
 
 
 def html_to_text(path: Path, root: str | None = None) -> Conversion:
@@ -245,8 +276,11 @@ def html_to_text(path: Path, root: str | None = None) -> Conversion:
     import lxml.html
 
     data = path.read_bytes()
+    warnings: list[str] = []
+    # lxml refuses a str that still declares an encoding (XHTML's <?xml ... encoding="utf-8"?>); it is decoded already
+    text = RE_XML_DECLARATION.sub("", _html_decode(data, warnings), count=1)
     try:
-        doc = lxml.html.document_fromstring(_html_decode(data))
+        doc = lxml.html.document_fromstring(text)
     except (lxml.etree.ParserError, ValueError) as e:
         raise ConversionError(f"{path.name} is not an HTML file: {e}") from e
     if root is not None:
@@ -265,13 +299,21 @@ def html_to_text(path: Path, root: str | None = None) -> Conversion:
     lines: list[str] = []
     buf: list[str] = []
 
-    def flush() -> None:
-        text = RE_SPACE.sub(" ", RE_ZERO_WIDTH.sub("", "".join(buf))).strip()
+    def flush(pre: bool = False) -> None:
+        raw = RE_ZERO_WIDTH.sub("", "".join(buf))
         buf.clear()
-        if text:
-            lines.append(text)
+        for part in raw.split("\n") if pre else (raw,):  # <pre> keeps its line ends
+            text = RE_SPACE.sub(" ", part).strip()
+            if text:
+                lines.append(text)
+
+    def page_furniture(el) -> bool:
+        """A <header> or <footer> of the page, not one inside an article, section or main element."""
+        return not any(a.tag in HTML_SECTIONING for a in el.iterancestors())
 
     def dropped(el) -> bool:
+        if el.tag in ("header", "footer"):
+            return page_furniture(el)
         if el.tag in HTML_DROP or el.get("hidden") is not None or el.get("aria-hidden") == "true":
             return True
         if el.get("role") == "button" or "btn" in (el.get("class") or "").split():
@@ -305,9 +347,17 @@ def html_to_text(path: Path, root: str | None = None) -> Conversion:
                     skipped.add(child.tag)
             elif child.tag == "tr":
                 flush()
-                cells = [cell_text(c) for c in child if isinstance(c.tag, str) and c.tag in ("td", "th")]
+                cells = [
+                    cell_text(c) for c in child if isinstance(c.tag, str) and c.tag in ("td", "th") and not dropped(c)
+                ]
                 if any(cells):
                     lines.append(_row(cells))
+            elif child.tag == "pre":
+                flush()
+                if child.text:
+                    buf.append(child.text)
+                walk(child)
+                flush(pre=True)
             elif child.tag in HTML_BLOCK:
                 flush()
                 if child.text:
@@ -325,7 +375,6 @@ def html_to_text(path: Path, root: str | None = None) -> Conversion:
         buf.append(start.text)
     walk(start)
     flush()
-    warnings = []
     if skipped:
         warnings.append(f"content that is not text was left out: {', '.join(sorted(skipped))}")
     return _finish("\n".join(lines) + "\n" if lines else "", warnings)

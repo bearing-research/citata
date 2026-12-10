@@ -360,3 +360,21 @@ def test_sections_pinpoint(read):
     assert (prof.pinpoint(body, ["105.2.1"]) or "").startswith("105.2.1 Emergency repairs.")
     assert prof.pinpoint(body, ["105.9"]) is None
     assert prof.pinpoint(body, ["A"]) is None
+
+
+def test_sections_prose_heading_full_stop_and_prefixed_label():
+    # a wrapped sentence starting "Article 3 of" stays in its section; a number with a full stop is a section
+    text = (
+        "Chapter 9.04\n9.04.010 Purpose.\nThe following amends\nArticle 3 of the model code as shown.\n"
+        "9.04.020. Two.\nText.\nARTICLE II - DEFINITIONS\n9.04.030 Three.\nText.\n"
+    )
+    r = split(text, "sections")
+    assert r.ok, r.problems
+    assert [p.path for p in r.provisions] == ["9.04.010", "9.04.020", "9.04.030"]
+    assert r.provisions[0].body.endswith("Article 3 of the model code as shown.")
+    assert r.provisions[1].label == "9.04.020." and r.provisions[1].wording == "Two.\nText."
+    assert r.provisions[2].heading_path == "Chapter 9.04 / ARTICLE II - DEFINITIONS"
+    # the label carries the prefix, so a renumbered section keeps the same wording
+    old = split("Chapter 51-99 WAC\nWAC 51-99-0110 Reserved.\n", "sections").provisions[0]
+    new = split("Chapter 51-99 WAC\nWAC 51-99-0120 Reserved.\n", "sections").provisions[0]
+    assert old.label == "WAC 51-99-0110" and old.wording_hash == new.wording_hash

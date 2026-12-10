@@ -8,11 +8,13 @@ sections rise but skip: the decimal profile's 1..N check would refuse every one.
 The file's first line that starts with a number, or with "Chapter" and a number, names the chapter; everything up to
 it is front matter. A section is a line that starts with the chapter's number, a "." or "-", and the section's own
 part (digits, then an optional letter, then optionally "." and digits), optionally after a short prefix (§, Sec.,
-Section, or an abbreviation in capitals such as WAC or K.C.C.), followed by a space or the end of the line. The
-section runs to the next section or heading. Its path is its full number (16.04.010), which is also its label.
+Section, or an abbreviation in capitals such as WAC or K.C.C.), followed by a space or the end of the line, with or
+without a full stop. The section runs to the next section or heading. Its path is its full number (16.04.010); its
+label is the line up to the end of the number, prefix included, so a renumbered section keeps the same wording.
 
-A line that starts with Part, Article, Subchapter or Division and a number (in capitals or not) is a heading inside the
-chapter; the chapter's title (the rest of its line, and the lines after it up to the first section, apart from a
+A line of at most 120 characters that starts with Part, Article, Subchapter or Division and a number (in capitals or
+not), followed by nothing, a dash, or a title starting with a capital or digit, is a heading inside the chapter (so a
+wrapped sentence "Article 3 of the model code" stays in its section); the chapter's title (the rest of its line, and the lines after it up to the first section, apart from a
 "Sections:" line) and the current heading make the heading path.
 
 Codes print a list of the chapter's sections before the text. When the first section's number occurs again further
@@ -37,8 +39,10 @@ NUM = r"\d+[A-Za-z]?(?:[.-]\d+[A-Za-z]?)*"
 RE_CHAPTER = re.compile(rf"^[ \t]*(?:chapter[ \t]+)?({NUM})(?=[ \t.]|$)(.*)$", re.IGNORECASE)
 PREFIX = r"(?:§+[ \t]*|(?:Sec\.|Section|SECTION)[ \t]+|[A-Z](?:[A-Z.]{0,6}[A-Z.])?[ \t]+)?"
 RE_HEADING = re.compile(
-    r"^[ \t]*(?:Part|PART|Article|ARTICLE|Subchapter|SUBCHAPTER|Division|DIVISION)[ \t]+(?:\d+[A-Z]?|[IVXLC]+)\b"
+    r"^[ \t]*(?:Part|PART|Article|ARTICLE|Subchapter|SUBCHAPTER|Division|DIVISION)[ \t]+(?:\d+[A-Z]?|[IVXLC]+)"
+    r"[.:]?(?:[ \t]*$|[ \t]*[-\u2013\u2014][ \t]*\S|[ \t]+[A-Z0-9(])"
 )
+HEADING_MAX = 120  # a longer line is a sentence that happens to start with "Article 3", not a heading
 RE_SUBSECTION = re.compile(r"^[ \t]*(\d+(?:\.\d+)+)(?=[ \t]|$)")
 RE_SECTIONS_LABEL = re.compile(r"^[ \t]*sections:?[ \t]*$", re.IGNORECASE)
 
@@ -56,27 +60,29 @@ class SectionsProfile:
 
     def _section_re(self, chapter: str) -> re.Pattern[str]:
         return re.compile(
-            rf"^[ \t]*{PREFIX}({re.escape(chapter)}[.-](\d+[A-Za-z]?(?:\.\d+)?))(?=[ \t]|$)(?:[ \t]+(.*?))?[ \t]*$"
+            rf"^[ \t]*{PREFIX}({re.escape(chapter)}[.-](\d+[A-Za-z]?(?:\.\d+)?))\.?(?=[ \t]|$)(?:[ \t]+(.*?))?[ \t]*$"
         )
 
     def _parse(self, lines: list[str]):
-        """(chapter line index, chapter number, title lines end, list span or None, marks): marks are
-        (line index, kind, number or heading text) for each section and heading line after the chapter line."""
+        """(chapter line index, chapter number, marks, list span or None), or None without a chapter line. Marks are
+        (line index, kind, number or heading text, label) for each section and heading line after the chapter line;
+        a section's label is its line up to the end of its number (with any prefix, such as WAC or §)."""
         ch = self._chapter(lines)
         if ch is None:
             return None
         ci, chapter, _rest = ch
         rx = self._section_re(chapter)
-        marks: list[tuple[int, str, str]] = []
+        marks: list[tuple[int, str, str, str]] = []
         for i in range(ci + 1, len(lines)):
             text = lines[i].rstrip("\n")
             m = rx.match(text)
             if m:
-                marks.append((i, "section", m.group(1)))
-            elif RE_HEADING.match(text):
-                marks.append((i, "heading", " ".join(text.split())))
+                end = m.end(1) + (text[m.end(1) : m.end(1) + 1] == ".")  # a full stop after the number is part of it
+                marks.append((i, "section", m.group(1), text[:end].strip()))
+            elif RE_HEADING.match(text) and len(text.strip()) <= HEADING_MAX:
+                marks.append((i, "heading", " ".join(text.split()), ""))
         listing = None
-        sections = [(i, n) for i, k, n in marks if k == "section"]
+        sections = [(i, n) for i, k, n, _ in marks if k == "section"]
         if sections:
             first_i, first_n = sections[0]
             again = next((i for i, n in sections[1:] if n == first_n), None)
@@ -110,7 +116,7 @@ class SectionsProfile:
         else:
             segs.append(Segment("heading", "".join(lines[ci:head_end]), number=chapter))
         part = ""
-        for k, (i, kind, value) in enumerate(body_marks):
+        for k, (i, kind, value, label) in enumerate(body_marks):
             end = body_marks[k + 1][0] if k + 1 < len(body_marks) else len(lines)
             raw = "".join(lines[i:end])
             if kind == "heading":
@@ -118,7 +124,7 @@ class SectionsProfile:
                 segs.append(Segment("heading", raw, attrs={"part": value}))
                 continue
             hp = " / ".join(x for x in (title, part) if x)
-            segs.append(Segment("provision", raw, path=value, number=value, heading_path=hp, label=value))
+            segs.append(Segment("provision", raw, path=value, number=value, heading_path=hp, label=label))
         return segs
 
     def _sort_key(self, number: str, chapter: str, padded: bool) -> tuple:
@@ -138,7 +144,7 @@ class SectionsProfile:
         ci, chapter, marks, listing = parsed
         problems: list[str] = []
         body = [m for m in marks if listing is None or m[0] >= listing[1]]
-        numbers = [n for _, kind, n in body if kind == "section"]
+        numbers = [n for _, kind, n, _ in body if kind == "section"]
         padded = any(n[len(chapter) + 1 :].startswith("0") for n in numbers)
         seen: set[str] = set()
         prev = None
@@ -150,11 +156,11 @@ class SectionsProfile:
             if prev is not None and key <= prev[1] and n != prev[0]:
                 problems.append(f"section {n} follows {prev[0]}: sections must rise")
             prev = (n, key)
-        for k, (_i, kind, value) in enumerate(body):
+        for k, (_i, kind, value, _label) in enumerate(body):
             if kind == "heading" and (k + 1 == len(body) or body[k + 1][1] != "section"):
                 problems.append(f"heading {value!r} is not followed by a section")
         if listing is not None:
-            listed = [n for i, kind, n in marks if kind == "section" and listing[0] <= i < listing[1]]
+            listed = [n for i, kind, n, _ in marks if kind == "section" and listing[0] <= i < listing[1]]
             if listed != numbers:
                 missing = [n for n in numbers if n not in listed]
                 extra = [n for n in listed if n not in numbers]
