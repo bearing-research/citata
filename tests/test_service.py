@@ -283,3 +283,36 @@ def test_a_long_provision_warns_that_phrases_will_be_missed(conn, texts, service
     assert service(conn, dt.date(2025, 6, 1)).kb_search("土强度")["hits"] == []
     _, r = load.load_version(conn, "law", "SHORT", "短条文", texts / "law_v1.txt", dt.date(2025, 1, 1))
     assert r.warnings == []
+
+
+def test_links_follow_an_unchanged_article_into_newer_versions(law_conn, load_dam, service):
+    load_dam(law_conn, effective_from=dt.date(2025, 1, 1))
+    load.confirm(law_conn, "DAM", dt.date(2024, 12, 1), "librarian")
+    load.add_relation(law_conn, "cites", "DAM@2024-12-01#第六条", "DAM@2024-12-01#第一条")  # 第六条 is unchanged
+    load.add_relation(law_conn, "cites", "DAM@2024-12-01#第四条", "DAM@2024-12-01#第一条")  # 第四条 changes
+    law_conn.execute(
+        """INSERT INTO kb.external_link (system, object_kind, object_id, provision_id, added_by)
+           SELECT 'checker', 'rule', 'R-' || p.path, p.provision_id, 'librarian'
+             FROM kb.provision p JOIN kb.version v USING (version_id)
+            WHERE v.version_date = '2024-12-01' AND p.path IN ('第四条', '第六条')"""
+    )
+    load_dam(law_conn, "law_v2.txt", dt.date(2026, 5, 1))
+    load.confirm(law_conn, "DAM", dt.date(2026, 5, 1), "librarian", effective_from=dt.date(2026, 7, 1))
+    s = service(law_conn, dt.date(2026, 8, 1))
+
+    six = s.kb_related("DAM#第六条")
+    assert [(r["direction"], r["target"], r["made_on"]) for r in six["relations"]] == [
+        ("outgoing", "DAM@2024-12-01#第一条", "DAM@2024-12-01#第六条")  # the target stays as it was made
+    ]
+    assert [(x["object_id"], x["made_on"]) for x in six["external_links"]] == [("R-第六条", "DAM@2024-12-01#第六条")]
+    # The wording of 第四条 changed: its links stay with the version they were made on.
+    four = s.kb_related("DAM#第四条")
+    assert four["relations"] == [] and four["external_links"] == []
+    old = s.kb_related("DAM@2024-12-01#第四条")
+    assert [x["object_id"] for x in old["external_links"]] == ["R-第四条"]
+    assert "made_on" not in old["external_links"][0] and "made_on" not in old["relations"][0]
+
+    # Made again on the newer version: listed once, as its own.
+    load.add_relation(law_conn, "cites", "DAM@2026-05-01#第六条", "DAM@2024-12-01#第一条")
+    six = s.kb_related("DAM#第六条")
+    assert len(six["relations"]) == 1 and "made_on" not in six["relations"][0]

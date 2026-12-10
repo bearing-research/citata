@@ -323,35 +323,68 @@ class Service:
         }
 
     def kb_related(self, ref: str) -> dict:
+        """Relations to and from a provision or work, and outside objects that rest on it. A link made on an
+        article carries over to the same article (same path) of the work's other versions where the wording is
+        unchanged (same body hash); such an entry names, in `made_on`, the provision it was made on. Where the
+        wording changed, the link stays with the version it was made on."""
         work, v, p, _ = self.resolve(ref)
         self.log("related", {"ref": ref})
         readable = self._readable()
+        same: list[int] = []  # this provision and its unchanged twins in the work's other versions
+        made_on: dict[int, str] = {}
+        if p:
+            for r in self.conn.execute(
+                """SELECT q.provision_id, q.path, v.version_date, v.cite_key FROM kb.provision q
+                     JOIN kb.v_version_live v USING (version_id)
+                    WHERE v.work_id = %s AND q.path = %s AND q.body_hash = %s""",
+                (work["work_id"], p["path"], p["body_hash"]),
+            ).fetchall():
+                same.append(r["provision_id"])
+                made_on[r["provision_id"]] = _citation(r)
+            if p["provision_id"] not in same:  # a version not yet published, read by its own reference
+                same.append(p["provision_id"])
         rows = self.conn.execute(
             """SELECT r.kind, r.from_work_id, r.from_provision_id, r.to_work_id, r.to_provision_id,
-                      CASE WHEN r.from_work_id = %(w)s OR r.from_provision_id = %(p)s THEN 'outgoing'
+                      CASE WHEN r.from_work_id = %(w)s OR r.from_provision_id = ANY(%(ps)s) THEN 'outgoing'
                            ELSE 'incoming' END AS direction
                  FROM kb.relation r
                 WHERE r.from_work_id = %(w)s OR r.to_work_id = %(w)s
-                   OR r.from_provision_id = %(p)s OR r.to_provision_id = %(p)s""",
-            {"w": work["work_id"], "p": p["provision_id"] if p else None},
+                   OR r.from_provision_id = ANY(%(ps)s) OR r.to_provision_id = ANY(%(ps)s)
+                ORDER BY COALESCE(%(p)s IN (r.from_provision_id, r.to_provision_id), false) DESC, r.relation_id""",
+            {"w": work["work_id"], "ps": same, "p": p["provision_id"] if p else None},
         ).fetchall()
-        rel = []
+        rel, seen = [], set()
         for r in rows:
-            other_w, other_p = (
-                (r["to_work_id"], r["to_provision_id"])
+            mine, other_w, other_p = (
+                (r["from_provision_id"], r["to_work_id"], r["to_provision_id"])
                 if r["direction"] == "outgoing"
-                else (r["from_work_id"], r["from_provision_id"])
+                else (r["to_provision_id"], r["from_work_id"], r["from_provision_id"])
             )
             target = self._describe(other_w, other_p, readable)
-            if target:
-                rel.append({"kind": r["kind"], "direction": r["direction"], **target})
+            if not target:
+                continue
+            key = (r["kind"], r["direction"], target["target"])
+            if key in seen:  # made on more than one version: its own is listed first
+                continue
+            seen.add(key)
+            entry = {"kind": r["kind"], "direction": r["direction"], **target}
+            if p and mine and mine != p["provision_id"]:
+                entry["made_on"] = made_on[mine]
+            rel.append(entry)
         links = []
         if p:
-            links = self.conn.execute(
-                """SELECT system, object_kind, object_id, added_by, added_at::date::text AS added_on
-                     FROM kb.external_link WHERE provision_id = %s ORDER BY system, object_kind, object_id""",
-                (p["provision_id"],),
+            rows = self.conn.execute(
+                """SELECT DISTINCT ON (system, object_kind, object_id)
+                          system, object_kind, object_id, added_by, added_at::date::text AS added_on, provision_id
+                     FROM kb.external_link WHERE provision_id = ANY(%s)
+                    ORDER BY system, object_kind, object_id, provision_id = %s DESC, added_at""",
+                (same, p["provision_id"]),
             ).fetchall()
+            for r in rows:
+                pid = r.pop("provision_id")
+                if pid != p["provision_id"]:
+                    r["made_on"] = made_on[pid]
+                links.append(r)
         return {
             "notice": NOTICE,
             "as_of": _d(self.s.as_of),

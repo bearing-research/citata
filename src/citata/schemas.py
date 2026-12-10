@@ -121,6 +121,11 @@ class Relation(BaseModel):
     direction: str = Field(description="'outgoing' (this provision or work does it) or 'incoming'")
     target: str
     title: str
+    made_on: str | None = Field(
+        default=None,
+        description="Set when the link was made on the same article, with the same wording, in another version: "
+        "the citation it was made on",
+    )
 
 
 class ExternalLink(BaseModel):
@@ -129,6 +134,10 @@ class ExternalLink(BaseModel):
     object_id: str
     added_by: str
     added_on: str
+    made_on: str | None = Field(
+        default=None,
+        description="Set when the link was made on the same article, with the same wording, in another version",
+    )
 
 
 class Related(BaseModel):
