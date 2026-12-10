@@ -214,6 +214,8 @@ def pdb_sql(terms: list[list[str]], corpus_key: str, tokenizer: str, as_of, filt
     for i, alts in enumerate(terms):
         ors = []
         for j, alt in enumerate(alts):
+            if not re.search(r"\w", alt):
+                continue  # punctuation alone: no tokens, so it would match nothing; the other backends skip it too
             key = f"t{i}_{j}"
             params[key] = alt
             ors.append(f"{heading} &&& %({key})s{cast} OR {body} &&& %({key})s{cast}")

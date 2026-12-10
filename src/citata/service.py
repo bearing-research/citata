@@ -166,7 +166,8 @@ class Service:
         if parse(query) is not None:
             try:
                 work, v, p, pin = self.resolve(query)
-                if p is not None and work["corpus_key"] in targets and _passes(work, filters):
+                ok = p is not None and _pinpoint(work, p, pin) is not None
+                if ok and p is not None and work["corpus_key"] in targets and _passes(work, filters):
                     exact = p["provision_id"]
                     hits.append(self._hit(p["provision_id"], None, match="citation"))
             except NotFound:
@@ -389,11 +390,13 @@ class Service:
         except NotFound as e:
             self.log("check", {"ref": ref, "resolves": False})
             return {"resolves": False, "problem": str(e)}
+        text = _pinpoint(work, p, pin) if p is not None else None
+        if p is not None and text is None:
+            problem = f"{_citation({**work, **v, 'path': p['path']})} has no {'/'.join(pin)}"
+            self.log("check", {"ref": ref, "resolves": False})
+            return {"resolves": False, "problem": problem}
         out: dict = {"resolves": p is not None, "citation": _citation({**work, **v, "path": p["path"]}) if p else None}
-        if p is not None and quote:
-            text = p["body"]
-            if pin:
-                text = get_profile(work["splitter_profile"]).pinpoint(text, pin) or ""
+        if text is not None and quote:
             out["quote_found"] = _squash(quote) in _squash(text)
         if on:
             out["in_force_on"] = _status({**v, "has_effective_dates": work["has_effective_dates"]}, on).startswith(
@@ -401,6 +404,12 @@ class Service:
             )
         self.log("check", {"ref": ref, **{k: out[k] for k in out if k != "citation"}})
         return out
+
+
+def _pinpoint(work: dict, p: dict, pin: list[str]) -> str | None:
+    """The text a reference names inside provision `p`: the whole body, or the paragraph or item `pin` names,
+    None if the provision has no such part."""
+    return get_profile(work["splitter_profile"]).pinpoint(p["body"], pin) if pin else p["body"]
 
 
 def _passes(work: dict, filters: dict) -> bool:

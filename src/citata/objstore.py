@@ -46,8 +46,11 @@ def put(data: bytes) -> str:
     p = path_of(h)
     if p.exists():
         get(h)
+        _fsync_dir(p.parent)  # the process that stored it may not have flushed the entry yet
         return h
-    p.parent.mkdir(parents=True, exist_ok=True)
+    if not p.parent.is_dir():
+        p.parent.mkdir(parents=True, exist_ok=True)
+        _fsync_dir(p.parent.parent)
     fd, tmp = tempfile.mkstemp(dir=p.parent, prefix=f".{h[2:10]}.", suffix=TMP_SUFFIX)
     try:
         with os.fdopen(fd, "wb") as f:
@@ -61,7 +64,16 @@ def put(data: bytes) -> str:
             get(h)  # another process stored it first
     finally:
         os.unlink(tmp)
+    _fsync_dir(p.parent)  # the new name survives a crash, so a version committed after this never lacks its file
     return h
+
+
+def _fsync_dir(d: Path) -> None:
+    fd = os.open(d, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
 
 
 def lock_key(h: str) -> int:

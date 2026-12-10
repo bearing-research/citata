@@ -7,7 +7,7 @@ import pytest
 from typer.testing import CliRunner
 
 from citata import objstore
-from citata.cli import app
+from citata.cli import app, split_groups
 from citata.db import connect
 
 runner = CliRunner()
@@ -130,6 +130,10 @@ def test_workflow(dsn, texts):
 
 def test_refusals_exit_2(dsn, texts):
     run("init")
+    r = run("init", code=2)  # the schema is there already
+    assert "refused by the database" in r.output and "Traceback" not in r.output
+    law = ("--language", "zh", "--tokenizer", "cjk_bigram", "--profile", "legal_zh")
+    run("corpus", "add", "two", "--title", "T", *law, "--read-rule", "legal,staff", code=2)  # one group only
     run(
         "corpus",
         "add",
@@ -152,6 +156,8 @@ def test_refusals_exit_2(dsn, texts):
     assert "refused by the database" in r.output and "Traceback" not in r.output
     run("confirm", "DAM", "2024-12-01", "--by", "librarian", code=2)  # no effective date: the schema's trigger
     run("relate", "cites", "DAM@2024-13-01#第一条", "DAM", code=2)
+    run("relate", "cites", "DAM@2024-12-01#第1条", "DAM")  # any form the citation parser reads
+    run("relate", "cites", "DAM@2024-12-01#第一条第九款", "DAM", code=2)  # a pinpoint is not a provision
     run(
         "corpus",
         "add",
@@ -183,6 +189,10 @@ def test_refusals_exit_2(dsn, texts):
 )
 def test_bad_arguments_exit_2(args):
     run(*args, code=2)
+
+
+def test_mcp_groups_are_trimmed():
+    assert split_groups("staff, legal,") == ("staff", "legal")
 
 
 def test_verify_reports_a_missing_file(dsn, texts, store):

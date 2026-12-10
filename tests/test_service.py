@@ -64,6 +64,8 @@ def test_search_finds_a_citation_first(svc):
     # The filters apply to a citation hit too.
     hits = svc().kb_search("DAM#第三条", filters={"work": "WH1"})["hits"]
     assert all(h["match"] != "citation" for h in hits)
+    # A paragraph the article does not have is no citation hit.
+    assert all(h["match"] != "citation" for h in svc().kb_search("DAM#第三条第九款")["hits"])
     assert svc().kb_search("DAM#第三条", filters={"work": "DAM"})["hits"][0]["match"] == "citation"
 
 
@@ -153,6 +155,9 @@ def test_check_quote(svc):
     assert s.check_quote("DAM@2024-12-01#第四条", "三十日", dt.date(2026, 8, 1))["in_force_on"] is False
     assert s.check_quote("DAM#第三条", "不存在", None)["quote_found"] is False
     assert s.check_quote("DAM#第九十条", None, None)["resolves"] is False
+    # An article that exists with a paragraph that does not is not a citation that resolves.
+    r = s.check_quote("DAM@2024-12-01#第三条第九款", None, None)
+    assert r["resolves"] is False and "第九款" in r["problem"]
     # Without a version date, `on` picks the version: the one in force that day, not on the session's date.
     later = svc(dt.date(2026, 8, 1))
     r = later.check_quote("DAM#第四条", "三十日", dt.date(2025, 6, 1))
@@ -227,6 +232,17 @@ def test_only_the_latest_version_of_an_undated_work_is_current(conn, texts, serv
     assert hits and {h["citation"].split("#")[0] for h in hits} == {"OB2025@2025-06-01"}
     path = hits[0]["citation"].split("#")[1]
     assert s.kb_get(f"OB2025#{path}")["citation"] == f"OB2025@2025-06-01#{path}"
+
+
+def test_a_dated_version_without_a_start_date_counts_from_its_version_date(conn, texts, service):
+    load.add_corpus(conn, "guide", "Guides", "en", "pg:english", "headings", needs_confirmation=False)
+    for d in (dt.date(2025, 1, 1), dt.date(2025, 6, 1)):
+        load.load_version(conn, "guide", "G1", "A guide", texts / "paper.md", d)
+    path = service(conn, dt.date(2026, 1, 1)).kb_search("spread")["hits"][0]["citation"].split("#")[1]
+    assert service(conn, dt.date(2025, 3, 1)).kb_get(f"G1#{path}")["citation"] == f"G1@2025-01-01#{path}"
+    assert service(conn, dt.date(2025, 7, 1)).kb_get(f"G1#{path}")["citation"] == f"G1@2025-06-01#{path}"
+    with pytest.raises(NotFound):
+        service(conn, dt.date(2024, 12, 1)).kb_get(f"G1#{path}")
 
 
 def test_related_leaves_out_unpublished_versions(law_conn, load_dam, texts, service):

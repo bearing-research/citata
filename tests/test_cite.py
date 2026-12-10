@@ -61,6 +61,10 @@ def test_pdb_sql():
     sql, _ = pdb_sql([["depth"]], "p", "pdb:icu", "2025-01-01", {}, 10)
     assert sql is not None and "s.body::pdb.alias('body_icu') &&& %(t0_0)s" in sql
     assert pdb_sql([], "law", "pdb:jieba", "2025-01-01", {}, 10) == (None, None)
+    # Punctuation alone has no tokens: it is left out, as the other backends leave it out.
+    sql, params = pdb_sql([["档案"], ["—"]], "law", "pdb:jieba", "2025-01-01", {}, 10)
+    assert sql is not None and params is not None and "t1_0" not in params and "%(t1_0)s" not in sql
+    assert pdb_sql([["—"]], "law", "pdb:jieba", "2025-01-01", {}, 10) == (None, None)
     with pytest.raises(ValueError):
         pdb_sql([["x"]], "p", "pdb:x');drop", "2025-01-01", {}, 10)
 

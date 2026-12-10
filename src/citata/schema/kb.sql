@@ -28,7 +28,7 @@ CREATE TABLE kb.corpus (
     language            text NOT NULL,                  -- 'zh', 'en', ...
     tokenizer           text NOT NULL,                  -- full-text tokeniser for this corpus, by name
     splitter_profile    text NOT NULL,                  -- which splitter cuts its documents into provisions
-    read_rule           text NOT NULL,                  -- who may search it: 'all', or the key of a group
+    read_rule           text NOT NULL CHECK (read_rule <> '' AND read_rule !~ '[,[:space:]]'),  -- 'all', or one group's key
     needs_confirmation  boolean NOT NULL DEFAULT true,  -- a named person confirms each version before it is live
     has_effective_dates boolean NOT NULL DEFAULT true,  -- false for material with no "in force" notion (papers)
     created_at          timestamptz NOT NULL DEFAULT now()
@@ -242,15 +242,17 @@ SELECT v.*, w.corpus_key, w.cite_key
   JOIN kb.corpus c USING (corpus_key)
  WHERE v.confirmed_at IS NOT NULL OR NOT c.needs_confirmation;
 
--- The version of each work in force on a day: live, and within its dates. A version with no start date (a corpus
--- without effective dates) counts as in force from the start. Where more than one qualifies, the latest wins: in a
+-- The version of each work in force on a day: live, and within its dates. In a corpus without effective dates
+-- every version counts (the latest wins below). In a dated corpus, a version loaded without a start date counts
+-- from its own version date, never before it was issued. Where more than one qualifies, the latest wins: in a
 -- corpus without dates or without confirmation nothing ends the version a new one replaces, and confirmed dated
 -- versions cannot overlap anyway (version_no_overlap).
 CREATE FUNCTION kb.versions_on(as_of date) RETURNS SETOF kb.v_version_live
 LANGUAGE sql STABLE AS $$
     SELECT DISTINCT ON (v.work_id) v.*
       FROM kb.v_version_live v
-     WHERE (v.effective_from IS NULL OR v.effective_from <= as_of)
+      JOIN kb.corpus c USING (corpus_key)
+     WHERE (NOT c.has_effective_dates OR coalesce(v.effective_from, v.version_date) <= as_of)
        AND (v.effective_to IS NULL OR as_of < v.effective_to)
      ORDER BY v.work_id, v.version_date DESC
 $$;

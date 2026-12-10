@@ -25,6 +25,14 @@ def test_put_and_get(store):
     assert list(objstore.leftovers()) == []
 
 
+def test_put_syncs_the_directory(store, monkeypatch):
+    synced = []
+    monkeypatch.setattr(objstore, "_fsync_dir", synced.append)
+    h = objstore.put(b"durable")
+    # The new two-character directory in the store's root, then the new name in it.
+    assert synced == [objstore.path_of(h).parent.parent, objstore.path_of(h).parent]
+
+
 def test_missing_and_damaged(store):
     with pytest.raises(objstore.ObjectError, match="missing"):
         objstore.get("0" * 64)

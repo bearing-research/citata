@@ -15,6 +15,7 @@ import datetime as dt
 from pathlib import Path
 
 from citata import objstore
+from citata.cite import parse
 from citata.search import index_version, known_tokenizers, phrase_limit
 from citata.split import SplitResult, get_profile, split
 
@@ -200,20 +201,19 @@ def end_version(conn, cite_key: str, version_date: dt.date, effective_to: dt.dat
 
 
 def _endpoint(conn, ref: str) -> tuple[int | None, int | None]:
-    """A strict reference for a relation: KEY (a work) or KEY@DATE#PATH (one provision)."""
+    """A strict reference for a relation: KEY (a work) or KEY@DATE#PATH (one provision), the path in any form the
+    citation parser accepts (第18条 is 第十八条)."""
     if "#" not in ref:
         w = conn.execute("SELECT work_id FROM kb.work WHERE cite_key = %s", (ref,)).fetchone()
         if w is None:
             raise LoadRefused(f"no work {ref}")
         return w["work_id"], None
-    head, path = ref.split("#", 1)
-    if "@" not in head:
+    c = parse(ref)
+    if c is None or not c.strict or not c.work or not c.path:
+        raise LoadRefused(f"{ref}: not a citation (KEY@DATE#PATH, the date as YYYY-MM-DD)")
+    if c.version_date is None:
         raise LoadRefused(f"{ref}: a provision in a relation needs its version date (KEY@DATE#PATH)")
-    key, date = head.split("@", 1)
-    try:
-        version_date = dt.date.fromisoformat(date)
-    except ValueError:
-        raise LoadRefused(f"{ref}: {date!r} is not a date (YYYY-MM-DD)") from None
+    key, version_date, path = c.work, c.version_date, "/".join(c.path)
     v = _version(conn, key, version_date)
     p = conn.execute(
         "SELECT provision_id FROM kb.provision WHERE version_id = %s AND path = %s", (v["version_id"], path)

@@ -83,23 +83,15 @@ def pg_server():
         return
     from testcontainers.community.postgres import PostgresContainer
 
-    with PostgresContainer(IMAGE, username="postgres", password="citata", dbname="postgres", driver=None) as pg:
-        env = {
-            "PGHOST": pg.get_container_host_ip(),
-            "PGPORT": str(pg.get_exposed_port(5432)),
-            "PGUSER": "postgres",
-            "PGPASSWORD": "citata",
-        }
-        saved = {k: os.environ.get(k) for k in env}
-        os.environ.update(env)
-        try:
-            yield "dbname=postgres"
-        finally:
-            for k, v in saved.items():
-                if v is None:
-                    os.environ.pop(k, None)
-                else:
-                    os.environ[k] = v
+    with (
+        PostgresContainer(IMAGE, username="postgres", password="citata", dbname="postgres", driver=None) as pg,
+        pytest.MonkeyPatch.context() as mp,
+    ):
+        mp.setenv("PGHOST", pg.get_container_host_ip())
+        mp.setenv("PGPORT", str(pg.get_exposed_port(5432)))
+        mp.setenv("PGUSER", "postgres")
+        mp.setenv("PGPASSWORD", "citata")
+        yield "dbname=postgres"
 
 
 # ----------------------------------------------------------------------------------------------- paths

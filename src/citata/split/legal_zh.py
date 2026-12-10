@@ -11,7 +11,8 @@ Expected layout, as published by legislatures and regulators: each heading and e
 an article number is followed by white space (usually an ideographic space) before its text.
 
 Checks: articles run 1..N with no gap or repeat (第X条之Y after X, Y from 一); headings run from 1 within
-their parent; a table of contents (目录), if present, lists the same headings as the body.
+their parent; no text stands between a heading and the next heading or article (it would be in no provision);
+a table of contents (目录), if present, lists the same headings as the body.
 """
 
 from __future__ import annotations
@@ -120,12 +121,15 @@ class LegalZhProfile:
             if s.kind != "heading":
                 continue
             level, n = LEVELS.index(s.attrs["level"]), s.attrs["n"]
+            first, _, rest = s.raw.partition("\n")
             for lv in [lv for lv in counters if lv > level]:
                 del counters[lv]
             if n != counters.get(level, 0) + 1:
-                problems.append(f"heading {s.body} follows number {counters.get(level, 0)} at its level")
+                problems.append(f"heading {first.strip()} follows number {counters.get(level, 0)} at its level")
+            if rest.strip():  # stored in no provision, so nothing could find it
+                problems.append(f"text under heading {first.strip()} before its first article: {rest.strip()[:40]}")
             counters[level] = n
-            body_headings.append(_heading(s.raw))
+            body_headings.append(_heading(first))
 
         front = "".join(s.raw for s in segments if s.kind == "front")
         flines = lines_with_ends(front)

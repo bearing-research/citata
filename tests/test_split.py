@@ -68,6 +68,14 @@ def test_legal_profile_reports_gaps_repeats_and_toc(read):
     assert "table of contents" in joined
 
 
+def test_legal_profile_reports_text_under_a_heading():
+    text = (
+        "目录\n第一章　总则\n第二章　附则\n\n第一章　总则\n第一条　甲。\n第二章　附则\n本章适用于乙。\n第二条　乙。\n"
+    )
+    problems = split(text, "legal_zh").problems
+    assert problems == ["text under heading 第二章　附则 before its first article: 本章适用于乙。"]
+
+
 def test_legal_profile_reports_heading_gap():
     text = "第一章　总则\n第一条　甲。\n第三章　附则\n第二条　乙。\n"
     assert any("heading 第三章" in p for p in split(text, "legal_zh").problems)

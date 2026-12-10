@@ -32,6 +32,10 @@ VALUES ('paper', 'Test papers', 'en', 'default', 'sections', 'all', false, false
 INSERT INTO kb.work (corpus_key, cite_key, title) VALUES ('law', 'TESTLAW', '测试法');
 INSERT INTO kb.work (corpus_key, cite_key, title) VALUES ('paper', 'TESTPAPER', 'A test paper');
 
+SELECT pg_temp.must_fail('a read rule naming two groups',
+    $$INSERT INTO kb.corpus (corpus_key, title, language, tokenizer, splitter_profile, read_rule)
+      VALUES ('two', 'x', 'zh', 'jieba', 'legal_zh', 'legal,staff')$$);
+
 SELECT pg_temp.must_fail('a cite key with @',
     $$INSERT INTO kb.work (corpus_key, cite_key, title) VALUES ('law', 'BAD@KEY', 'x')$$);
 
@@ -126,6 +130,23 @@ SELECT pg_temp.must_be('only the latest version of an undated work is current',
     (SELECT count(*) FROM kb.provisions_on(DATE '2024-07-01') WHERE corpus_key = 'paper'), 1);
 SELECT pg_temp.must_be('and it is the new one',
     (SELECT count(*) FROM kb.provisions_on(DATE '2024-07-01') WHERE citation = 'TESTPAPER@2024-02-01#1/p1'), 1);
+SELECT pg_temp.must_be('an undated work has no "before": the latest version is current on any day',
+    (SELECT count(*) FROM kb.provisions_on(DATE '2000-01-01') WHERE citation = 'TESTPAPER@2024-02-01#1/p1'), 1);
+
+-- A dated corpus without confirmation, its versions loaded without a start date: each counts from its version date.
+INSERT INTO kb.corpus (corpus_key, title, language, tokenizer, splitter_profile, read_rule, needs_confirmation)
+VALUES ('guide', 'Test guides', 'en', 'default', 'sections', 'all', false);
+INSERT INTO kb.work (corpus_key, cite_key, title) VALUES ('guide', 'TESTGUIDE', 'A test guide');
+INSERT INTO kb.version (work_id, version_date, source_hash, source_type, retrieved_at)
+SELECT work_id, d, repeat(h, 64), 'text/markdown', now()
+  FROM kb.work, (VALUES (DATE '2023-05-01', 'f'), (DATE '2024-02-01', '7')) AS x(d, h) WHERE cite_key = 'TESTGUIDE';
+INSERT INTO kb.provision (version_id, path, ordinal, body, body_hash)
+SELECT version_id, '1/p1', 1, 'Guide text of ' || version_date, md5(version_date::text) || md5(version_date::text)
+  FROM kb.version JOIN kb.work USING (work_id) WHERE cite_key = 'TESTGUIDE';
+SELECT pg_temp.must_be('a dated version without a start date is not current before its version date',
+    (SELECT count(*) FROM kb.provisions_on(DATE '2023-06-01') WHERE citation = 'TESTGUIDE@2023-05-01#1/p1'), 1);
+SELECT pg_temp.must_be('and before either was issued, neither is',
+    (SELECT count(*) FROM kb.provisions_on(DATE '2023-01-01') WHERE corpus_key = 'guide'), 0);
 
 -- The access log is insert-only.
 INSERT INTO kb.access_log (person, action) VALUES ('tester', 'kb_search');

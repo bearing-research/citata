@@ -66,7 +66,7 @@ def _refusals() -> Generator[None, None, None]:
         for p in e.problems:
             typer.echo(f"  - {p}", err=True)
         raise typer.Exit(2) from None
-    except psycopg.errors.IntegrityError as e:  # constraints and the schema's own triggers
+    except psycopg.DatabaseError as e:  # constraints, the schema's own triggers, a schema already there, bad text
         typer.echo(f"refused by the database: {e.diag.message_primary or e}", err=True)
         if e.diag.message_detail:
             typer.echo(f"  {e.diag.message_detail}", err=True)
@@ -84,7 +84,7 @@ def init(
     pg_search: Annotated[bool, typer.Option(help="Also create the ParadeDB BM25 index (needs pg_search).")] = False,
 ) -> None:
     """Create the kb schema."""
-    with connect() as conn:
+    with _refusals(), connect() as conn:
         install_schema(conn, pg_search=pg_search)
 
 
@@ -95,7 +95,7 @@ def corpus_add(
     language: Annotated[str, typer.Option(help="Language code, such as zh or en.")],
     tokenizer: Annotated[str, typer.Option(help="cjk_bigram, pg:<config> or pdb:<name>.")],
     profile: Annotated[str, typer.Option(help="Splitter profile: legal_zh, decimal or headings.")],
-    read_rule: Annotated[str, typer.Option(help="'all', or a comma-separated list of groups.")] = "all",
+    read_rule: Annotated[str, typer.Option(help="Who may read it: 'all', or the key of one group.")] = "all",
     confirmation: Annotated[
         bool, typer.Option(help="Versions wait for a librarian to confirm them before they are live.")
     ] = True,
@@ -223,7 +223,7 @@ def verify(
     """Check every file in the object store against its hash and against the database."""
     from citata.verify import verify as run_verify
 
-    with connect() as conn:
+    with _refusals(), connect() as conn:
         r = run_verify(conn, remove_orphans=remove_orphans, grace=dt.timedelta(minutes=grace_minutes))
     typer.echo(f"{r.objects} files stored, {r.references} references")
     for h, ref in r.missing:
@@ -239,6 +239,11 @@ def verify(
         raise typer.Exit(1)
 
 
+def split_groups(groups: str) -> tuple[str, ...]:
+    """'staff, legal' as ('staff', 'legal'), as the read API reads its groups header."""
+    return tuple(g.strip() for g in groups.split(",") if g.strip())
+
+
 @app.command()
 def mcp(
     person: Annotated[str, typer.Option()],
@@ -250,7 +255,7 @@ def mcp(
     from citata.mcp_server import run
     from citata.service import Session
 
-    run(Session(person=person, as_of=as_of, groups=tuple(g for g in groups.split(",") if g), session_id=session))
+    run(Session(person=person, as_of=as_of, groups=split_groups(groups), session_id=session))
 
 
 @app.command()
