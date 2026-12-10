@@ -1,0 +1,279 @@
+"""Command line: set up the database, load and confirm documents, run the servers.
+
+`uv run citata --help` lists the commands; each has its own `--help`. The database is the one named by
+CITATA_DSN. Exit codes: 0 done, 1 a file failed its profile's checks (`check`) or the object store is missing or
+has damaged files (`verify`), 2 a write was refused (by citata or by the database's own controls: a repeated
+version, overlapping dates, a change to confirmed text) or the arguments were wrong.
+"""
+
+import datetime as dt
+import enum
+import json
+from collections.abc import Generator
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Annotated
+
+import psycopg
+import typer
+
+from citata import load, objstore
+from citata.db import connect, install_schema
+from citata.split import split
+
+app = typer.Typer(
+    name="citata",
+    help="Knowledge base of precisely cited text.",
+    no_args_is_help=True,
+    add_completion=False,
+    pretty_exceptions_enable=False,
+)
+corpus_app = typer.Typer(help="Manage corpora.", no_args_is_help=True)
+app.add_typer(corpus_app, name="corpus")
+
+
+class Reason(enum.StrEnum):
+    amended = "amended"
+    repealed = "repealed"
+
+
+class RelationKind(enum.StrEnum):
+    amends = "amends"
+    repeals = "repeals"
+    interprets = "interprets"
+    implements = "implements"
+    cites = "cites"
+
+
+def _date(s: str) -> dt.date:
+    return dt.date.fromisoformat(s)
+
+
+# Typer has no date type; these parse ISO dates and show the format in --help.
+DateOpt = Annotated[dt.date, typer.Option(parser=_date, metavar="YYYY-MM-DD")]
+OptDateOpt = Annotated[dt.date | None, typer.Option(parser=_date, metavar="YYYY-MM-DD")]
+DateArg = Annotated[dt.date, typer.Argument(parser=_date, metavar="VERSION_DATE")]
+ExistingFile = Annotated[Path, typer.Argument(exists=True, dir_okay=False, readable=True)]
+
+
+@contextmanager
+def _refusals() -> Generator[None, None, None]:
+    """Report a refused write, by citata or by the database, without a traceback, and exit with code 2."""
+    try:
+        yield
+    except load.LoadRefused as e:
+        typer.echo(f"refused: {e}", err=True)
+        for p in e.problems:
+            typer.echo(f"  - {p}", err=True)
+        raise typer.Exit(2) from None
+    except psycopg.DatabaseError as e:  # constraints, the schema's own triggers, a schema already there, bad text
+        typer.echo(f"refused by the database: {e.diag.message_primary or e}", err=True)
+        if e.diag.message_detail:
+            typer.echo(f"  {e.diag.message_detail}", err=True)
+        raise typer.Exit(2) from None
+    except KeyError as e:  # an unknown splitter profile
+        typer.echo(f"refused: {e.args[0]}", err=True)
+        raise typer.Exit(2) from None
+    except (objstore.ObjectError, OSError) as e:  # the object store: a damaged copy, no space, no permission
+        typer.echo(f"refused by the object store: {e}", err=True)
+        raise typer.Exit(2) from None
+
+
+@app.command()
+def init(
+    pg_search: Annotated[bool, typer.Option(help="Also create the ParadeDB BM25 index (needs pg_search).")] = False,
+) -> None:
+    """Create the kb schema."""
+    with _refusals(), connect() as conn:
+        install_schema(conn, pg_search=pg_search)
+
+
+@corpus_app.command("add")
+def corpus_add(
+    key: str,
+    title: Annotated[str, typer.Option()],
+    language: Annotated[str, typer.Option(help="Language code, such as zh or en.")],
+    tokenizer: Annotated[str, typer.Option(help="cjk_bigram, pg:<config> or pdb:<name>.")],
+    profile: Annotated[str, typer.Option(help="Splitter profile: legal_zh, decimal or headings.")],
+    read_rule: Annotated[str, typer.Option(help="Who may read it: 'all', or the key of one group.")] = "all",
+    confirmation: Annotated[
+        bool, typer.Option(help="Versions wait for a librarian to confirm them before they are live.")
+    ] = True,
+    effective_dates: Annotated[
+        bool, typer.Option(help="Versions have dates in force; turn off for papers and guides.")
+    ] = True,
+) -> None:
+    """Add a corpus."""
+    with _refusals(), connect() as conn:
+        load.add_corpus(conn, key, title, language, tokenizer, profile, read_rule, confirmation, effective_dates)
+
+
+@app.command()
+def check(
+    file: ExistingFile,
+    profile: Annotated[str, typer.Option()],
+    show: Annotated[bool, typer.Option(help="List the provisions.")] = False,
+) -> None:
+    """Split a file and run its profile's checks, writing nothing."""
+    with _refusals():
+        r = split(load.read_text(file)[1], profile)
+    if show:
+        for s in r.provisions:
+            typer.echo(f"{s.path}\t{s.heading_path}\t{s.body[:40]!r}")
+    typer.echo(f"{len(r.provisions)} provisions; " + ("passed every check" if r.ok else f"{len(r.problems)} problems"))
+    for p in r.problems:
+        typer.echo(f"  - {p}")
+    if not r.ok:
+        raise typer.Exit(1)
+
+
+@app.command("load")
+def load_cmd(
+    file: ExistingFile,
+    corpus: Annotated[str, typer.Option()],
+    work: Annotated[str, typer.Option(help="Citation key of the work.")],
+    title: Annotated[str, typer.Option()],
+    version_date: DateOpt,
+    effective_from: OptDateOpt = None,
+    promulgated_on: OptDateOpt = None,
+    source_url: Annotated[str | None, typer.Option()] = None,
+    issuer: Annotated[str | None, typer.Option()] = None,
+    doc_type: Annotated[str | None, typer.Option()] = None,
+    doc_number: Annotated[str | None, typer.Option()] = None,
+) -> None:
+    """Load one version of a work. Refused unless the file passes its profile's checks."""
+    with _refusals(), connect() as conn:
+        vid, r = load.load_version(
+            conn,
+            corpus,
+            work,
+            title,
+            file,
+            version_date,
+            effective_from=effective_from,
+            promulgated_on=promulgated_on,
+            source_url=source_url,
+            issuer=issuer,
+            doc_type=doc_type,
+            doc_number=doc_number,
+        )
+    for w in r.warnings:
+        typer.echo(f"warning: {w}", err=True)
+    typer.echo(json.dumps({"version_id": vid, "provisions": len(r.provisions), "warnings": r.warnings}))
+
+
+@app.command()
+def confirm(
+    work: str,
+    version_date: DateArg,
+    by: Annotated[str, typer.Option(help="Who confirms (the librarian).")],
+    effective_from: OptDateOpt = None,
+) -> None:
+    """Confirm a version; the version it replaces ends."""
+    with _refusals(), connect() as conn:
+        load.confirm(conn, work, version_date, by, effective_from)
+
+
+@app.command()
+def end(
+    work: str,
+    version_date: DateArg,
+    on: DateOpt,
+    reason: Annotated[Reason, typer.Option()],
+) -> None:
+    """Record the end of a confirmed version."""
+    with _refusals(), connect() as conn:
+        load.end_version(conn, work, version_date, on, reason.value)
+
+
+@app.command()
+def relate(kind: RelationKind, source: str, target: str) -> None:
+    """Link two works or provisions by citation key."""
+    with _refusals(), connect() as conn:
+        load.add_relation(conn, kind.value, source, target)
+
+
+@app.command()
+def synonym(
+    corpus: str,
+    term: str,
+    equivalent: str,
+    by: Annotated[str, typer.Option()],
+) -> None:
+    """Add a pair of equivalent search terms."""
+    with _refusals(), connect() as conn:
+        load.add_synonym(conn, corpus, term, equivalent, by)
+
+
+@app.command()
+def reindex(corpus: Annotated[str | None, typer.Option(help="Only this corpus.")] = None) -> None:
+    """Rebuild the full-text index."""
+    with _refusals(), connect() as conn:
+        n = load.reindex(conn, corpus)
+    typer.echo(f"{n} provisions indexed")
+
+
+@app.command()
+def verify(
+    remove_orphans: Annotated[
+        bool, typer.Option(help="Delete orphaned and temporary files older than the grace period.")
+    ] = False,
+    grace_minutes: Annotated[int, typer.Option(min=0, help="Leave files younger than this alone.")] = 60,
+) -> None:
+    """Check every file in the object store against its hash and against the database."""
+    from citata.verify import verify as run_verify
+
+    with _refusals(), connect() as conn:
+        r = run_verify(conn, remove_orphans=remove_orphans, grace=dt.timedelta(minutes=grace_minutes))
+    typer.echo(f"{r.objects} files stored, {r.references} references")
+    for h, ref in r.missing:
+        typer.echo(f"  missing: {h} ({ref})")
+    for h in r.damaged:
+        typer.echo(f"  damaged: {h}")
+    for h in r.orphans:
+        typer.echo(f"  orphan: {h}" + (" (removed)" if h in r.removed else ""))
+    for p in r.leftovers:
+        typer.echo(f"  temporary file: {p}" + (" (removed)" if str(p) in r.removed else ""))
+    typer.echo("store matches the database" if r.ok else f"{len(r.missing)} missing, {len(r.damaged)} damaged")
+    if not r.ok:
+        raise typer.Exit(1)
+
+
+def split_groups(groups: str) -> tuple[str, ...]:
+    """'staff, legal' as ('staff', 'legal'), as the read API reads its groups header."""
+    return tuple(g.strip() for g in groups.split(",") if g.strip())
+
+
+@app.command()
+def mcp(
+    person: Annotated[str, typer.Option()],
+    as_of: DateOpt,
+    groups: Annotated[str, typer.Option(help="Comma-separated groups.")] = "",
+    session: Annotated[str | None, typer.Option(help="Session id for the access log.")] = None,
+) -> None:
+    """Run the MCP tool server on stdio."""
+    from citata.mcp_server import run
+    from citata.service import Session
+
+    run(Session(person=person, as_of=as_of, groups=split_groups(groups), session_id=session))
+
+
+@app.command()
+def serve(
+    host: Annotated[str, typer.Option()] = "127.0.0.1",
+    port: Annotated[int, typer.Option()] = 8000,
+) -> None:
+    """Run the read API and search page."""
+    import uvicorn
+
+    from citata.web import app as web_app
+
+    uvicorn.run(web_app(), host=host, port=port)
+
+
+def main() -> None:
+    app()
+
+
+if __name__ == "__main__":
+    main()

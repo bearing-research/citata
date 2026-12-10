@@ -4,7 +4,7 @@
 -- A version is the text of a work as issued or amended. A provision is one addressable piece of a version
 -- (an article, a paragraph, a numbered item): the unit that is searched and cited.
 --
--- Controls that hold even if application code is wrong (self-test: 90_selftest.sql):
+-- Controls that hold even if application code is wrong (self-test: selftest.sql):
 --   * provisions and assets are never changed or deleted;
 --   * provisions can only be added to a version that is not yet confirmed;
 --   * a version's identity and source never change, and it is never deleted;
@@ -12,8 +12,8 @@
 --   * a version of a corpus with effective dates cannot be confirmed without a start date or without provisions;
 --   * two confirmed versions of one work are never in force on the same day;
 --   * the access log is insert-only.
--- Not built yet: correcting a confirmed version's dates. The design ("Two dates, not one") wants the earlier
--- value kept, so that needs a history table; until then such an update is refused.
+-- Not built yet: correcting a confirmed version's dates. The earlier value is meant to be
+-- kept, so that needs a history table; until then such an update is refused.
 
 CREATE EXTENSION IF NOT EXISTS btree_gist;
 
@@ -28,7 +28,7 @@ CREATE TABLE kb.corpus (
     language            text NOT NULL,                  -- 'zh', 'en', ...
     tokenizer           text NOT NULL,                  -- full-text tokeniser for this corpus, by name
     splitter_profile    text NOT NULL,                  -- which splitter cuts its documents into provisions
-    read_rule           text NOT NULL,                  -- who may search it: 'all', or the key of a group
+    read_rule           text NOT NULL CHECK (read_rule <> '' AND read_rule !~ '[,[:space:]]'),  -- 'all', or one group's key
     needs_confirmation  boolean NOT NULL DEFAULT true,  -- a named person confirms each version before it is live
     has_effective_dates boolean NOT NULL DEFAULT true,  -- false for material with no "in force" notion (papers)
     created_at          timestamptz NOT NULL DEFAULT now()
@@ -57,6 +57,7 @@ CREATE TABLE kb.version (
     replaces_version_id bigint REFERENCES kb.version,
     source_url          text,
     source_hash         text NOT NULL CHECK (source_hash ~ '^[0-9a-f]{64}$'),   -- SHA-256 of the file as fetched
+    source_type         text NOT NULL CHECK (source_type ~ '^[a-z]+/[a-z0-9.+-]+$'),  -- media type of that file
     retrieved_at        timestamptz NOT NULL,
     confirmed_by        text,
     confirmed_at        timestamptz,                    -- when this deployment's knowledge base took it as fact
@@ -191,8 +192,9 @@ DECLARE
     dated boolean;
 BEGIN
     -- Identity and source never change.
-    IF (NEW.work_id, NEW.version_date, NEW.source_hash, NEW.retrieved_at, NEW.created_at)
-       IS DISTINCT FROM (OLD.work_id, OLD.version_date, OLD.source_hash, OLD.retrieved_at, OLD.created_at)
+    IF (NEW.work_id, NEW.version_date, NEW.source_hash, NEW.source_type, NEW.retrieved_at, NEW.created_at)
+       IS DISTINCT FROM (OLD.work_id, OLD.version_date, OLD.source_hash, OLD.source_type, OLD.retrieved_at,
+                         OLD.created_at)
        OR NEW.source_url IS DISTINCT FROM OLD.source_url THEN
         RAISE EXCEPTION 'citata: the identity and source of version % cannot change', OLD.version_id
             USING ERRCODE = 'restrict_violation';
@@ -240,8 +242,22 @@ SELECT v.*, w.corpus_key, w.cite_key
   JOIN kb.corpus c USING (corpus_key)
  WHERE v.confirmed_at IS NOT NULL OR NOT c.needs_confirmation;
 
--- The provisions in force on a day, each with its citation key. A version with no start date (a corpus
--- without effective dates) counts as in force from the start.
+-- The version of each work in force on a day: live, and within its dates. In a corpus without effective dates
+-- every version counts (the latest wins below). In a dated corpus, a version loaded without a start date counts
+-- from its own version date, never before it was issued. Where more than one qualifies, the latest wins: in a
+-- corpus without dates or without confirmation nothing ends the version a new one replaces, and confirmed dated
+-- versions cannot overlap anyway (version_no_overlap).
+CREATE FUNCTION kb.versions_on(as_of date) RETURNS SETOF kb.v_version_live
+LANGUAGE sql STABLE AS $$
+    SELECT DISTINCT ON (v.work_id) v.*
+      FROM kb.v_version_live v
+      JOIN kb.corpus c USING (corpus_key)
+     WHERE (NOT c.has_effective_dates OR coalesce(v.effective_from, v.version_date) <= as_of)
+       AND (v.effective_to IS NULL OR as_of < v.effective_to)
+     ORDER BY v.work_id, v.version_date DESC
+$$;
+
+-- The provisions in force on a day, each with its citation key.
 CREATE FUNCTION kb.provisions_on(as_of date)
 RETURNS TABLE (provision_id bigint, citation text, corpus_key text, version_id bigint, path text,
                heading_path text, body text)
@@ -250,7 +266,5 @@ LANGUAGE sql STABLE AS $$
            v.cite_key || '@' || to_char(v.version_date, 'YYYY-MM-DD') || '#' || p.path,
            v.corpus_key, v.version_id, p.path, p.heading_path, p.body
       FROM kb.provision p
-      JOIN kb.v_version_live v USING (version_id)
-     WHERE (v.effective_from IS NULL OR v.effective_from <= as_of)
-       AND (v.effective_to IS NULL OR as_of < v.effective_to)
+      JOIN kb.versions_on(as_of) v USING (version_id)
 $$;

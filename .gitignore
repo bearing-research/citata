@@ -7,3 +7,4 @@ __pycache__/
 dist/
 # downloaded source documents stay outside git; a manifest records source and hash
 sources/out/
+objects/

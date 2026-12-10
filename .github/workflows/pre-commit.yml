@@ -1,0 +1,24 @@
+name: pre-commit
+
+# Every lint check (ruff, ty, file hygiene) is a hook in .pre-commit-config.yaml; this job runs them all.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  pre-commit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7      # v6.0.3 and later detect SHA-256 repositories by themselves
+      - uses: astral-sh/setup-uv@v10.4.2  # no major tags since v8: pin the full version
+      - uses: actions/cache@v6
+        with:
+          path: ~/.cache/pre-commit
+          key: pre-commit-${{ runner.os }}-${{ hashFiles('.pre-commit-config.yaml') }}
+      - run: uv sync --locked
+      - run: uv run pre-commit run --all-files --show-diff-on-failure --color=always

@@ -3,14 +3,52 @@ name = "citata"
 version = "0.0.1"
 description = "Knowledge base service for precisely cited text: versioned documents split into provisions, served as tools"
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.12"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
-dependencies = []
+dependencies = [
+    "fastapi>=0.120",
+    "mcp>=2.3,<3",
+    "psycopg[binary]>=3.2",
+    "typer>=0.29",
+    "uvicorn>=0.30",
+]
+
+[dependency-groups]
+dev = [
+    "httpx2>=2.18.1",
+    "pre-commit>=4.6.2",
+    "pytest>=9.2.0",
+    "ruff>=0.17.6",
+    "testcontainers>=4.15",
+    "ty>=1.3.0",
+]
 
 [build-system]
-requires = ["hatchling"]
-build-backend = "hatchling.build"
+requires = ["uv_build>=0.13,<0.14"]
+build-backend = "uv_build"
 
-[tool.hatch.build.targets.wheel]
-packages = ["src/citata"]
+[project.scripts]
+citata = "citata.cli:main"
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E9", "F", "B", "I", "UP"]
+
+[tool.ty.environment]
+python-version = "3.12"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["e2e: runs the installed citata command as separate processes (deselect with -m 'not e2e')"]
+# Deprecations and leaked connections, files or sockets fail the run, so they are fixed when they appear.
+filterwarnings = [
+    "error::DeprecationWarning",
+    "error::PendingDeprecationWarning",
+    "error::FutureWarning",
+    "error::ResourceWarning",
+    "error::pytest.PytestUnraisableExceptionWarning",
+]
