@@ -22,7 +22,7 @@ from citata.tokenize import TOKENIZERS, query_words, tsquery_literal, tsvector_l
 WEIGHTS = "{0.1, 0.2, 0.4, 1.0}"   # D, C, B, A
 PG_SEARCH = ("jieba",)            # tokenizers served by the pg_search index; its field tokenizer is set in 03_pg_search.sql
 # How a query word is cut for pg_search: whole words only, as ParadeDB advises for queries in search mode.
-PG_QUERY_CAST = "pdb.jieba('search_mode=false,chinese_convert=t2s')"
+PG_QUERY_CAST = "pdb.jieba('search_mode=false', 'chinese_convert=t2s')"
 
 
 def known_tokenizers(cur) -> tuple[str, ...]:
