@@ -266,7 +266,16 @@ def test_convert_writes_nothing_for_a_file_without_text(tmp_path, monkeypatch):
     scan = tmp_path / "scan.pdf"
     scan.write_bytes(b"%PDF-1.4")
     warning = "page 1 has no text layer (a scan?): it needs OCR, and is left out"
-    monkeypatch.setattr(conversion, "convert", lambda path: conversion.Conversion("", [warning]))
+    monkeypatch.setattr(conversion, "convert", lambda path, root=None: conversion.Conversion("", [warning]))
     r = run("convert", scan, code=2)
     assert "no text layer" in r.output and "nothing written" in r.output
     assert not (tmp_path / "scan.txt").exists()  # so the next try, after OCR, is not refused
+
+
+def test_convert_html_with_a_root(tmp_path):
+    page = tmp_path / "rule.html"
+    page.write_text("<html><body><p>Menu</p><div id='text'><p>51-99-001</p><p>Authority.</p></div></body></html>")
+    run("convert", page, "--root", "text")
+    assert (tmp_path / "rule.txt").read_text() == "51-99-001\nAuthority.\n"
+    r = run("convert", page, "--root", "nowhere", "-o", tmp_path / "other.txt", code=2)
+    assert "no element with id 'nowhere'" in r.output and not (tmp_path / "other.txt").exists()

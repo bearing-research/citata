@@ -40,10 +40,10 @@ def test_docx_paragraphs_tables_and_numbering(tmp_path):
 
 def test_unknown_format(tmp_path):
     with pytest.raises(ConversionError):
-        convert(tmp_path / "law.html")
+        convert(tmp_path / "law.rtf")
 
 
-@pytest.mark.parametrize("name,data", [("a.pdf", b"not a pdf"), ("a.docx", b"not a docx")])
+@pytest.mark.parametrize("name,data", [("a.pdf", b"not a pdf"), ("a.docx", b"not a docx"), ("a.html", b"")])
 def test_damaged_files_raise_conversion_error(tmp_path, name, data):
     (tmp_path / name).write_bytes(data)
     with pytest.raises(ConversionError):
@@ -295,3 +295,40 @@ def test_docx_text_inside_inline_wrappers_and_nested_tables(tmp_path):
     c = convert(path)
     assert c.text.splitlines() == ["第一条　本法自2020年5月28日起施行。", "甲\t乙 丙"]
     assert c.warnings == []
+
+
+def test_html_blocks_tables_and_furniture(tmp_path):
+    page = tmp_path / "chapter.html"
+    page.write_bytes(
+        b"<!DOCTYPE html><html><head><meta charset='windows-1252'><title>Not text</title>"
+        b"<style>p {color: red}</style></head><body><nav>Home | Laws</nav>"
+        b"<header>Site name</header><main><h1>Chapter 9.04</h1>"
+        b"<p>9.04.010\xa0 Purpose.\n  This   chapter <b>regulates</b> sheds\x97and fences.</p>"
+        b"<div>A.<br>B. <a class='btn btn-outline' href='x.pdf'>PDF</a>Second line.</div>"
+        b"<table><tr><th>Use</th><th>Load</th></tr><tr><td><p>Roof</p><p>snow</p></td><td>25</td></tr>"
+        b"<tr><td></td><td></td></tr></table>"
+        b"<p style='display: none'>Hidden.</p><p hidden>Also hidden.</p><button>Print</button>"
+        b"<img src='a.png' alt='Figure 1'><!-- a comment -->Tail text.</main>"
+        b"<footer>Contact us</footer><script>var x = 1;</script></body></html>"
+    )
+    c = convert(page)
+    assert c.text == (
+        "Chapter 9.04\n9.04.010 Purpose. This chapter regulates sheds—and fences.\nA.\nB. Second line.\n"
+        "Use\tLoad\nRoof snow\t25\nTail text.\n"
+    )
+    assert c.warnings == ["content that is not text was left out: img"]
+
+
+def test_html_root_and_encoding(tmp_path):
+    page = tmp_path / "rule.htm"
+    page.write_bytes(
+        "<html><body><div id='menu'>Menu</div><div id='text'><h3>51-99-001</h3><p>Café § 3.</p></div>"
+        "<section><p>Other</p></section></body></html>".encode()
+    )
+    assert convert(page).text == "Menu\n51-99-001\nCafé § 3.\nOther\n"  # UTF-8 without a <meta charset>
+    assert convert(page, "text").text == "51-99-001\nCafé § 3.\n"
+    assert convert(page, "section").text == "Other\n"
+    with pytest.raises(ConversionError, match="no element with id 'nowhere'"):
+        convert(page, "nowhere")
+    with pytest.raises(ConversionError, match="HTML files only"):
+        convert(tmp_path / "a.pdf", "text")

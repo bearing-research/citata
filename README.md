@@ -4,7 +4,7 @@ A knowledge base service for text that is cited precisely: laws, standards, code
 
 Each document is a work with versions. Every version is split into addressable provisions, so a citation such as `CSA1101@2022-01-05#第十八条` resolves to the same words forever. The service offers fetch by citation, full-text search, version history and related provisions, as agent tools (MCP), a read API and a search page. It makes no model calls when queried.
 
-**Status: phase 1 built; the Chinese legal splitter tried on 84 real documents.** Splitter profiles with their checks, conversion of Word and PDF files to text, the citation parser, built-in full-text search, the four tools, the read API and the search page exist and pass their tests. The `legal_zh` profile has split 36 Chinese laws, regulations, judicial interpretations and local regulations (Word files from the national law database) and 48 auditing standards (PDFs) so that every file passes its checks, and the splits were checked against a second source where one exists (see AGENTS.md). The `decimal` and `headings` profiles have not been tried on real documents, and search has been measured once, on 76 of those documents (28 laws and the 48 standards, 6,074 articles) loaded into a test database, with 75 questions (see AGENTS.md).
+**Status: phase 1 built; the Chinese legal splitter tried on 84 real documents, the US-style `sections` splitter on 13 code chapters.** Splitter profiles with their checks, conversion of Word, PDF and HTML files to text, the citation parser, built-in full-text search, the four tools, the read API and the search page exist and pass their tests. The `legal_zh` profile has split 36 Chinese laws, regulations, judicial interpretations and local regulations (Word files from the national law database) and 48 auditing standards (PDFs) so that every file passes its checks, and the splits were checked against a second source where one exists (see AGENTS.md). The `sections` profile (codified law whose section numbers rise with gaps: 16.04.010, 51-50-0107) has split two chapters of Washington State's building code rules and eleven chapters of a county building code, all public, and English search was measured on them with 25 questions. The `decimal` and `headings` profiles have not been tried on real documents, and Chinese search has been measured once, on 76 of those documents (28 laws and the 48 standards, 6,074 articles) loaded into a test database, with 75 questions (see AGENTS.md).
 
 - Notes for coding agents, including the owner's rules: [`AGENTS.md`](AGENTS.md)
 - Schema: [`src/citata/schema/`](src/citata/schema/)
@@ -29,11 +29,13 @@ uv run citata mcp --person dev --as-of 2025-06-30  # MCP tools on stdio
 
 `uv run citata --help` lists every command; each command has its own `--help`.
 
-Word and PDF files are converted to text first, and a person proofreads the text before it is loaded. Conversion needs the `convert` extra (`pip install 'citata[convert]'`; `uv sync` installs it for development):
+Word, PDF and HTML files are converted to text first, and a person proofreads the text before it is loaded. Conversion needs the `convert` extra (`pip install 'citata[convert]'`; `uv sync` installs it for development):
 
 ```
 uv run citata convert 某某法.docx              # writes 某某法.txt, one paragraph per line
 uv run citata check 某某法.txt --profile legal_zh
+uv run citata convert chapter.html --root mainContent   # HTML: read only the element with this id (or tag)
+uv run citata check chapter.txt --profile sections
 ```
 
 Prefer the Word file where an issuer publishes both: a PDF has no paragraphs, only positioned lines, and conversion rebuilds them from the layout. A scanned PDF has no text layer and needs OCR first.

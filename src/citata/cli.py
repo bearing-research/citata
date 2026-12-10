@@ -94,7 +94,7 @@ def corpus_add(
     title: Annotated[str, typer.Option()],
     language: Annotated[str, typer.Option(help="Language code, such as zh or en.")],
     tokenizer: Annotated[str, typer.Option(help="cjk_bigram, pg:<config> or pdb:<name>.")],
-    profile: Annotated[str, typer.Option(help="Splitter profile: legal_zh, decimal or headings.")],
+    profile: Annotated[str, typer.Option(help="Splitter profile: legal_zh, decimal, headings or sections.")],
     read_rule: Annotated[str, typer.Option(help="Who may read it: 'all', or the key of one group.")] = "all",
     confirmation: Annotated[
         bool, typer.Option(help="Versions wait for a librarian to confirm them before they are live.")
@@ -133,8 +133,14 @@ def convert(
     output: Annotated[
         Path | None, typer.Option("--output", "-o", help="Where to write the text; default: FILE with .txt.")
     ] = None,
+    root: Annotated[
+        str | None,
+        typer.Option(
+            help="HTML only: the id or tag name of the element that holds the text (default: <main>, else <body>)."
+        ),
+    ] = None,
 ) -> None:
-    r"""Convert a Word (.docx) or PDF file to text, one paragraph per line, for a person to proofread and load.
+    r"""Convert a Word (.docx), PDF or HTML file to text, one paragraph per line, for a person to proofread and load.
 
     Needs the convert extra (pip install 'citata\[convert]'). Lists what the conversion could not do (pages with no
     text layer, Word's automatic numbering). Never overwrites a file."""
@@ -145,7 +151,7 @@ def convert(
         typer.echo(f"refused: {out} exists", err=True)
         raise typer.Exit(2)
     try:
-        c = conversion.convert(file)
+        c = conversion.convert(file, root)
     except ImportError as e:
         typer.echo(f"refused: conversion needs the convert extra (pip install 'citata[convert]'): {e}", err=True)
         raise typer.Exit(2) from None
