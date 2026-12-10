@@ -43,6 +43,11 @@ def test_api(client):
     assert client.get("/api/provision", params={"ref": "DAM#第九十条"}, headers=H).status_code == 404
     assert client.get("/api/search", headers=H).status_code == 422
     assert client.get("/api/search", params={"q": "x", "limit": 500}, headers=H).status_code == 422
+    assert client.get("/api/search", params={"q": "x", "match": "some"}, headers=H).status_code == 422
+    r = client.get("/api/search", params={"q": "移交 飞机", "as_of": "2026-08-01"}, headers=H).json()
+    assert r["match_mode"] == "any" and r["hits"]
+    r = client.get("/api/search", params={"q": "移交 飞机", "match": "all"}, headers=H).json()
+    assert r["match_mode"] == "all" and r["hits"] == []
 
 
 def test_optional_parts_are_left_out(client):
@@ -68,6 +73,8 @@ def test_groups_header(client):
 
 def test_pages(client):
     page = client.get("/", params={"q": "电子档案", "as_of": "2025-06-30"}, headers=H).text
+    assert "No provision has every word" not in page
+    assert "No provision has every word" in client.get("/", params={"q": "电子档案 飞机"}, headers=H).text
     assert "DAM@2024-12-01#第六条" in page and "<script" not in page
     page = client.get("/p", params={"ref": "DAM@2024-12-01#第四条", "as_of": "2025-06-30"}, headers=H).text
     assert "三十日内" in page and "2026-05-01" in page
@@ -100,6 +107,7 @@ def _mcp_tools(server):
         assert "law (Test regulations, zh)" in description
         assert "restricted" not in description
         assert "as_of" not in json.dumps(tools["kb_search"].input_schema)
+        assert tools["kb_search"].input_schema["properties"]["match"]["enum"] == ["auto", "all", "any"]
         res = await server.call_tool("kb_get", {"ref": "DAM#第六条之一"})
         return res
 

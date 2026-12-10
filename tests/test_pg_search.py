@@ -34,7 +34,16 @@ def test_every_word_is_required(svc):
     hits = svc().kb_search("开放 格式")["hits"]
     assert [h["citation"] for h in hits] == ["DAM@2024-12-01#第六条"]
     assert hits[0]["match"] == "full_text" and hits[0]["rank"] > 0
-    assert svc().kb_search("开放 飞机")["hits"] == []
+    assert svc().kb_search("开放 飞机", match="all")["hits"] == []
+
+
+def test_any_word_when_every_word_finds_nothing(svc):
+    r = svc().kb_search("开放 飞机")
+    assert r["match_mode"] == "any" and "DAM@2024-12-01#第六条" in [h["citation"] for h in r["hits"]]
+    assert svc().kb_search("开放 格式")["match_mode"] == "all"
+    # A question typed as one run of characters: ParadeDB cuts it into words and BM25 ranks the article first.
+    r = svc().kb_search("电子档案应该用什么格式保存？")
+    assert r["match_mode"] == "any" and r["hits"][0]["citation"] == "DAM@2024-12-01#第六条"
 
 
 def test_synonyms(svc):
@@ -104,3 +113,9 @@ def test_explaining(svc):
         assert held is not None and held["body"] and "heading" in held
     v = browse.Browser(s).version("DAM", dt.date(2024, 12, 1))["version"]
     assert v["indexed"] == v["provisions"] > 0
+
+
+def test_numbers_match_however_written(svc):
+    # The text says 三十日内; the index and the query are both normalised (citata.normalize).
+    for q in ("三十日 移交", "30日 移交", "３０日 移交"):
+        assert [h["citation"] for h in svc().kb_search(q, match="all")["hits"]] == ["DAM@2024-12-01#第四条"], q

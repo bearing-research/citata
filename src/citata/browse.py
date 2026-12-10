@@ -19,6 +19,7 @@ from citata import lineage, objstore
 from citata import search as fts
 from citata.service import NotFound, Service, _citation, _d
 from citata.split import normalise_newlines, split
+from citata.tokenize import query_words
 
 
 class BrowseOff(LookupError):
@@ -90,7 +91,7 @@ class Browser:
 
     def _work(self, cite_key: str) -> dict:
         w = self.conn.execute(
-            """SELECT w.*, c.splitter_profile, c.tokenizer, c.has_effective_dates, c.needs_confirmation
+            """SELECT w.*, c.splitter_profile, c.tokenizer, c.language, c.has_effective_dates, c.needs_confirmation
                  FROM kb.work w JOIN kb.corpus c USING (corpus_key) WHERE w.cite_key = %s AND w.corpus_key = ANY(%s)""",
             (cite_key, self.svc._readable()),
         ).fetchone()
@@ -215,7 +216,9 @@ class Browser:
         problem = self._index_problem(w["tokenizer"])
         for p in provisions:
             p["citation"] = _citation({**w, **v, "path": p["path"]})
-            p["limit"] = None if problem else fts.phrase_limit(w["tokenizer"], p["heading_path"], p["body"])
+            p["limit"] = (
+                None if problem else fts.phrase_limit(w["tokenizer"], p["heading_path"], p["body"], w["language"])
+            )
         out = {
             "work": w,
             "version": v,
@@ -353,7 +356,7 @@ class Browser:
             "elsewhere": elsewhere,
             "index_problem": problem,
             "index": None if problem else fts.indexed(self.conn.cursor(), w["tokenizer"], provision_id),
-            "limit": None if problem else fts.phrase_limit(w["tokenizer"], p["heading_path"], p["body"]),
+            "limit": None if problem else fts.phrase_limit(w["tokenizer"], p["heading_path"], p["body"], w["language"]),
         }
 
     def _other(self, work_id: int | None, provision_id: int | None, readable: list[str]) -> dict | None:
@@ -450,12 +453,13 @@ class Browser:
                 continue
             try:
                 terms, sql, params = fts.plan(cur, ck, c["tokenizer"], query, self.s.as_of, {}, limit)
+                typed = query_words(query)  # as typed; terms are normalised (citata.normalize), one per word
                 entry["terms"] = [
                     {
-                        "word": alts[0],
+                        "word": typed[i],
                         "alternatives": [{"text": a, **fts.query_tokens(cur, c["tokenizer"], a)} for a in alts],
                     }
-                    for alts in terms
+                    for i, alts in enumerate(terms)
                 ]
             except fts.UnknownTokenizer as e:
                 entry["problem"] = str(e)
@@ -467,34 +471,29 @@ class Browser:
             if sql is not None:
                 cur.execute(sql, params)
                 for rank, r in enumerate(cur.fetchall(), 1):
-                    h = self.svc._hit(r["provision_id"], [t[0] for t in terms], "full_text", r["rank"])
+                    h = self.svc._hit(r["provision_id"], typed, "full_text", r["rank"])
                     hits.append({"position": rank, "provision_id": r["provision_id"], **h})
             entry["hits"] = hits
             if target and target["work"]["corpus_key"] == ck:
                 pid = target["provision"]["provision_id"]
+                matched = [
+                    [{"text": a, "matches": fts.matches(cur, c["tokenizer"], pid, a)} for a in alts] for alts in terms
+                ]
+                words = [{"word": typed[i], "alternatives": alts} for i, alts in enumerate(matched)]
                 entry["target"] = {
                     "position": next((h["position"] for h in hits if h["provision_id"] == pid), None),
                     "in_force": self.svc._in_force(target["version"], self.s.as_of)
                     if target["version"]["live"]
                     else False,
-                    "words": [
-                        {
-                            "word": alts[0],
-                            "alternatives": [
-                                {"text": a, "matches": fts.matches(cur, c["tokenizer"], pid, a)} for a in alts
-                            ],
-                        }
-                        for alts in terms
-                    ],
+                    "words": words,
                 }
                 # A word matches if one of its alternatives does; None is a word with nothing to search, which a
                 # search leaves out, or a provision that is not indexed.
                 entry["target"]["indexed"] = fts.indexed(cur, c["tokenizer"], pid) is not None
                 entry["target"]["missing"] = [
-                    w["word"]
-                    for w in entry["target"]["words"]
-                    if not any(a["matches"] for a in w["alternatives"])
-                    and any(a["matches"] is False for a in w["alternatives"])
+                    typed[i]
+                    for i, alts in enumerate(matched)
+                    if not any(a["matches"] for a in alts) and any(a["matches"] is False for a in alts)
                 ]
             out.append(entry)
         return {"query": query, "corpus": corpus, "limit": limit, "target": target, "corpora": out}

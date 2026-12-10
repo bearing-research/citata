@@ -8,6 +8,7 @@ import psycopg
 import pytest
 
 from citata import load
+from citata import search as fts
 from citata.db import SCHEMA_DIR, connect
 from citata.service import NotFound
 
@@ -43,7 +44,17 @@ def test_search_answers_for_the_session_date(svc):
 def test_search_needs_every_word_and_ranks_headings(svc):
     hits = svc().kb_search("电子档案 开放格式")["hits"]
     assert [h["citation"] for h in hits] == ["DAM@2024-12-01#第六条"]
-    assert svc().kb_search("电子档案 不存在的词")["hits"] == []
+    assert svc().kb_search("电子档案 不存在的词", match="all")["hits"] == []
+
+
+def test_search_falls_back_to_any_word(svc):
+    r = svc().kb_search("电子档案 不存在的词")
+    assert r["match_mode"] == "any" and r["hits"]
+    assert svc().kb_search("电子档案 不存在的词", match="any")["match_mode"] == "any"
+    assert svc().kb_search("电子档案 开放格式")["match_mode"] == "all"
+    assert svc().kb_search("飞机 轮船")["hits"] == []  # nothing has any of them either
+    with pytest.raises(fts.UnknownMatch):
+        svc().kb_search("档案", match="some")
 
 
 def test_synonyms_widen_search(svc):
@@ -281,7 +292,7 @@ def test_a_long_provision_warns_that_phrases_will_be_missed(conn, texts, service
     _, r = load.load_version(conn, "law", "LONG", "长条文", long_text, dt.date(2025, 1, 1))
     assert len(r.warnings) == 1 and r.warnings[0].startswith("第一条: search will miss some phrases")
     # The limit is real: the phrase at the end of the article is not found.
-    assert service(conn, dt.date(2025, 6, 1)).kb_search("土强度")["hits"] == []
+    assert service(conn, dt.date(2025, 6, 1)).kb_search("土强度", match="all")["hits"] == []
     _, r = load.load_version(conn, "law", "SHORT", "短条文", texts / "law_v1.txt", dt.date(2025, 1, 1))
     assert r.warnings == []
 
@@ -391,3 +402,27 @@ def test_links_follow_a_renumbered_article_while_its_wording_is_unchanged(renumb
     assert s.kb_related("DAM#第六条")["relations"] == []
     # From the old article, the link made on it is its own.
     assert "made_on" not in s.kb_related("DAM@2026-05-01#第五条")["relations"][0]
+
+
+def test_numbers_match_however_written(svc):
+    # The text says 三十日内; the index and the query are both normalised (citata.normalize).
+    for q in ("三十日 移交", "30日 移交", "３０日 移交"):
+        assert [h["citation"] for h in svc().kb_search(q, match="all")["hits"]] == ["DAM@2024-12-01#第四条"], q
+
+
+def test_an_index_made_with_other_normalising_warns(law_conn, load_dam, service):
+    load_dam(law_conn, effective_from=dt.date(2025, 1, 1))
+    s = service(law_conn, dt.date(2025, 6, 1))
+    assert "warnings" not in s.kb_search("档案")
+    law_conn.execute("UPDATE kb.search_doc SET normalized = 'zh/0' WHERE corpus_key = 'law'")
+    assert "citata reindex" in service(law_conn, dt.date(2025, 6, 1)).kb_search("档案")["warnings"][0]
+    load.reindex(law_conn, "law")
+    assert "warnings" not in service(law_conn, dt.date(2025, 6, 1)).kb_search("档案")
+
+
+def test_a_number_touching_characters_is_one_phrase():
+    from citata.tokenize import tsquery_literal
+
+    assert tsquery_literal([["30日 移交"]]) == "((('30' <-> '日') & ('移交')))"
+    assert tsquery_literal([["第10条"]]) == "((('第' <-> '10' <-> '条')))"
+    assert tsquery_literal([["档案10"]]) == "((('档案' <2> '10')))"

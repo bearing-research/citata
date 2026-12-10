@@ -25,7 +25,7 @@ import html
 import os
 from collections.abc import Iterator
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 from urllib.parse import quote, urlencode
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
@@ -42,6 +42,7 @@ LABELS = {
         "as_of": "As of",
         "all": "All corpora",
         "none": "No results. Try other words.",
+        "any": "No provision has every word; these have some of them, most relevant first.",
         "more": "More results exist; narrow the search.",
         "versions": "Versions",
         "related": "Related",
@@ -60,6 +61,7 @@ LABELS = {
         "as_of": "时点",
         "all": "全部文库",
         "none": "没有结果，请换个说法。",
+        "any": "没有同时包含全部词语的条文；以下条文包含其中一部分，按相关程度排列。",
         "more": "结果较多，请缩小范围。",
         "versions": "版本",
         "related": "关联",
@@ -192,6 +194,8 @@ def page_search(svc: Service, query: str, corpus: str) -> HTMLResponse:
         res = svc.kb_search(query, corpus or None, None, 20)
         if not res["hits"]:
             out.append(f"<p>{_t('none')}</p>")
+        elif res["match_mode"] == "any":
+            out.append(f"<p class=note>{_t('any')}</p>")
         for h in res["hits"]:
             link = "/p?" + urlencode({"ref": h["citation"], "as_of": svc.s.as_of.isoformat()})
             newer = f" · <em>{_t('newer')}</em>" if h["newer_version_exists"] else ""
@@ -302,6 +306,10 @@ def app() -> FastAPI:
     def search(
         svc: Svc,
         q: Annotated[str, Query(min_length=1, description="Words, all required; a citation is looked up first")],
+        match: Annotated[
+            Literal["auto", "all", "any"],
+            Query(description="all: every word must match; any: any word; auto: all, then any if that finds nothing"),
+        ] = "auto",
         corpus: str | None = None,
         issuer: str | None = None,
         doc_type: str | None = None,
@@ -310,7 +318,7 @@ def app() -> FastAPI:
     ):
         """Full-text search over provisions in force on `as_of` (kb_search)."""
         filters = {k: v for k, v in (("issuer", issuer), ("doc_type", doc_type), ("work", work)) if v}
-        return svc.kb_search(q, corpus, filters, limit)
+        return svc.kb_search(q, corpus, filters, limit, match)
 
     @api.get(
         "/api/provision",

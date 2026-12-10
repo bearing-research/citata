@@ -8,6 +8,8 @@ The tool descriptions list the corpora this person may read, read from kb.corpus
 
 from __future__ import annotations
 
+from typing import Literal
+
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
@@ -45,13 +47,21 @@ def build(session: Session, conn) -> MCPServer:
     @server.tool(
         description=(
             "Full-text search over provisions in force on the session date. Every word must match (or a synonym the "
-            "librarian has added); put a phrase in double quotes. A query that is a citation returns that provision "
+            "librarian has added); put a phrase in double quotes. If no provision has every word, provisions with any "
+            "of them are returned instead, best first, and match_mode says 'any' (match='all' or 'any' "
+            "forces one). Short keyword queries work better than sentences. A query that is a citation returns that provision "
             f"first. Corpora: {listing}. filters may set issuer, doc_type or work (a citation key). Returns hits with "
             "citation key, heading path, snippet, effective range and whether a newer version exists."
         )
     )
-    def kb_search(query: str, corpus: str | None = None, filters: dict | None = None, limit: int = 10) -> dict:
-        return call(svc.kb_search, query, corpus, filters, limit)
+    def kb_search(
+        query: str,
+        corpus: str | None = None,
+        filters: dict | None = None,
+        limit: int = 10,
+        match: Literal["auto", "all", "any"] = "auto",
+    ) -> dict:
+        return call(svc.kb_search, query, corpus, filters, limit, match)
 
     @server.tool(
         description=(

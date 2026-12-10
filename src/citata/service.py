@@ -72,6 +72,7 @@ class Service:
     def __init__(self, conn, session: Session):
         self.conn = conn
         self.s = session
+        self._current: set[str] = set()  # corpora whose index was made with today's normalising
 
     # ----------------------------------------------------------------------------------------------- helpers
     def log(self, action: str, detail: dict) -> None:
@@ -217,14 +218,23 @@ class Service:
         }
 
     # ----------------------------------------------------------------------------------------------- tools
-    def kb_search(self, query: str, corpus: str | None = None, filters: dict | None = None, limit: int = 10) -> dict:
+    def kb_search(
+        self, query: str, corpus: str | None = None, filters: dict | None = None, limit: int = 10, match: str = "auto"
+    ) -> dict:
+        """Provisions in force on the session date. match="all": every word (or a synonym of it) must match; "any":
+        any word or, in a language without spaces, any part of one; "auto" (the default): all, and any only if that
+        finds nothing, as when a question is typed as a sentence. The result's `match_mode` says which one ran."""
+        if match not in (*fts.MATCHES, "auto"):
+            raise fts.UnknownMatch(f"match must be one of {(*fts.MATCHES, 'auto')}, not {match!r}")
         limit = max(1, min(int(limit), MAX_LIMIT))
         filters = filters or {}
         readable = {c["corpus_key"]: c for c in self.corpora()}
         targets = [corpus] if corpus else list(readable)
         if corpus and corpus not in readable:
             raise NotFound(f"no corpus {corpus!r} that this session may read")
-        self.log("search", {"query": query, "corpus": corpus, "filters": filters, "as_of": _d(self.s.as_of)})
+        self.log(
+            "search", {"query": query, "corpus": corpus, "filters": filters, "match": match, "as_of": _d(self.s.as_of)}
+        )
 
         hits: list[dict] = []
         exact = None
@@ -238,25 +248,71 @@ class Service:
             except NotFound:
                 pass
 
-        found = []
         tokenizers = {
             r["corpus_key"]: r["tokenizer"]
             for r in self.conn.execute(
                 "SELECT corpus_key, tokenizer FROM kb.corpus WHERE corpus_key = ANY(%s)", (targets,)
             ).fetchall()
         }
-        for ck in targets:
-            try:
-                found += fts.search(self.conn.cursor(), ck, tokenizers[ck], query, self.s.as_of, filters, limit + 1)
-            except fts.UnknownTokenizer:
-                continue  # a tokenizer this backend does not have
+
+        searched: list[str] = []
+
+        def run(mode: str) -> list[dict]:
+            out = []
+            searched.clear()
+            for ck in targets:
+                try:
+                    out += fts.search(
+                        self.conn.cursor(), ck, tokenizers[ck], query, self.s.as_of, filters, limit + 1, mode
+                    )
+                    searched.append(ck)
+                except fts.UnknownTokenizer:
+                    continue  # a tokenizer this backend does not have
+            return out
+
+        used = "all" if match == "auto" else match
+        found = run(used)
+        if match == "auto" and not found and not hits:
+            used = "any"
+            found = run(used)
         found.sort(key=lambda r: (-r["rank"], r["provision_id"]))
-        words = query_words(query)
+        # Snippets are cut from the stored text, so they look for the words as typed, then for their synonyms.
+        words = list(
+            dict.fromkeys(
+                [
+                    *query_words(query),
+                    *(a for ck in searched for t in fts.terms(self.conn.cursor(), ck, query) for a in t),
+                ]
+            )
+        )
         for r in found:
             if r["provision_id"] != exact:
                 hits.append(self._hit(r["provision_id"], words, match="full_text", rank=r["rank"]))
         truncated = len(hits) > limit
-        return {"notice": NOTICE, "as_of": _d(self.s.as_of), "hits": hits[:limit], "truncated": truncated}
+        out = {
+            "notice": NOTICE,
+            "as_of": _d(self.s.as_of),
+            "match_mode": used,
+            "hits": hits[:limit],
+            "truncated": truncated,
+        }
+        stale = [ck for ck in searched if self._stale(ck, tokenizers[ck])]
+        if stale:
+            out["warnings"] = [
+                f"the search index of {ck} was built with other text normalising than citata uses now, so some "
+                "words may not be found; the librarian should run `citata reindex`"
+                for ck in stale
+            ]
+        return out
+
+    def _stale(self, corpus_key: str, tokenizer: str) -> bool:
+        """fts.stale; an index found current is not asked about again for the life of this Service."""
+        if corpus_key in self._current:
+            return False
+        if fts.stale(self.conn.cursor(), corpus_key, tokenizer):
+            return True
+        self._current.add(corpus_key)
+        return False
 
     def _hit(self, provision_id: int, words: list[str] | None, match: str, rank: float | None = None) -> dict:
         r = self.conn.execute(
