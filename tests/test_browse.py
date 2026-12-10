@@ -102,10 +102,10 @@ def test_explain(browser):
     page = browser.get("/browse/search", params=q, headers=H).text
     assert "数字档案" in page and "synonym" in page  # the word is widened by its synonym
     assert "电子 | 子档 | 档案" in page  # cjk_bigram cuts the word into overlapping pairs
-    import re as _r
-
-    print(_r.sub(r"<style>.*?</style>", "", page, flags=_r.S)[-5000:])
-    assert "ts_rank_cd" in page and "DAM@2024-12-01#第六条" in page
+    assert "ts_rank_cd" in page and "DAM@2024-12-01#第六条" in page and "every word" in page
+    # As kb_search does: any word when no provision has every word.
+    page = browser.get("/browse/search", params={**q, "q": "电子档案 飞机"}, headers=H).text
+    assert "any word (no provision has every word)" in page and "DAM@2024-12-01#第六条" in page
 
 
 def test_explain_against_a_provision(browser):
@@ -113,7 +113,9 @@ def test_explain_against_a_provision(browser):
     pid = _id(page, "第四条")
     page = browser.get("/browse/search", params={"q": "移交 不存在的词", "pid": pid, **AS_OF}, headers=H).text
     assert "no match" in page and "matches" in page
-    assert "This provision is not found: 不存在的词 does not match it." in page
+    assert "any word (no provision has every word)" in page and "This provision is hit" in page
+    page = browser.get("/browse/search", params={"q": "开放 不存在的词", "pid": pid, **AS_OF}, headers=H).text
+    assert "This provision is not found: 开放, 不存在的词 do not match it." in page
     page = browser.get("/browse/search", params={"q": "移交", "pid": pid, **AS_OF}, headers=H).text
     assert "This provision is hit" in page
     # Another corpus chosen: the provision's own is explained too.

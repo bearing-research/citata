@@ -15,8 +15,9 @@ tokenizers already fold case, width and accents where the language needs it). Fo
   before a measure word (十年 is 10年, 六十日 is 60日), and in percentages (百分之二十五 is 25%). A numeral not in
   one of those places is left alone, since 一般, 统一 and 十分 are words, not numbers, and so is 一 alone (统一名称,
   上一年度). Amounts keep 万 and 亿 (五万元 is 5万元, as it is usually written in digits); decimals are read (百分之十点五
-  is 10.5%). The value is read by `cn2an`. A measure word followed by 内, 起, 以, 前, 后 or 止 gets a space after it,
-  in either script, so that a dictionary tokenizer cuts 5年内 and 五年内 alike (5, 年, 内).
+  is 10.5%). The value is read by `cn2an`. For ParadeDB's dictionary tokenizers only, a measure word followed by 内,
+  起, 以, 前, 后 or 止 gets a space after it, in either script, so that jieba cuts 5年内 and 五年内 alike (5, 年, 内);
+  cjk_bigram needs no space, and one would lose the bigram 日内 of 三十日内.
 
 Changing what this does changes what the index must hold: bump `VERSION`, and run `citata reindex` afterwards; until
 then a search over the corpus warns.
@@ -62,7 +63,7 @@ def _value(numeral: str) -> str | None:
         return None
 
 
-def _number(m: re.Match) -> str:
+def _number(m: re.Match, split: bool) -> str:
     pct, ordinal, num, unit = m.groups()
     if pct:
         v = _value(pct)
@@ -74,29 +75,43 @@ def _number(m: re.Match) -> str:
     v = _value(num)
     if v is None:
         return m.group(0)
-    space = " " if unit and m.string[m.end() : m.end() + 1] in tuple(_JOINS) else ""
+    space = " " if split and unit and m.string[m.end() : m.end() + 1] in tuple(_JOINS) else ""
     return f"{ordinal or ''}{v}{unit or ''}{space}"
 
 
 def chinese(text: str) -> str:
-    """Chinese text normalised for search (see the module docstring)."""
+    """Chinese text normalised for search (see the module docstring), for a tokenizer without a dictionary
+    (cjk_bigram): no space is added after a measure word, so the bigram 日内 of 三十日内 is still indexed."""
     text = unicodedata.normalize("NFKC", text).translate(VARIANTS)
-    return _RE_NUM.sub(_number, text)
+    return _RE_NUM.sub(lambda m: _number(m, False), text)
 
 
-def for_language(language: str):
-    """The normalising function for a corpus language: `chinese` for zh, zh-* and zh_* in any case, otherwise the
-    identity."""
+def chinese_for_dictionary(text: str) -> str:
+    """`chinese`, with a space after a measure word that a dictionary tokenizer would join to what follows (5年内)."""
+    text = unicodedata.normalize("NFKC", text).translate(VARIANTS)
+    return _RE_NUM.sub(lambda m: _number(m, True), text)
+
+
+def _chinese(language: str) -> bool:
     lang = language.lower().replace("_", "-")
-    if lang == "zh" or lang.startswith("zh-"):
-        return chinese
-    return _identity
+    return lang == "zh" or lang.startswith("zh-")
+
+
+def for_language(language: str, tokenizer: str = ""):
+    """The normalising function for a corpus: for a language zh, zh-* or zh_* (in any case), `chinese_for_dictionary`
+    where the tokenizer is ParadeDB's (`pdb:<name>`, which cuts words by dictionary) and `chinese` otherwise; for any
+    other language, the identity."""
+    if not _chinese(language):
+        return _identity
+    return chinese_for_dictionary if tokenizer.startswith("pdb:") else chinese
 
 
 def _identity(text: str) -> str:
     return text
 
 
-def label(language: str) -> str:
-    """What an index row records about the normalising its text went through: `zh/<VERSION>`, or '' for none."""
-    return f"zh/{VERSION}" if for_language(language) is chinese else ""
+def label(language: str, tokenizer: str = "") -> str:
+    """What an index row records about the normalising its text went through: `zh/<VERSION>` (`zh/<VERSION>/split`
+    with the spaces for a dictionary tokenizer), or '' for none."""
+    f = for_language(language, tokenizer)
+    return "" if f is _identity else f"zh/{VERSION}" + ("/split" if f is chinese_for_dictionary else "")

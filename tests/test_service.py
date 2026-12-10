@@ -408,6 +408,8 @@ def test_numbers_match_however_written(svc):
     # The text says 三十日内; the index and the query are both normalised (citata.normalize).
     for q in ("三十日 移交", "30日 移交", "３０日 移交"):
         assert [h["citation"] for h in svc().kb_search(q, match="all")["hits"]] == ["DAM@2024-12-01#第四条"], q
+    # cjk_bigram keeps the bigram after a measure word: 日内 still finds 三十日内.
+    assert [h["citation"] for h in svc().kb_search("日内 移交", match="all")["hits"]] == ["DAM@2024-12-01#第四条"]
 
 
 def test_an_index_made_with_other_normalising_warns(law_conn, load_dam, service):

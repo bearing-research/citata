@@ -98,8 +98,13 @@ def index_version(cur, version_id: int) -> int:
     rows = cur.fetchall()
     for r in rows:
         kind = backend(r["tokenizer"])
-        norm = for_language(r["language"])
-        r = {**r, "heading_path": norm(r["heading_path"]), "body": norm(r["body"]), "norm": label(r["language"])}
+        norm = for_language(r["language"], r["tokenizer"])
+        r = {
+            **r,
+            "heading_path": norm(r["heading_path"]),
+            "body": norm(r["body"]),
+            "norm": label(r["language"], r["tokenizer"]),
+        }
         if kind == "pdb":
             cur.execute(
                 """INSERT INTO kb.search_text (provision_id, corpus_key, heading_path, body, normalized)
@@ -134,7 +139,7 @@ def phrase_limit(tokenizer: str, heading: str, body: str, language: str = "") ->
     """Why phrase search will miss matches in this provision, or None. Only the tsvector index has limits
     (PostgreSQL's: positions up to 16383, 256 per lexeme); for pg:<config> the count is of words, an estimate.
     The text is normalised for the corpus's language first, as it is indexed."""
-    norm = for_language(language)
+    norm = for_language(language, tokenizer)
     heading, body = norm(heading), norm(body)
     kind = backend(tokenizer)
     if kind == "pdb":
@@ -167,7 +172,7 @@ def stale(cur, corpus_key: str, tokenizer: str) -> bool:
         return True
     cur.execute(
         f"SELECT EXISTS (SELECT 1 FROM {table} WHERE corpus_key = %s AND normalized <> %s) AS s",
-        (corpus_key, label(language(cur, corpus_key))),
+        (corpus_key, label(language(cur, corpus_key), tokenizer)),
     )
     return cur.fetchone()["s"]
 
@@ -190,9 +195,9 @@ def synonyms(cur, corpus_key: str, norm) -> dict[str, list[str]]:
     return {k: sorted(v) for k, v in out.items()}
 
 
-def terms(cur, corpus_key: str, query: str) -> list[list[str]]:
+def terms(cur, corpus_key: str, query: str, tokenizer: str) -> list[list[str]]:
     """The query's words, normalised, each followed by its synonyms: what is searched for, one list per word."""
-    norm = for_language(language(cur, corpus_key))
+    norm = for_language(language(cur, corpus_key), tokenizer)
     syn = synonyms(cur, corpus_key, norm)
     out = []
     for w in query_words(query):
@@ -221,7 +226,7 @@ def plan(cur, corpus_key: str, tokenizer: str, query: str, as_of, filters: dict,
     (None, None for a query with nothing to search)."""
     if match not in MATCHES:
         raise UnknownMatch(f"match must be one of {MATCHES}, not {match!r}")
-    t = terms(cur, corpus_key, query)
+    t = terms(cur, corpus_key, query, tokenizer)
     kind = backend(tokenizer)
     sql, params = (pdb_sql if kind == "pdb" else tsvector_sql)(t, corpus_key, tokenizer, as_of, filters, limit, match)
     return t, sql, params

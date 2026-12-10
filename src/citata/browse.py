@@ -452,7 +452,15 @@ class Browser:
                 out.append(entry)
                 continue
             try:
-                terms, sql, params = fts.plan(cur, ck, c["tokenizer"], query, self.s.as_of, {}, limit)
+                # As kb_search runs it by default: every word, then any word if that finds nothing.
+                mode = "all"
+                terms, sql, params = fts.plan(cur, ck, c["tokenizer"], query, self.s.as_of, {}, limit, mode)
+                if sql is not None:
+                    cur.execute(sql, params)
+                    if not cur.fetchall():
+                        mode = "any"
+                        terms, sql, params = fts.plan(cur, ck, c["tokenizer"], query, self.s.as_of, {}, limit, mode)
+                entry["match_mode"] = mode
                 typed = query_words(query)  # as typed; terms are normalised (citata.normalize), one per word
                 entry["terms"] = [
                     {

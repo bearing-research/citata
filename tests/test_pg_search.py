@@ -101,7 +101,8 @@ def test_explaining(svc):
     assert fts.matches(cur, "pdb:jieba", pid, "，") is None  # nothing to search
     out = browse.Browser(s).explain("开放 飞机", None, pid)
     (law,) = out["corpora"]
-    assert law["hits"] == [] and law["target"]["position"] is None
+    # No provision has both words, so it is explained as kb_search runs it: any word.
+    assert law["match_mode"] == "any" and law["target"]["position"] == 1
     assert [a["matches"] for t in law["target"]["words"] for a in t["alternatives"]] == [True, False]
     for tok in ("icu", "english"):  # the fields of other tokenizers are aliased
         pid = s.conn.execute(

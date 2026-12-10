@@ -202,6 +202,9 @@ def test_refusals_exit_2(dsn, texts, tmp_path):
     bad.write_text("移交\t交接\n只有一个\n", encoding="utf-8")
     r = run("synonyms", "law", bad, "--by", "librarian", code=2)
     assert "line 2" in r.output and "Traceback" not in r.output
+    bad.write_bytes("移交\t交接\n".encode("gb18030"))
+    r = run("synonyms", "law", bad, "--by", "librarian", code=2)
+    assert "not UTF-8" in r.output and "Traceback" not in r.output
     run(
         "corpus", "add", "x", "--title", "T", "--language", "zh", "--tokenizer", "nope", "--profile", "legal_zh", code=2
     )

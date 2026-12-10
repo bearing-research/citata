@@ -184,9 +184,18 @@ class Service:
         key = (self.conn.info.dsn, *ids, old["source_hash"], new["source_hash"], n["n"])
         with _MATCHINGS_LOCK:
             found = _MATCHINGS.get(key)
+            if found is not None:
+                return found
             wait = _MATCHING_NOW.setdefault(key, threading.Lock())
-        if found is not None:
-            return found
+        try:
+            found = self._match_under(wait, key, old, new)
+        finally:
+            with _MATCHINGS_LOCK:
+                _MATCHING_NOW.pop(key, None)
+        return found
+
+    def _match_under(self, wait: threading.Lock, key: tuple, old: dict, new: dict) -> lineage.Matching:
+        """Pair two versions holding `wait`, unless the pairing is cached by the time it is free."""
         with wait:  # pairing a long law takes seconds: requests that ask meanwhile wait for the one at work
             with _MATCHINGS_LOCK:
                 found = _MATCHINGS.get(key)
@@ -203,8 +212,6 @@ class Service:
                     while len(_MATCHINGS) >= MAX_MATCHINGS:
                         _MATCHINGS.pop(next(iter(_MATCHINGS)))
                     _MATCHINGS[key] = found
-        with _MATCHINGS_LOCK:
-            _MATCHING_NOW.pop(key, None)
         return found
 
     @staticmethod
@@ -281,7 +288,12 @@ class Service:
             dict.fromkeys(
                 [
                     *query_words(query),
-                    *(a for ck in searched for t in fts.terms(self.conn.cursor(), ck, query) for a in t),
+                    *(
+                        a
+                        for ck in searched
+                        for t in fts.terms(self.conn.cursor(), ck, query, tokenizers[ck])
+                        for a in t
+                    ),
                 ]
             )
         )

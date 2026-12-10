@@ -255,7 +255,11 @@ def synonyms(
     """Add a list of equivalent search terms from a file: one group per line, terms separated by tabs, # for
     comments. Pairs already there are skipped. Synonyms are read at query time, so no reindex is needed."""
     with _refusals(), connect() as conn:
-        n = load.add_synonyms(conn, corpus, load.read_synonyms(file.read_text(encoding="utf-8-sig")), by)
+        try:
+            text = file.read_text(encoding="utf-8-sig")
+        except UnicodeDecodeError as e:
+            raise load.LoadRefused(f"{file.name} is not UTF-8") from e
+        n = load.add_synonyms(conn, corpus, load.read_synonyms(text), by)
     typer.echo(f"{n} pairs added")
 
 
