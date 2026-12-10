@@ -23,6 +23,7 @@ class Segment:
     number: str | None = None
     heading_path: str = ""  # titles of the headings above it, joined with ' / '
     attrs: dict = field(default_factory=dict)
+    label: str | None = None  # provisions only: the number or heading the body opens with (第1条, 3.1.2, ##)
 
     @property
     def body(self) -> str:
@@ -31,6 +32,22 @@ class Segment:
     @property
     def body_hash(self) -> str:
         return hashlib.sha256(self.body.encode()).hexdigest()
+
+    @property
+    def wording(self) -> str:
+        """The body without the label it opens with, so an article that is renumbered (第十条 becomes 第十一条) or
+        relabelled (第1条 becomes 第一条) keeps the same wording. The whole body if no label is set or nothing
+        else is left."""
+        body = self.body
+        if self.label and body.startswith(self.label):
+            rest = body[len(self.label) :].strip()
+            if rest:
+                return rest
+        return body
+
+    @property
+    def wording_hash(self) -> str:
+        return hashlib.sha256(self.wording.encode()).hexdigest()
 
 
 @dataclass

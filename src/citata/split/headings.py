@@ -54,6 +54,7 @@ class HeadingsProfile:
                         number=None,
                         heading_path=hp,
                         attrs={"level": level, "title": title},
+                        label=m.group(1),  # the # marks only: the title is wording, so a retitled section is reworded
                     )
                 )
             elif segs:

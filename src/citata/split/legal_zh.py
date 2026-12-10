@@ -189,7 +189,15 @@ class LegalZhProfile:
                 path, n, sub, written = _article(ln)
                 hp = " / ".join(stack[lv] for lv in sorted(stack))
                 segs.append(
-                    Segment("provision", ln, path=path, number=written, heading_path=hp, attrs={"n": n, "sub": sub})
+                    Segment(
+                        "provision",
+                        ln,
+                        path=path,
+                        number=written,
+                        heading_path=hp,
+                        attrs={"n": n, "sub": sub},
+                        label=written,
+                    )
                 )
                 title_open = False
             elif annex:

@@ -120,7 +120,7 @@ class DecimalProfile:
             elif not has_body and len(p) == 1:
                 segs.append(Segment("heading", raw, number=num))  # an empty chapter: the check reports it
                 continue
-            segs.append(Segment("provision", raw, path=num, number=num, heading_path=hp))
+            segs.append(Segment("provision", raw, path=num, number=num, heading_path=hp, label=num))
         return segs
 
     def check(self, text: str, segments: list[Segment]) -> list[str]:

@@ -82,11 +82,15 @@ CREATE TABLE kb.provision (
     heading_path text NOT NULL DEFAULT '',
     number       text,
     body         text NOT NULL,
-    body_hash    text NOT NULL CHECK (body_hash ~ '^[0-9a-f]{64}$'),    -- SHA-256 of body; equal hashes across versions mean unchanged text
+    body_hash    text NOT NULL CHECK (body_hash ~ '^[0-9a-f]{64}$'),    -- SHA-256 of body
+    wording_hash text NOT NULL CHECK (wording_hash ~ '^[0-9a-f]{64}$'), -- SHA-256 of body without its label (第十条, 3.1.2):
+                                                                        -- equal across versions means unchanged wording,
+                                                                        -- even where the article was renumbered
     attrs        jsonb NOT NULL DEFAULT '{}',           -- set by the corpus: mandatory clause, commentary, ...
     UNIQUE (version_id, path),
     UNIQUE (version_id, ordinal)
 );
+CREATE INDEX provision_wording ON kb.provision (wording_hash, version_id);  -- the same article in other versions
 
 CREATE TABLE kb.asset (
     asset_id     bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,

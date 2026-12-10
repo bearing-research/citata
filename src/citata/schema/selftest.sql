@@ -43,10 +43,10 @@ SELECT pg_temp.must_fail('a cite key with @',
 INSERT INTO kb.version (work_id, version_date, source_hash, source_type, retrieved_at)
 SELECT work_id, DATE '2020-01-01', repeat('a', 64), 'text/plain', now() FROM kb.work WHERE cite_key = 'TESTLAW';
 
-INSERT INTO kb.provision (version_id, path, ordinal, body, body_hash)
-SELECT version_id, '第一条', 1, '为了测试，制定本法。', repeat('1', 64) FROM kb.version WHERE version_date = DATE '2020-01-01';
-INSERT INTO kb.provision (version_id, path, ordinal, body, body_hash)
-SELECT version_id, '第二条', 2, '本法自2020年3月1日起施行。', repeat('2', 64) FROM kb.version WHERE version_date = DATE '2020-01-01';
+INSERT INTO kb.provision (version_id, path, ordinal, body, body_hash, wording_hash)
+SELECT version_id, '第一条', 1, '为了测试，制定本法。', repeat('1', 64), repeat('1', 64) FROM kb.version WHERE version_date = DATE '2020-01-01';
+INSERT INTO kb.provision (version_id, path, ordinal, body, body_hash, wording_hash)
+SELECT version_id, '第二条', 2, '本法自2020年3月1日起施行。', repeat('2', 64), repeat('2', 64) FROM kb.version WHERE version_date = DATE '2020-01-01';
 
 SELECT pg_temp.must_be('an unconfirmed version is not visible',
     (SELECT count(*) FROM kb.provisions_on(DATE '2021-06-30')), 0);
@@ -69,8 +69,8 @@ SELECT pg_temp.must_fail('changing a provision',
 SELECT pg_temp.must_fail('deleting a provision',
     $$DELETE FROM kb.provision WHERE path = '第一条'$$);
 SELECT pg_temp.must_fail('adding a provision to a confirmed version',
-    $$INSERT INTO kb.provision (version_id, path, ordinal, body, body_hash)
-      SELECT version_id, '第三条', 3, 'x', repeat('3', 64) FROM kb.version WHERE version_date = DATE '2020-01-01'$$);
+    $$INSERT INTO kb.provision (version_id, path, ordinal, body, body_hash, wording_hash)
+      SELECT version_id, '第三条', 3, 'x', repeat('3', 64), repeat('3', 64) FROM kb.version WHERE version_date = DATE '2020-01-01'$$);
 SELECT pg_temp.must_fail('adding an asset to a confirmed version',
     $$INSERT INTO kb.asset (provision_id, kind, ordinal, content)
       SELECT provision_id, 'table', 1, 'x' FROM kb.provision WHERE path = '第一条'$$);
@@ -90,8 +90,8 @@ INSERT INTO kb.version (work_id, version_date, effective_from, source_hash, sour
                         replaces_version_id)
 SELECT w.work_id, DATE '2024-01-01', DATE '2024-07-01', repeat('c', 64), 'text/plain', now(), v.version_id
   FROM kb.work w JOIN kb.version v USING (work_id) WHERE w.cite_key = 'TESTLAW';
-INSERT INTO kb.provision (version_id, path, ordinal, body, body_hash)
-SELECT version_id, '第一条', 1, '为了更好地测试，制定本法。', repeat('4', 64) FROM kb.version WHERE version_date = DATE '2024-01-01';
+INSERT INTO kb.provision (version_id, path, ordinal, body, body_hash, wording_hash)
+SELECT version_id, '第一条', 1, '为了更好地测试，制定本法。', repeat('4', 64), repeat('4', 64) FROM kb.version WHERE version_date = DATE '2024-01-01';
 
 SELECT pg_temp.must_fail('two confirmed versions in force on the same day',
     $$UPDATE kb.version SET confirmed_by = 'librarian', confirmed_at = now() WHERE version_date = DATE '2024-01-01';
@@ -116,16 +116,16 @@ SELECT pg_temp.must_fail('recording a version''s end a second time',
 -- A corpus without confirmation or effective dates: live as soon as it is loaded.
 INSERT INTO kb.version (work_id, version_date, source_hash, source_type, retrieved_at)
 SELECT work_id, DATE '2023-05-01', repeat('d', 64), 'text/markdown', now() FROM kb.work WHERE cite_key = 'TESTPAPER';
-INSERT INTO kb.provision (version_id, path, ordinal, body, body_hash)
-SELECT version_id, '1/p1', 1, 'An invented first paragraph.', repeat('5', 64) FROM kb.version WHERE version_date = DATE '2023-05-01';
+INSERT INTO kb.provision (version_id, path, ordinal, body, body_hash, wording_hash)
+SELECT version_id, '1/p1', 1, 'An invented first paragraph.', repeat('5', 64), repeat('5', 64) FROM kb.version WHERE version_date = DATE '2023-05-01';
 SELECT pg_temp.must_be('a paper is visible without confirmation or dates',
     (SELECT count(*) FROM kb.provisions_on(DATE '2024-07-01') WHERE corpus_key = 'paper'), 1);
 
 -- A second version of the paper replaces the first, though nothing ends the first.
 INSERT INTO kb.version (work_id, version_date, source_hash, source_type, retrieved_at)
 SELECT work_id, DATE '2024-02-01', repeat('e', 64), 'text/markdown', now() FROM kb.work WHERE cite_key = 'TESTPAPER';
-INSERT INTO kb.provision (version_id, path, ordinal, body, body_hash)
-SELECT version_id, '1/p1', 1, 'A revised first paragraph.', repeat('6', 64) FROM kb.version WHERE version_date = DATE '2024-02-01';
+INSERT INTO kb.provision (version_id, path, ordinal, body, body_hash, wording_hash)
+SELECT version_id, '1/p1', 1, 'A revised first paragraph.', repeat('6', 64), repeat('6', 64) FROM kb.version WHERE version_date = DATE '2024-02-01';
 SELECT pg_temp.must_be('only the latest version of an undated work is current',
     (SELECT count(*) FROM kb.provisions_on(DATE '2024-07-01') WHERE corpus_key = 'paper'), 1);
 SELECT pg_temp.must_be('and it is the new one',
@@ -140,8 +140,9 @@ INSERT INTO kb.work (corpus_key, cite_key, title) VALUES ('guide', 'TESTGUIDE', 
 INSERT INTO kb.version (work_id, version_date, source_hash, source_type, retrieved_at)
 SELECT work_id, d, repeat(h, 64), 'text/markdown', now()
   FROM kb.work, (VALUES (DATE '2023-05-01', 'f'), (DATE '2024-02-01', '7')) AS x(d, h) WHERE cite_key = 'TESTGUIDE';
-INSERT INTO kb.provision (version_id, path, ordinal, body, body_hash)
-SELECT version_id, '1/p1', 1, 'Guide text of ' || version_date, md5(version_date::text) || md5(version_date::text)
+INSERT INTO kb.provision (version_id, path, ordinal, body, body_hash, wording_hash)
+SELECT version_id, '1/p1', 1, 'Guide text of ' || version_date, md5(version_date::text) || md5(version_date::text),
+       md5(version_date::text) || md5(version_date::text)
   FROM kb.version JOIN kb.work USING (work_id) WHERE cite_key = 'TESTGUIDE';
 SELECT pg_temp.must_be('a dated version without a start date is not current before its version date',
     (SELECT count(*) FROM kb.provisions_on(DATE '2023-06-01') WHERE citation = 'TESTGUIDE@2023-05-01#1/p1'), 1);
