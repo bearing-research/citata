@@ -127,6 +127,38 @@ def check(
         raise typer.Exit(1)
 
 
+@app.command()
+def convert(
+    file: ExistingFile,
+    output: Annotated[
+        Path | None, typer.Option("--output", "-o", help="Where to write the text; default: FILE with .txt.")
+    ] = None,
+) -> None:
+    """Convert a Word (.docx) or PDF file to text, one paragraph per line, for a person to proofread and load.
+
+    Needs the convert extra (pip install 'citata[convert]'). Lists what the conversion could not do (pages with no
+    text layer, Word's automatic numbering). Never overwrites a file."""
+    from citata import convert as conversion
+
+    out = output or file.with_suffix(".txt")
+    if out.exists():
+        typer.echo(f"refused: {out} exists", err=True)
+        raise typer.Exit(2)
+    try:
+        c = conversion.convert(file)
+    except ImportError as e:
+        typer.echo(f"refused: conversion needs the convert extra (pip install 'citata[convert]'): {e}", err=True)
+        raise typer.Exit(2) from None
+    except ValueError as e:
+        typer.echo(f"refused: {e}", err=True)
+        raise typer.Exit(2) from None
+    with open(out, "x", encoding="utf-8") as f:
+        f.write(c.text)
+    for w in c.warnings:
+        typer.echo(f"warning: {w}", err=True)
+    typer.echo(f"wrote {out}: {c.text.count(chr(10))} lines")
+
+
 @app.command("load")
 def load_cmd(
     file: ExistingFile,

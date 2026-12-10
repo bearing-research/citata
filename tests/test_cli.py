@@ -28,7 +28,20 @@ def run(*args: str | Path, code: int = 0):
 
 def test_help_lists_commands():
     out = run("--help").output
-    for cmd in ("init", "corpus", "check", "load", "confirm", "end", "relate", "synonym", "reindex", "mcp", "serve"):
+    for cmd in (
+        "init",
+        "corpus",
+        "check",
+        "convert",
+        "load",
+        "confirm",
+        "end",
+        "relate",
+        "synonym",
+        "reindex",
+        "mcp",
+        "serve",
+    ):
         assert cmd in out
     assert "add" in run("corpus", "--help").output
 
@@ -223,3 +236,17 @@ def test_a_damaged_stored_copy_refuses_the_load(dsn, texts, store):
     base = ("--corpus", "law", "--work", "DAM", "--title", "T", "--version-date", "2024-12-01")
     r = run("load", texts / "law_v1.txt", *base, code=2)
     assert "refused by the object store" in r.output and "Traceback" not in r.output
+
+
+def test_convert_writes_text_and_never_overwrites(tmp_path):
+    docx = pytest.importorskip("docx")
+    d = docx.Document()
+    d.add_paragraph("第一条　甲。")
+    d.add_paragraph("第二条　乙。")
+    d.save(str(tmp_path / "law.docx"))
+    run("convert", tmp_path / "law.docx")
+    assert (tmp_path / "law.txt").read_text() == "第一条　甲。\n第二条　乙。\n"
+    run("convert", tmp_path / "law.docx", code=2)  # law.txt exists
+    run("check", tmp_path / "law.txt", "--profile", "legal_zh")
+    (tmp_path / "law.rtf").write_text("x")
+    run("convert", tmp_path / "law.rtf", "-o", tmp_path / "rtf.txt", code=2)
