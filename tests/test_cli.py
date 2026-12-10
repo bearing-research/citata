@@ -38,6 +38,7 @@ def test_help_lists_commands():
         "end",
         "relate",
         "synonym",
+        "synonyms",
         "reindex",
         "mcp",
         "serve",
@@ -63,7 +64,7 @@ def test_check_missing_file_is_a_usage_error(texts):
     run("check", texts / "no_such_file.txt", "--profile", "legal_zh", code=2)
 
 
-def test_workflow(dsn, texts):
+def test_workflow(dsn, texts, tmp_path):
     run("init")
     run("corpus", "add", "law", "--title", "Test regulations", "--language", "zh", code=2)  # missing options
     run("corpus", "add", "law", "--title", "Test regulations", "--language", "zh", "--tokenizer", "cjk_bigram", code=2)
@@ -127,6 +128,12 @@ def test_workflow(dsn, texts):
     )
     run("relate", "cites", "OB2025", "DAM")
     run("synonym", "law", "电子档案", "数字档案", "--by", "librarian")
+    syn = tmp_path / "synonyms.tsv"
+    syn.write_text(
+        "\ufeff数字档案\t电子档案\t# already there, BOM and all\n# comment\n\n移交\t交接\t转交\n", encoding="utf-8"
+    )
+    assert "3 pairs added" in run("synonyms", "law", syn, "--by", "librarian").output
+    assert "0 pairs added" in run("synonyms", "law", syn, "--by", "librarian").output
     assert "provisions indexed" in run("reindex", "--corpus", "law").output
     run("end", "DAM", "2024-12-01", "--on", "2027-01-01", "--reason", "repealed")
     assert "store matches the database" in run("verify").output
@@ -146,7 +153,7 @@ def test_workflow(dsn, texts):
         assert str(row["effective_to"]) == "2027-01-01"
 
 
-def test_refusals_exit_2(dsn, texts):
+def test_refusals_exit_2(dsn, texts, tmp_path):
     run("init")
     r = run("init", code=2)  # the schema is there already
     assert "refused by the database" in r.output and "Traceback" not in r.output
@@ -191,6 +198,13 @@ def test_refusals_exit_2(dsn, texts):
         code=2,
     )
     run("check", texts / "law_v1.txt", "--profile", "nope", code=2)
+    bad = tmp_path / "synonyms.tsv"
+    bad.write_text("移交\t交接\n只有一个\n", encoding="utf-8")
+    r = run("synonyms", "law", bad, "--by", "librarian", code=2)
+    assert "line 2" in r.output and "Traceback" not in r.output
+    bad.write_bytes("移交\t交接\n".encode("gb18030"))
+    r = run("synonyms", "law", bad, "--by", "librarian", code=2)
+    assert "not UTF-8" in r.output and "Traceback" not in r.output
     run(
         "corpus", "add", "x", "--title", "T", "--language", "zh", "--tokenizer", "nope", "--profile", "legal_zh", code=2
     )

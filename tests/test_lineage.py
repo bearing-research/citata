@@ -109,3 +109,16 @@ def test_the_most_similar_article_wins_over_the_same_number():
     m = match(old, new)
     assert [(p.old, p.new) for p in m.pairs] == [("八", "九"), ("九", "十"), ("十", "十一")]
     assert m.added == ["八"] and m.removed == []
+
+
+def test_similarity_leaves_out_heading_marks():
+    from citata.lineage import similarity, wording
+
+    assert wording({"body": "## Methods\nWe count.", "number": None}) == "Methods\nWe count."
+    assert (
+        similarity(
+            {"body": "## Methods\nWe count.", "number": None}, {"body": "### Methods\nWe count.", "number": None}
+        )
+        == 1.0
+    )
+    assert wording({"body": "第九条　本办法自公布之日起施行。", "number": "第九条"}) == "本办法自公布之日起施行。"

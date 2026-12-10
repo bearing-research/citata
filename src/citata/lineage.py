@@ -83,10 +83,20 @@ def _grams(body: str) -> Counter:
     return Counter(s[i : i + 2] for i in range(len(s) - 1)) if len(s) > 1 else Counter([s])
 
 
+_HEADING_MARKS = re.compile(r"#+[ \t]+")
+
+
 def wording(row: dict) -> str:
-    """The row's body without the number it opens with, so 第九条 against 第十一条 does not count as a difference."""
+    """The row's body without the label it opens with, as `Segment.wording` hashes it: its number (so 第九条 against
+    第十一条 does not count as a difference) or a Markdown heading's # marks (so ## against ### does not either)."""
     body, number = row["body"], row.get("number")
-    return body[len(number) :] if number and body.startswith(number) else body
+    if number and body.startswith(number):
+        rest = body[len(number) :].strip()
+    elif m := _HEADING_MARKS.match(body):
+        rest = body[m.end() :].strip()
+    else:
+        return body
+    return rest or body
 
 
 def _score(g: Counter, size: int, h: Counter, other: int) -> float:

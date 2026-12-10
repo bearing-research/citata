@@ -36,6 +36,15 @@ uv run citata convert 某某法.docx              # writes 某某法.txt, one pa
 uv run citata check 某某法.txt --profile legal_zh
 ```
 
+Search requires every word of the query, or a synonym of it; when no provision has every word it returns those with any of them, best first, and says so (`match_mode` is `any`). Synonyms are the corpus's own data, added one pair at a time or from a list, one group of equivalent terms per line, separated by tabs:
+
+```
+uv run citata synonym law 函证 询证函 --by librarian
+uv run citata synonyms law synonyms.tsv --by librarian
+```
+
+For a Chinese corpus the indexed text and every query word are normalised the same way first: full-width forms (２５％ is 25%), variant characters (帐簿 is 账簿) and numbers written in Chinese numerals where they count something (十年 is 10年, 第十条 is 第10条, 百分之二十五 is 25%). The stored text is not changed. After upgrading from a version without this, run `citata reindex`.
+
 Prefer the Word file where an issuer publishes both: a PDF has no paragraphs, only positioned lines, and conversion rebuilds them from the layout. A scanned PDF has no text layer and needs OCR first.
 
 To see what a knowledge base holds, open the browsing pages at `/browse` (off unless `CITATA_BROWSE_GROUP` names who may use them, `all` for everyone signed in): corpora, works and their versions (drafts included), each version's outline and provisions, its original file cut into segments by its profile (and whether a fresh split still gives what was stored), how the articles of two versions pair up with the differences in wording, the links made on each provision, what the search index holds for it, and a search taken apart (how each word is cut, the SQL, the ranks, and for one provision which words do not match it). They are read only, every view is logged, and they are in English.

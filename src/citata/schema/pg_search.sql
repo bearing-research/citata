@@ -12,6 +12,7 @@ CREATE TABLE kb.search_text (
     corpus_key   text NOT NULL REFERENCES kb.corpus,
     heading_path text NOT NULL,
     body         text NOT NULL,
+    normalized   text NOT NULL,                    -- citata.normalize.label of the corpus language when indexed
     indexed_at   timestamptz NOT NULL DEFAULT now()
 );
 

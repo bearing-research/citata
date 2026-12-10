@@ -247,6 +247,23 @@ def synonym(
 
 
 @app.command()
+def synonyms(
+    corpus: str,
+    file: Annotated[Path, typer.Argument(exists=True, dir_okay=False)],
+    by: Annotated[str, typer.Option()],
+) -> None:
+    """Add a list of equivalent search terms from a file: one group per line, terms separated by tabs, # for
+    comments. Pairs already there are skipped. Synonyms are read at query time, so no reindex is needed."""
+    with _refusals(), connect() as conn:
+        try:
+            text = file.read_text(encoding="utf-8-sig")
+        except UnicodeDecodeError as e:
+            raise load.LoadRefused(f"{file.name} is not UTF-8") from e
+        n = load.add_synonyms(conn, corpus, load.read_synonyms(text), by)
+    typer.echo(f"{n} pairs added")
+
+
+@app.command()
 def reindex(corpus: Annotated[str | None, typer.Option(help="Only this corpus.")] = None) -> None:
     """Rebuild the full-text index."""
     with _refusals(), connect() as conn:
