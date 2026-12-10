@@ -7,7 +7,7 @@ Each document is a work with versions. Every version is split into addressable p
 **Status: phase 1 built, tried on texts written for the tests only.** Splitter profiles with their checks, the citation parser, built-in full-text search, the four tools, the read API and the search page exist and pass their tests. Nothing has run on real documents yet, and how accurately real documents split has not been measured.
 
 - Notes for coding agents, including the owner's rules: [`AGENTS.md`](AGENTS.md)
-- Schema: [`schema/`](schema/)
+- Schema: [`src/citata/schema/`](src/citata/schema/)
 
 ## Try it
 

@@ -1,4 +1,4 @@
-"""Fixtures. Every database test runs in a fresh database made from schema/, dropped afterwards.
+"""Fixtures. Every database test runs in a fresh database made from src/citata/schema/, dropped afterwards.
 
 Where the PostgreSQL server comes from is set by CITATA_TEST_DB:
 

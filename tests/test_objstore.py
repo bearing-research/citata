@@ -167,3 +167,15 @@ def test_verify_checks_asset_files(empty_db, store):
         objstore.path_of(img).unlink()
         r = verify(conn)
         assert r.missing == [(img, "DAM@2024-12-01#第一条 asset 1")]
+
+
+def test_storing_an_old_orphan_again_restarts_its_grace_period(empty_db, store):
+    with connect(empty_db) as conn:
+        _add_law(conn)
+        data = (TEXTS / "law_v1.txt").read_bytes()
+        h = objstore.put(data)  # left by a load that failed at commit, long ago
+        old = objstore.path_of(h).stat().st_mtime - 86400
+        os.utime(objstore.path_of(h), (old, old))
+        objstore.put(data)  # a new load of the same file, its transaction still open
+        r = verify(conn, remove_orphans=True)
+        assert r.orphans == [h] and r.removed == [] and objstore.has(h)

@@ -1,18 +1,20 @@
 """Full-text search. A corpus's `tokenizer` names where its text is tokenised, and so which index serves it:
 
-    pdb:<name>     ParadeDB pg_search (`schema/pg_search.sql`, optional): BM25 inside the database. Each name is a pair
-                   of indexed fields in that file: `pdb:jieba` is the unaliased heading_path and body (Chinese), and any
-                   other `pdb:<name>` is the pair aliased `heading_<name>` and `body_<name>` (shipped: `icu` for most
-                   languages, `english` with stemming and stop words). A new language is a new pair there; no code
-                   change. Every word must match with all its tokens (`&&&`).
-    pg:<config>    PostgreSQL's own text search (`schema/search.sql`), with any installed configuration: `pg:english`,
-                   `pg:french`, `pg:simple`, ... (stemming and stop words per language). Every word must match as a
-                   phrase; ranked with ts_rank_cd, headings weighted up.
+    pdb:<name>     ParadeDB pg_search (`src/citata/schema/pg_search.sql`, optional): BM25 inside the database.
+                   Each name is a pair of indexed fields in that file: `pdb:jieba` is the unaliased heading_path and
+                   body (Chinese), and any other `pdb:<name>` is the pair aliased `heading_<name>` and
+                   `body_<name>` (shipped: `icu` for most languages, `english` with stemming and stop words). A new
+                   language is a new pair there; no code change. Every word must match with all its tokens (`&&&`).
+    pg:<config>    PostgreSQL's own text search (`src/citata/schema/search.sql`), with any installed configuration:
+                   `pg:english`, `pg:french`, `pg:simple`, ... (stemming and stop words per language). Every word
+                   must match as a phrase; ranked with ts_rank_cd, headings weighted up.
     cjk_bigram     The fallback for Chinese, Japanese and Korean without ParadeDB: tokens made in Python by
                    `citata.tokenize`, stored in the same tsvector index, ranked the same way.
 
 All three apply the same filters (corpus, as_of, issuer, doc_type, work), widen each word with the corpus's synonyms,
-and return (provision_id, rank). BM25 and ts_rank_cd are on different scales; a search over corpora served by
+and return (provision_id, rank). Only the version of each work in force on as_of is searched (`kb.versions_on`).
+The tsvector index inherits PostgreSQL's limits (positions up to 16383, 256 per lexeme): in a provision past them
+phrases are missed, and a load warns about every such provision (`phrase_limit`). ParadeDB has no such limits. BM25 and ts_rank_cd are on different scales; a search over corpora served by
 different indexes interleaves them by rank anyway, which is a known weakness.
 
 This module and the two schema files are the only places that know how search is stored. The pdb:jieba path is
@@ -22,9 +24,17 @@ tested in CI on ParadeDB 0.27.2 (PostgreSQL 18). How good any of them is has not
 from __future__ import annotations
 
 import re
+from collections import Counter
 
 from citata import tokenize
-from citata.tokenize import query_words, tsquery_literal, tsvector_literal
+from citata.tokenize import (
+    MAX_POSITION,
+    MAX_POSITIONS_PER_LEXEME,
+    limit_exceeded,
+    query_words,
+    tsquery_literal,
+    tsvector_literal,
+)
 
 WEIGHTS = "{0.1, 0.2, 0.4, 1.0}"  # D, C, B, A
 # How a query word is cut for pdb:jieba: whole words only, as ParadeDB advises for queries in search mode.
@@ -98,6 +108,27 @@ def index_version(cur, version_id: int) -> int:
     return len(rows)
 
 
+def phrase_limit(tokenizer: str, heading: str, body: str) -> str | None:
+    """Why phrase search will miss matches in this provision, or None. Only the tsvector index has limits
+    (PostgreSQL's: positions up to 16383, 256 per lexeme); for pg:<config> the count is of words, an estimate."""
+    kind = backend(tokenizer)
+    if kind == "pdb":
+        return None
+    if kind == "bigram":
+        return limit_exceeded([("A", heading), ("D", body)])
+    words = re.findall(r"\w+", f"{heading} {body}".lower())
+    if len(words) > MAX_POSITION:
+        return f"about {len(words)} words: past word {MAX_POSITION}, phrases cannot be matched"
+    counts = Counter(words)
+    crowded = [w for w, n in counts.most_common(5) if n > MAX_POSITIONS_PER_LEXEME]
+    if crowded:
+        return (
+            f"{', '.join(crowded)} occur more than {MAX_POSITIONS_PER_LEXEME} times; "
+            "phrases using their later occurrences may not be matched"
+        )
+    return None
+
+
 def synonyms(cur, corpus_key: str, word: str) -> list[str]:
     """The word and its equivalents in this corpus, both directions."""
     cur.execute(
@@ -118,10 +149,6 @@ def _filters(filters: dict, params: dict) -> str:
         where.append("w.cite_key = %(work)s")
         params["work"] = filters["work"]
     return "".join(" AND " + x for x in where)
-
-
-IN_FORCE = """(v.effective_from IS NULL OR v.effective_from <= %(d)s)
-               AND (v.effective_to IS NULL OR %(d)s < v.effective_to)"""
 
 
 def search(cur, corpus_key: str, tokenizer: str, query: str, as_of, filters: dict, limit: int) -> list[dict]:
@@ -162,10 +189,9 @@ def tsvector_sql(terms: list[list[str]], corpus_key: str, tokenizer: str, as_of,
                 FROM kb.search_doc d
                 CROSS JOIN (SELECT {q} AS q) q
                 JOIN kb.provision p USING (provision_id)
-                JOIN kb.v_version_live v USING (version_id)
+                JOIN kb.versions_on(%(d)s) v USING (version_id)
                 JOIN kb.work w ON w.work_id = v.work_id
-               WHERE d.corpus_key = %(c)s AND d.tsv @@ q.q
-                 AND {IN_FORCE}{extra}
+               WHERE d.corpus_key = %(c)s AND d.tsv @@ q.q{extra}
                ORDER BY rank DESC, p.provision_id
                LIMIT %(n)s"""
     return sql, params
@@ -199,10 +225,9 @@ def pdb_sql(terms: list[list[str]], corpus_key: str, tokenizer: str, as_of, filt
     sql = f"""SELECT s.provision_id, pdb.score(s.provision_id) AS rank
                 FROM kb.search_text s
                 JOIN kb.provision p USING (provision_id)
-                JOIN kb.v_version_live v USING (version_id)
+                JOIN kb.versions_on(%(d)s) v USING (version_id)
                 JOIN kb.work w ON w.work_id = v.work_id
-               WHERE s.corpus_key = %(c)s AND {" AND ".join(ands)}
-                 AND {IN_FORCE}{extra}
+               WHERE s.corpus_key = %(c)s AND {" AND ".join(ands)}{extra}
                ORDER BY rank DESC, s.provision_id
                LIMIT %(n)s"""
     return sql, params

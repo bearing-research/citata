@@ -242,8 +242,20 @@ SELECT v.*, w.corpus_key, w.cite_key
   JOIN kb.corpus c USING (corpus_key)
  WHERE v.confirmed_at IS NOT NULL OR NOT c.needs_confirmation;
 
--- The provisions in force on a day, each with its citation key. A version with no start date (a corpus
--- without effective dates) counts as in force from the start.
+-- The version of each work in force on a day: live, and within its dates. A version with no start date (a corpus
+-- without effective dates) counts as in force from the start. Where more than one qualifies, the latest wins: in a
+-- corpus without dates or without confirmation nothing ends the version a new one replaces, and confirmed dated
+-- versions cannot overlap anyway (version_no_overlap).
+CREATE FUNCTION kb.versions_on(as_of date) RETURNS SETOF kb.v_version_live
+LANGUAGE sql STABLE AS $$
+    SELECT DISTINCT ON (v.work_id) v.*
+      FROM kb.v_version_live v
+     WHERE (v.effective_from IS NULL OR v.effective_from <= as_of)
+       AND (v.effective_to IS NULL OR as_of < v.effective_to)
+     ORDER BY v.work_id, v.version_date DESC
+$$;
+
+-- The provisions in force on a day, each with its citation key.
 CREATE FUNCTION kb.provisions_on(as_of date)
 RETURNS TABLE (provision_id bigint, citation text, corpus_key text, version_id bigint, path text,
                heading_path text, body text)
@@ -252,7 +264,5 @@ LANGUAGE sql STABLE AS $$
            v.cite_key || '@' || to_char(v.version_date, 'YYYY-MM-DD') || '#' || p.path,
            v.corpus_key, v.version_id, p.path, p.heading_path, p.body
       FROM kb.provision p
-      JOIN kb.v_version_live v USING (version_id)
-     WHERE (v.effective_from IS NULL OR v.effective_from <= as_of)
-       AND (v.effective_to IS NULL OR as_of < v.effective_to)
+      JOIN kb.versions_on(as_of) v USING (version_id)
 $$;

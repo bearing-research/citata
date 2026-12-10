@@ -8,6 +8,7 @@ Accepted forms:
     KEY@2022-01-05  or  KEY          a work or version, no provision
     《某某法》第十八条第二款第三项    a title in book-title marks, then a legal reference
     某某法第18条                      the same without marks; Arabic article numbers become Chinese ones
+                                     (legal_zh stores 第1条 as 第一条)
     KEY 5.3.2  or  《标准》第5.3.2条  a decimal clause
 
 A path may name more than the stored provision (第十八条/第二款 where the provision is the article). The service
@@ -35,6 +36,7 @@ class Citation:
     title: str | None = None  # or a title, to be looked up
     version_date: dt.date | None = None
     path: list[str] = field(default_factory=list)  # provision path components, pinpoints included
+    strict: bool = False  # written as KEY@DATE or KEY#PATH: `work` is a citation key, never a title
 
     @property
     def path_str(self) -> str:
@@ -50,7 +52,8 @@ class Citation:
 
 
 def _arabic_articles(s: str) -> str:
-    return re.sub(r"第(\d+)(条|款|项|章|节)", lambda m: f"第{int2cn(int(m.group(1)))}{m.group(2)}", s)
+    s = re.sub(r"第(\d+)(条|款|项|章|节)", lambda m: f"第{int2cn(int(m.group(1)))}{m.group(2)}", s)
+    return re.sub(r"条之(\d+)", lambda m: f"条之{int2cn(int(m.group(1)))}", s)
 
 
 def _legal_path(s: str) -> list[str] | None:
@@ -73,13 +76,15 @@ def parse(text: str) -> Citation | None:
             return None
         path: list[str] = []
         for p in (m.group("path") or "").split("/"):
-            p = _arabic_articles(p)
-            lp = _legal_path(p) if RE_LEGAL.match(p) else None
+            # Only a component that is a legal reference is rewritten (第1条 -> 第一条, as legal_zh stores it);
+            # anything else, such as a Markdown heading "第1章 Results", is a stored path as written.
+            q = _arabic_articles(p)
+            lp = _legal_path(q) if RE_LEGAL.match(q) else None
             d = None if lp else RE_DECIMAL.fullmatch(p)
             if d and "." in d.group(1):
                 lp = [d.group(1), *RE_PART.findall(d.group(2))]
             path += lp or ([p] if p else [])
-        return Citation(work=m.group("work"), version_date=date, path=path)
+        return Citation(work=m.group("work"), version_date=date, path=path, strict=True)
 
     t = re.search(r"《([^》]+)》\s*(.*)$", s)
     if t:

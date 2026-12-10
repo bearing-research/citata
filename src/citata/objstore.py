@@ -45,7 +45,7 @@ def put(data: bytes) -> str:
     h = hash_of(data)
     p = path_of(h)
     if p.exists():
-        get(h)
+        _reuse(h)
         return h
     p.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=p.parent, prefix=f".{h[2:10]}.", suffix=TMP_SUFFIX)
@@ -58,10 +58,17 @@ def put(data: bytes) -> str:
         try:
             os.link(tmp, p)
         except FileExistsError:
-            get(h)  # another process stored it first
+            _reuse(h)  # another process stored it first
     finally:
         os.unlink(tmp)
     return h
+
+
+def _reuse(h: str) -> None:
+    """Check a stored copy and touch it. The new time restarts the grace period of `verify --remove-orphans`, so
+    a file left orphaned long ago is not removed while a load that has just stored it again is still open."""
+    get(h)
+    os.utime(path_of(h))
 
 
 def get(h: str) -> bytes:

@@ -116,6 +116,16 @@ SELECT version_id, '1/p1', 1, 'An invented first paragraph.', repeat('5', 64) FR
 SELECT pg_temp.must_be('a paper is visible without confirmation or dates',
     (SELECT count(*) FROM kb.provisions_on(DATE '2024-07-01') WHERE corpus_key = 'paper'), 1);
 
+-- A second version of the paper replaces the first, though nothing ends the first.
+INSERT INTO kb.version (work_id, version_date, source_hash, source_type, retrieved_at)
+SELECT work_id, DATE '2024-02-01', repeat('e', 64), 'text/markdown', now() FROM kb.work WHERE cite_key = 'TESTPAPER';
+INSERT INTO kb.provision (version_id, path, ordinal, body, body_hash)
+SELECT version_id, '1/p1', 1, 'A revised first paragraph.', repeat('6', 64) FROM kb.version WHERE version_date = DATE '2024-02-01';
+SELECT pg_temp.must_be('only the latest version of an undated work is current',
+    (SELECT count(*) FROM kb.provisions_on(DATE '2024-07-01') WHERE corpus_key = 'paper'), 1);
+SELECT pg_temp.must_be('and it is the new one',
+    (SELECT count(*) FROM kb.provisions_on(DATE '2024-07-01') WHERE citation = 'TESTPAPER@2024-02-01#1/p1'), 1);
+
 -- The access log is insert-only.
 INSERT INTO kb.access_log (person, action) VALUES ('tester', 'kb_search');
 SELECT pg_temp.must_fail('changing the access log', $$UPDATE kb.access_log SET person = 'someone else'$$);

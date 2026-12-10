@@ -38,6 +38,7 @@ class SplitResult:
     profile: str
     segments: list[Segment]
     problems: list[str]  # empty means the file passed every check
+    warnings: list[str] = field(default_factory=list)  # set by a load: what will not work well, not a refusal
 
     @property
     def provisions(self) -> list[Segment]:

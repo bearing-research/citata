@@ -21,7 +21,7 @@ These come from the owner (9 December 2026). Do not relax them.
 3. **No model calls when the service is queried.** Search is fetch by citation and full-text. This is a guide, not a hard rule, and it does not cover loading: the loading pipeline may use a model (OCR on scans, for example). Adding a query-time model call, such as embeddings, is the owner's decision.
 4. **Corpora are data, not code.** Nothing in the schema, the tools or the search names a particular corpus. A new body of text is a row in `kb.corpus` and, if its numbering is new, a splitter profile.
 5. **One deployment per organisation.** Reuse the code; never put two organisations' content in one database.
-6. **Versions and provisions are append-only.** A citation key must resolve to the same words forever. The database enforces this (`schema/kb.sql`); do not weaken those triggers.
+6. **Versions and provisions are append-only.** A citation key must resolve to the same words forever. The database enforces this (`src/citata/schema/kb.sql`); do not weaken those triggers.
 7. **Infrastructure is PostgreSQL 18 and an object store.** No cloud vendor's proprietary services.
 8. **Be exact about what has been shown.** How accurately documents split into provisions has not been measured. Mark unverified claims as unverified.
 
@@ -29,12 +29,12 @@ These come from the owner (9 December 2026). Do not relax them.
 
 | Path | Contents |
 |---|---|
-| `schema/kb.sql` | The content model: corpus, work, version (with its file's hash and media type), provision, asset, synonym, relation, external link, access log, with the append-only and confirmation controls |
-| `schema/selftest.sql` | Self-test of the controls in `kb.sql`; run it after any schema change |
-| `schema/search.sql` | The tsvector index (`kb.search_doc`) for `pg:<config>` and `cjk_bigram` corpora: derived data, rebuildable, not append-only |
-| `schema/pg_search.sql` | Optional ParadeDB pg_search BM25 index (`kb.search_text`) for corpora whose tokenizer is `pdb:<name>`: one pair of fields per tokenizer (jieba unaliased; `icu` and `english` aliased). A new language is a new aliased pair, no code change. Only where the extension is installed (`citata init --pg-search`). Tested in CI on ParadeDB 0.27.2 |
-| `src/citata/split/` | Splitter profiles (`legal_zh`, `decimal`, `headings`), the general checks every split must pass, and each profile's own checks and pinpoint (款, 项, numbered items) |
-| `src/citata/cite.py` | Citation parser: `KEY@DATE#PATH`, `KEY#PATH`, `《title》第十条第二款`, `title第18条`, `KEY 5.3.2` |
+| `src/citata/schema/kb.sql` | The content model: corpus, work, version (with its file's hash and media type), provision, asset, synonym, relation, external link, access log, with the append-only and confirmation controls; `kb.versions_on(date)` (the one version of each work in force that day, the latest where a corpus without dates or confirmation leaves several open) and `kb.provisions_on(date)`. The SQL lives inside the package so an installed wheel can run `citata init` |
+| `src/citata/schema/selftest.sql` | Self-test of the controls in `kb.sql`; run it after any schema change |
+| `src/citata/schema/search.sql` | The tsvector index (`kb.search_doc`) for `pg:<config>` and `cjk_bigram` corpora: derived data, rebuildable, not append-only |
+| `src/citata/schema/pg_search.sql` | Optional ParadeDB pg_search BM25 index (`kb.search_text`) for corpora whose tokenizer is `pdb:<name>`: one pair of fields per tokenizer (jieba unaliased; `icu` and `english` aliased). A new language is a new aliased pair, no code change. Only where the extension is installed (`citata init --pg-search`). Tested in CI on ParadeDB 0.27.2 |
+| `src/citata/split/` | Splitter profiles (`legal_zh`, `decimal`, `headings`), the general checks every split must pass, and each profile's own checks and pinpoint (款, 项, numbered items). `legal_zh` stores article paths in Chinese numerals (第1条 becomes 第一条) |
+| `src/citata/cite.py` | Citation parser: `KEY@DATE#PATH`, `KEY#PATH`, `《title》第十条第二款`, `title第18条`, `KEY 5.3.2`. The first two are strict: the key is never looked up as a title |
 | `src/citata/search.py`, `tokenize.py` | Search, chosen by the corpus's tokenizer: `pdb:<name>` (ParadeDB BM25), `pg:<config>` (PostgreSQL text search configurations: stemming and stop words per language) and `cjk_bigram` (the only tokeniser in Python, for Chinese, Japanese and Korean without ParadeDB). The only modules that know how search is stored |
 | `src/citata/load.py` | Corpus, load (refused unless the file passes its profile's checks), confirm (ends the replaced version), end, relations, synonyms, reindex |
 | `src/citata/service.py` | The four tools (`kb_search`, `kb_get`, `kb_versions`, `kb_related`) and the quote check, over a `Session` (person, groups, session id, `as_of`); read rules and the access log |
@@ -54,7 +54,7 @@ uv run pytest                       # Docker running and no PGHOST: starts its o
 CITATA_TEST_DB=server uv run pytest # or use the server libpq finds (PGHOST, ...); makes and drops its own databases
 uv run pytest -m 'not e2e'          # skip the end-to-end tests
 createdb citata_selftest
-psql -v ON_ERROR_STOP=1 -d citata_selftest -f schema/kb.sql -f schema/search.sql -f schema/selftest.sql
+psql -v ON_ERROR_STOP=1 -d citata_selftest -f src/citata/schema/kb.sql -f src/citata/schema/search.sql -f src/citata/schema/selftest.sql
 ```
 
 The command line is `uv run citata --help`; the README has a walk-through. CI runs the suite on PostgreSQL 18 (plain, ParadeDB's image, and through testcontainers). Locally, Docker is the easy path: the first run pulls the ParadeDB image (about 1.6 GB unpacked), after which a run takes about half a minute. Without Docker, any PostgreSQL 16 or later passes the tests except the pg_search ones. The schema self-test needs `psql` on the PATH in both cases. In a cloud development container, `dockerd` may need starting by hand (`sudo dockerd &`).
@@ -64,12 +64,12 @@ The command line is `uv run citata --help`; the README has a walk-through. CI ru
 - Python is managed with uv; dependencies in `pyproject.toml`, pinned in `uv.lock`. The build backend is `uv_build`. Development tools (pytest, pre-commit, ruff, ty, httpx) are in the `dev` group. `.python-version` is 3.14; the code supports 3.12+ (`requires-python`).
 - `pre-commit run --all-files` must pass; all linting goes through it, locally and in CI. It only sees files git tracks, so `git add` new files before running it. Absolute imports only.
 - The read API is FastAPI. Every route calls the same `Service` method as an MCP tool; do not put logic in a route. Nothing may load from a CDN.
-- The command line is Typer (`src/citata/cli.py`), one function per command with `Annotated` options; it only parses arguments and calls `load`, `db`, `split` or the servers. A refused load exits 2, a failed `check` exits 1. Tests run it with `typer.testing.CliRunner` (`tests/test_cli.py`).
+- The command line is Typer (`src/citata/cli.py`), one function per command with `Annotated` options; it only parses arguments and calls `load`, `db`, `split` or the servers. A refused write exits 2 without a traceback, whether citata or the database's own controls refused it; a failed `check` exits 1. Tests run it with `typer.testing.CliRunner` (`tests/test_cli.py`).
 - The MCP SDK is 2.x (`mcp.server.mcpserver.MCPServer`; `FastMCP` is gone).
 - A new splitter profile goes in `src/citata/split/`, is registered in `get_profile`, has checks that fail on gaps and repeats, and has tests with a passing text and a failing one.
 - Connections are autocommit; writes that belong together use `conn.transaction()`.
 - Schema files have no number prefixes; the order they run in is `SCHEMA_FILES` in `src/citata/db.py` (`kb.sql`, `search.sql`, then optionally `pg_search.sql`).
-- Plain SQL, no ORM. A control that must hold even if application code is wrong goes in the database, then in `schema/selftest.sql`.
+- Plain SQL, no ORM. A control that must hold even if application code is wrong goes in the database, then in `src/citata/schema/selftest.sql`.
 - Code comments, docstrings and these notes are in English. What a deployment's users read is in their language and belongs to configuration.
 
 ## Not yours to decide
@@ -87,7 +87,7 @@ Built (phase 1, 10 December 2026), tested only on texts written for the tests:
 
 - Splitter profiles `legal_zh` (编/分编/章/节 headings, 条 provisions, 款/项 pinpoints; checks: articles 1..N with 之一 allowed, headings numbered within their parent, table of contents matches the body), `decimal` (3 / 3.1 / 3.1.2, 1.0.1, appendices A.0.1; numbered list items stay in their clause) and `headings` (Markdown; paths are heading chains). Every split must rejoin to the source exactly.
 - Loading text and Markdown files only. Word, HTML and PDF must be converted first; that step is not built.
-- Search: languages are tokenised by the database, not by citata (owner's choice, 10 December 2026: ParadeDB pg_search first, the bigrams only as a fallback; no model tokenisers such as Hugging Face `tokenizers`, which cut text into a model's vocabulary, not into searchable words). A corpus's `tokenizer` is `pdb:<name>` (ParadeDB BM25 field pair; shipped `jieba`, `icu`, `english`), `pg:<config>` (any PostgreSQL text search configuration, such as `pg:english`) or `cjk_bigram` (Chinese, Japanese, Korean on plain PostgreSQL). Every word is required, synonyms widen a word. `pdb:*` passes its tests in CI on ParadeDB 0.27.2 (PostgreSQL 18), on the texts written for the tests only. ParadeDB tokenizer options are separate arguments (`pdb.jieba('a=b', 'c=d')`); one comma-separated string is refused. `pg_jieba` and `zhparser` are not used. Search quality is unmeasured for every option.
+- Search: languages are tokenised by the database, not by citata (owner's choice, 10 December 2026: ParadeDB pg_search first, the bigrams only as a fallback; no model tokenisers such as Hugging Face `tokenizers`, which cut text into a model's vocabulary, not into searchable words). A corpus's `tokenizer` is `pdb:<name>` (ParadeDB BM25 field pair; shipped `jieba`, `icu`, `english`), `pg:<config>` (any PostgreSQL text search configuration, such as `pg:english`) or `cjk_bigram` (Chinese, Japanese, Korean on plain PostgreSQL). Every word is required, synonyms widen a word. The tsvector index (`pg:*`, `cjk_bigram`) inherits PostgreSQL's limits, positions up to 16383 and 256 per lexeme: phrases past them are missed, and a load warns about each provision that goes past them; ParadeDB has no such limit. `pdb:*` passes its tests in CI on ParadeDB 0.27.2 (PostgreSQL 18), on the texts written for the tests only. ParadeDB tokenizer options are separate arguments (`pdb.jieba('a=b', 'c=d')`); one comma-separated string is refused. `pg_jieba` and `zhparser` are not used. Search quality is unmeasured for every option.
 - The read API trusts `X-Remote-User` and `X-Remote-Groups` from a signing-in proxy; there is no sign-in of its own.
 
 Not built: release numbers on publish, the publish endpoint, asset extraction, notifying owners of external links when a provision changes, correcting a confirmed version's dates, an S3 object store, connection pooling.

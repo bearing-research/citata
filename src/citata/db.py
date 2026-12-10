@@ -10,7 +10,8 @@ from typing import Any
 import psycopg
 from psycopg.rows import dict_row
 
-SCHEMA_DIR = Path(__file__).resolve().parents[2] / "schema"
+# The SQL ships inside the package, so `citata init` works from an installed wheel as well as from a checkout.
+SCHEMA_DIR = Path(__file__).resolve().parent / "schema"
 # Run in this order; pg_search.sql is optional and comes last. selftest.sql only runs in tests.
 SCHEMA_FILES = ("kb.sql", "search.sql")
 

@@ -148,6 +148,26 @@ def test_refusals_exit_2(dsn):
     r = run("load", TEXTS / "law_broken.txt", *base, code=2)
     assert "refused" in r.output
     run("confirm", "DAM", "2024-12-01", "--by", "librarian", code=2)  # no such version
+    run("load", TEXTS / "law_v1.txt", *base)
+    r = run("load", TEXTS / "law_v1.txt", *base, code=2)  # the same version twice: a unique constraint
+    assert "refused by the database" in r.output and "Traceback" not in r.output
+    run("confirm", "DAM", "2024-12-01", "--by", "librarian", code=2)  # no effective date: the schema's trigger
+    run("relate", "cites", "DAM@2024-13-01#第一条", "DAM", code=2)
+    run(
+        "corpus",
+        "add",
+        "y",
+        "--title",
+        "T",
+        "--language",
+        "zh",
+        "--tokenizer",
+        "cjk_bigram",
+        "--profile",
+        "nope",
+        code=2,
+    )
+    run("check", TEXTS / "law_v1.txt", "--profile", "nope", code=2)
     run(
         "corpus", "add", "x", "--title", "T", "--language", "zh", "--tokenizer", "nope", "--profile", "legal_zh", code=2
     )

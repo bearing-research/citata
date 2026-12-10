@@ -2,7 +2,8 @@
 
 `uv run citata --help` lists the commands; each has its own `--help`. The database is the one named by
 CITATA_DSN. Exit codes: 0 done, 1 a file failed its profile's checks (`check`) or the object store is missing or
-has damaged files (`verify`), 2 the database refused a load or the arguments were wrong.
+has damaged files (`verify`), 2 a write was refused (by citata or by the database's own controls: a repeated
+version, overlapping dates, a change to confirmed text) or the arguments were wrong.
 """
 
 import datetime as dt
@@ -13,6 +14,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Annotated
 
+import psycopg
 import typer
 
 from citata import load
@@ -56,13 +58,21 @@ ExistingFile = Annotated[Path, typer.Argument(exists=True, dir_okay=False, reada
 
 @contextmanager
 def _refusals() -> Generator[None, None, None]:
-    """Report a refused load as a list of problems and exit with code 2."""
+    """Report a refused write, by citata or by the database, without a traceback, and exit with code 2."""
     try:
         yield
     except load.LoadRefused as e:
         typer.echo(f"refused: {e}", err=True)
         for p in e.problems:
             typer.echo(f"  - {p}", err=True)
+        raise typer.Exit(2) from None
+    except psycopg.errors.IntegrityError as e:  # constraints and the schema's own triggers
+        typer.echo(f"refused by the database: {e.diag.message_primary or e}", err=True)
+        if e.diag.message_detail:
+            typer.echo(f"  {e.diag.message_detail}", err=True)
+        raise typer.Exit(2) from None
+    except KeyError as e:  # an unknown splitter profile
+        typer.echo(f"refused: {e.args[0]}", err=True)
         raise typer.Exit(2) from None
 
 
@@ -102,7 +112,8 @@ def check(
     show: Annotated[bool, typer.Option(help="List the provisions.")] = False,
 ) -> None:
     """Split a file and run its profile's checks, writing nothing."""
-    r = split(load.read_text(file)[1], profile)
+    with _refusals():
+        r = split(load.read_text(file)[1], profile)
     if show:
         for s in r.provisions:
             typer.echo(f"{s.path}\t{s.heading_path}\t{s.body[:40]!r}")
@@ -143,7 +154,9 @@ def load_cmd(
             doc_type=doc_type,
             doc_number=doc_number,
         )
-    typer.echo(json.dumps({"version_id": vid, "provisions": len(r.provisions)}))
+    for w in r.warnings:
+        typer.echo(f"warning: {w}", err=True)
+    typer.echo(json.dumps({"version_id": vid, "provisions": len(r.provisions), "warnings": r.warnings}))
 
 
 @app.command()

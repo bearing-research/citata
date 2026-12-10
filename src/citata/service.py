@@ -88,8 +88,9 @@ class Service:
         rows = []
         if c.work:
             rows = self.conn.execute(base + " AND w.cite_key = %(k)s", {"r": readable, "k": c.work}).fetchall()
-        if not rows:
-            t = c.title or c.work or ""
+        t = (c.title or c.work or "").strip()
+        # A strict key (KEY@DATE, KEY#PATH) is only ever a citation key: a typo must not land on another work.
+        if not rows and t and not c.strict:
             rows = self.conn.execute(
                 base + " AND (w.title = %(t)s OR w.attrs->>'short_title' = %(t)s)", {"r": readable, "t": t}
             ).fetchall()
@@ -111,10 +112,7 @@ class Service:
                 raise NotFound(f"{work['cite_key']} has no published version dated {version_date}")
             return v
         v = self.conn.execute(
-            """SELECT * FROM kb.v_version_live WHERE work_id = %(w)s
-                 AND (effective_from IS NULL OR effective_from <= %(d)s)
-                 AND (effective_to IS NULL OR %(d)s < effective_to)
-               ORDER BY version_date DESC LIMIT 1""",
+            "SELECT * FROM kb.versions_on(%(d)s) WHERE work_id = %(w)s",
             {"w": work["work_id"], "d": self.s.as_of},
         ).fetchone()
         if v is None:
@@ -277,7 +275,7 @@ class Service:
 
     def kb_versions(self, work: str) -> dict:
         c = parse(work) or Citation(work=work.strip())
-        w = self._work(Citation(work=c.work, title=c.title))
+        w = self._work(Citation(work=c.work, title=c.title, strict=c.strict))
         self.log("versions", {"work": w["cite_key"]})
         vs = self.conn.execute(
             "SELECT * FROM kb.v_version_live WHERE work_id = %s ORDER BY version_date", (w["work_id"],)
@@ -349,11 +347,15 @@ class Service:
     def _describe(self, work_id, provision_id, readable) -> dict | None:
         if provision_id:
             r = self.conn.execute(
-                """SELECT p.path, v.version_date, w.cite_key, w.title, w.corpus_key FROM kb.provision p
-                     JOIN kb.version v USING (version_id) JOIN kb.work w USING (work_id) WHERE p.provision_id = %s""",
+                """SELECT p.path, v.version_date, v.cite_key, w.title, v.corpus_key FROM kb.provision p
+                     JOIN kb.v_version_live v USING (version_id) JOIN kb.work w USING (work_id)
+                    WHERE p.provision_id = %s""",
                 (provision_id,),
             ).fetchone()
-            return None if r["corpus_key"] not in readable else {"target": _citation(r), "title": r["title"]}
+            # A provision of a version not yet published is left out, as everywhere else.
+            if r is None or r["corpus_key"] not in readable:
+                return None
+            return {"target": _citation(r), "title": r["title"]}
         r = self.conn.execute(
             "SELECT cite_key, title, corpus_key FROM kb.work WHERE work_id = %s", (work_id,)
         ).fetchone()

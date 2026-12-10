@@ -1,7 +1,9 @@
 """Chinese legal numbering: 编, 分编, 章, 节 as headings; 条 as the provision; 款 and 项 as pinpoints inside it.
 
-A provision is one article (第十条, 第十条之一). Its path is the article number as written in the text, which is
-how statutes are cited and stays the same across amendments that do not renumber. Paragraphs (款) and items (项)
+A provision is one article (第十条, 第十条之一). Its path is the article number in Chinese numerals, whatever the
+text uses (第1条 is stored as 第一条, its `number` keeps 第1条), so one citation form fits every statute and the
+citation parser, which turns Arabic article numbers into Chinese ones, always finds it. The path stays the same
+across amendments that do not renumber. Paragraphs (款) and items (项)
 are not stored separately: a citation such as 第十条第二款第三项 resolves to the article, and `pinpoint` picks the
 paragraph or item out of its body.
 
@@ -16,7 +18,7 @@ from __future__ import annotations
 
 import re
 
-from citata.numerals import CHARS, cn2int
+from citata.numerals import CHARS, cn2int, int2cn
 from citata.split import Segment, lines_with_ends
 
 NUM = f"[{CHARS}0-9]+"
@@ -45,9 +47,10 @@ def _article(line: str):
     if not m:
         return None
     try:
-        return m.group(1), cn2int(m.group(2)), (cn2int(m.group(3)) if m.group(3) else 0)
+        n, sub = cn2int(m.group(2)), (cn2int(m.group(3)) if m.group(3) else 0)
     except ValueError:
         return None
+    return f"第{int2cn(n)}条" + (f"之{int2cn(sub)}" if sub else ""), n, sub, m.group(1)
 
 
 class LegalZhProfile:
@@ -85,10 +88,10 @@ class LegalZhProfile:
                 stack[level] = title
                 segs.append(Segment("heading", ln, number=str(n), attrs={"level": LEVELS[level], "n": n}))
             elif a:
-                path, n, sub = a
+                path, n, sub, written = a
                 hp = " / ".join(stack[lv] for lv in sorted(stack))
                 segs.append(
-                    Segment("provision", ln, path=path, number=path, heading_path=hp, attrs={"n": n, "sub": sub})
+                    Segment("provision", ln, path=path, number=written, heading_path=hp, attrs={"n": n, "sub": sub})
                 )
             elif segs:
                 segs[-1].raw += ln

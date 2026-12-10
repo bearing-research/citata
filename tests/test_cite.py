@@ -63,3 +63,13 @@ def test_pdb_sql():
     assert pdb_sql([], "law", "pdb:jieba", "2025-01-01", {}, 10) == (None, None)
     with pytest.raises(ValueError):
         pdb_sql([["x"]], "p", "pdb:x');drop", "2025-01-01", {}, 10)
+
+
+def test_only_legal_components_are_rewritten():
+    for ref, path in [
+        ("DAM@2024-12-01#第1条", ["第一条"]),
+        ("DAM#第2条之1第3款", ["第二条之一", "第三款"]),
+        ("PAPER#第1章 Results/Method", ["第1章 Results", "Method"]),
+    ]:
+        c = parse(ref)
+        assert c is not None and c.path == path and c.strict

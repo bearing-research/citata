@@ -6,6 +6,7 @@ stdio with the MCP SDK's own client. Nothing is called in-process."""
 import asyncio
 import json
 import os
+import shutil
 import socket
 import subprocess
 import sys
@@ -143,3 +144,21 @@ def test_mcp_over_stdio(env):
     with connect(env["CITATA_DSN"]) as conn:
         log = conn.execute("SELECT action FROM kb.access_log WHERE session_id = 'e2e' ORDER BY 1").fetchall()
     assert {r["action"] for r in log} >= {"search", "get"}
+
+
+@pytest.mark.skipif(shutil.which("uv") is None, reason="needs uv")
+def test_installed_wheel_creates_the_schema(make_db, tmp_path):
+    """`citata init` from a built wheel, not a checkout: the SQL must ship inside the package."""
+    root = Path(__file__).parents[1]
+    subprocess.run(["uv", "build", "--wheel", "-q", "-o", str(tmp_path / "dist")], cwd=root, check=True, timeout=300)
+    wheel = next((tmp_path / "dist").glob("citata-*.whl"))
+    venv = tmp_path / "venv"
+    subprocess.run(["uv", "venv", "-q", "--python", sys.executable, str(venv)], check=True, timeout=120)
+    py = venv / "bin" / "python"
+    subprocess.run(["uv", "pip", "install", "-q", "--python", str(py), str(wheel)], check=True, timeout=300)
+    dsn = make_db()
+    env = {**os.environ, "CITATA_DSN": dsn}
+    r = subprocess.run([str(venv / "bin" / "citata"), "init"], env=env, capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, r.stderr
+    with connect(dsn) as conn:
+        assert conn.execute("SELECT to_regclass('kb.provision') AS t").fetchone() == {"t": "kb.provision"}

@@ -140,3 +140,33 @@ def test_no_provisions_is_a_problem():
 def test_unknown_profile():
     with pytest.raises(KeyError):
         split("x", "nope")
+
+
+def test_legal_zh_arabic_article_numbers_get_chinese_paths():
+    r = split("第一章　总则\n第1条　为了测试，制定本办法。\n第1条之1　补充规定。\n", "legal_zh")
+    assert r.ok, r.problems
+    assert [p.path for p in r.provisions] == ["第一条", "第一条之一"]
+    r = split("第1条　为了测试，制定本办法。\n第2条　本办法自公布之日起施行。\n", "legal_zh")
+    assert r.ok
+    assert [(p.path, p.number) for p in r.provisions] == [("第一条", "第1条"), ("第二条", "第2条")]
+    r = split("第1条　甲。\n第一条　乙。\n", "legal_zh")
+    assert not r.ok  # the same article twice, however it is written
+
+
+def test_decimal_list_item_is_not_taken_for_the_next_chapter():
+    text = (
+        "1 总则\n"
+        "1.0.1 为了测试，制定本标准。\n"
+        "1.0.2 本标准适用于下列档案：\n"
+        "1 纸质档案\n"
+        "2 电子档案\n"
+        "3 声像档案\n"
+        "2 术语\n"
+        "2.0.1 档案\n"
+        "测试用的记录。\n"
+    )
+    r = split(text, "decimal")
+    assert r.ok, r.problems
+    assert [p.path for p in r.provisions] == ["1.0.1", "1.0.2", "2.0.1"]
+    assert "3 声像档案" in r.provisions[1].body
+    assert r.provisions[2].heading_path == "2 术语"

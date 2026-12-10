@@ -41,9 +41,15 @@ def _quote(lexeme: str) -> str:
     return "'" + lexeme.replace("\\", "\\\\").replace("'", "''") + "'"
 
 
-def tsvector_literal(parts: list[tuple[str, str]]) -> str:
-    """A tsvector literal for weighted text: parts are (weight A-D, text). Positions follow reading order, with a
-    gap between runs so a phrase never matches across them."""
+# PostgreSQL's tsvector keeps positions up to 16383 and at most 256 positions per lexeme. Past either limit a
+# phrase can no longer be matched (later tokens share the last position, or lose theirs). `limit_exceeded` says when
+# a text goes past them, so a load can warn instead of losing matches without a word.
+MAX_POSITION = 16383
+MAX_POSITIONS_PER_LEXEME = 256
+
+
+def _lexemes(parts: list[tuple[str, str]]) -> tuple[dict[str, list[str]], int]:
+    """Lexemes with their weighted positions, and the last position used (uncapped)."""
     pos = 1
     lex: dict[str, list[str]] = {}
     for weight, text in parts:
@@ -51,15 +57,36 @@ def tsvector_literal(parts: list[tuple[str, str]]) -> str:
             r = m.group(0)
             if RE_CJK.fullmatch(r):
                 for i, ch in enumerate(r):
-                    p = min(pos + i, 16383)
+                    p = min(pos + i, MAX_POSITION)
                     lex.setdefault(ch, []).append(f"{p}{weight}")
                     if i + 1 < len(r):
                         lex.setdefault(r[i : i + 2], []).append(f"{p}{weight}")
                 pos += len(r) + 1
             else:
-                lex.setdefault(r, []).append(f"{min(pos, 16383)}{weight}")
+                lex.setdefault(r, []).append(f"{min(pos, MAX_POSITION)}{weight}")
                 pos += 2
-    return " ".join(f"{_quote(k)}:{','.join(v[:256])}" for k, v in lex.items())
+    return lex, pos
+
+
+def tsvector_literal(parts: list[tuple[str, str]]) -> str:
+    """A tsvector literal for weighted text: parts are (weight A-D, text). Positions follow reading order, with a
+    gap between runs so a phrase never matches across them."""
+    lex, _ = _lexemes(parts)
+    return " ".join(f"{_quote(k)}:{','.join(v[:MAX_POSITIONS_PER_LEXEME])}" for k, v in lex.items())
+
+
+def limit_exceeded(parts: list[tuple[str, str]]) -> str | None:
+    """Why phrase search will miss matches in this text under cjk_bigram, or None if it will not."""
+    lex, last = _lexemes(parts)
+    if last > MAX_POSITION:
+        return f"past position {MAX_POSITION} of {last} (roughly that many characters), phrases cannot be matched"
+    crowded = sorted((k for k, v in lex.items() if len(v) > MAX_POSITIONS_PER_LEXEME), key=lambda k: -len(lex[k]))
+    if crowded:
+        return (
+            f"{', '.join(crowded[:5])} occur more than {MAX_POSITIONS_PER_LEXEME} times; "
+            "phrases using their later occurrences cannot be matched"
+        )
+    return None
 
 
 def tsquery_literal(terms: list[list[str]]) -> str | None:

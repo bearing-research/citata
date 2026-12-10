@@ -15,7 +15,7 @@ import datetime as dt
 from pathlib import Path
 
 from citata import objstore
-from citata.search import index_version, known_tokenizers
+from citata.search import index_version, known_tokenizers, phrase_limit
 from citata.split import SplitResult, get_profile, split
 
 MEDIA_TYPES = {".txt": "text/plain", ".md": "text/markdown", ".markdown": "text/markdown"}
@@ -39,12 +39,15 @@ def add_corpus(
     needs_confirmation: bool = True,
     has_effective_dates: bool = True,
 ) -> None:
-    get_profile(profile)
+    try:
+        get_profile(profile)
+    except KeyError as e:
+        raise LoadRefused(e.args[0]) from None
     known = known_tokenizers(conn.cursor())
     if tokenizer not in known:
         raise LoadRefused(
             f"tokenizer {tokenizer!r} is not available in this database (known: {', '.join(known)}; "
-            "pdb:* needs schema/pg_search.sql and the pg_search extension)"
+            "pdb:* needs src/citata/schema/pg_search.sql and the pg_search extension)"
         )
     conn.execute(
         """INSERT INTO kb.corpus (corpus_key, title, language, tokenizer, splitter_profile, read_rule,
@@ -107,8 +110,9 @@ def load_version(
             ).fetchone()
         elif work["corpus_key"] != corpus:
             raise LoadRefused(f"work {cite_key} belongs to corpus {work['corpus_key']}, not {corpus}")
+        # The version this one replaces is the latest earlier one that is live, never a draft left unconfirmed.
         prev = conn.execute(
-            """SELECT version_id FROM kb.version WHERE work_id = %s AND version_date < %s
+            """SELECT version_id FROM kb.v_version_live WHERE work_id = %s AND version_date < %s
                ORDER BY version_date DESC LIMIT 1""",
             (work["work_id"], version_date),
         ).fetchone()
@@ -135,6 +139,12 @@ def load_version(
                 (v["version_id"], s.path, i, s.heading_path, s.number, s.body, s.body_hash, _json(s.attrs)),
             )
         index_version(conn.cursor(), v["version_id"])
+        c = conn.execute("SELECT tokenizer FROM kb.corpus WHERE corpus_key = %s", (corpus,)).fetchone()
+        assert c is not None  # check_file has found the corpus
+        for s in result.provisions:
+            why = phrase_limit(c["tokenizer"], s.heading_path, s.body)
+            if why:
+                result.warnings.append(f"{s.path}: search will miss some phrases: {why}")
         objstore.put(data)
     return v["version_id"], result
 
@@ -151,8 +161,9 @@ def _version(conn, cite_key: str, version_date: dt.date) -> dict:
 
 
 def confirm(conn, cite_key: str, version_date: dt.date, by: str, effective_from: dt.date | None = None) -> None:
-    """Confirm a version. If it replaces a confirmed version that has no end yet, that one ends (amended) on the
-    day this one takes effect, in the same transaction."""
+    """Confirm a version. Every earlier confirmed version of the work that has no end yet ends (amended) on the day
+    this one takes effect, in the same transaction, whichever versions were loaded in between and left
+    unconfirmed."""
     with conn.transaction():
         v = _version(conn, cite_key, version_date)
         start = effective_from or v["effective_from"]
@@ -160,11 +171,12 @@ def confirm(conn, cite_key: str, version_date: dt.date, by: str, effective_from:
             conn.execute(
                 "UPDATE kb.version SET effective_from = %s WHERE version_id = %s", (effective_from, v["version_id"])
             )
-        if v["replaces_version_id"] and start:
+        if start:
             conn.execute(
-                """UPDATE kb.version SET effective_to = %s, end_reason = 'amended'
-                    WHERE version_id = %s AND confirmed_at IS NOT NULL AND effective_to IS NULL""",
-                (start, v["replaces_version_id"]),
+                """UPDATE kb.version SET effective_to = %(s)s, end_reason = 'amended'
+                    WHERE work_id = %(w)s AND version_date < %(d)s AND confirmed_at IS NOT NULL
+                      AND effective_to IS NULL AND (effective_from IS NULL OR effective_from < %(s)s)""",
+                {"s": start, "w": v["work_id"], "d": v["version_date"]},
             )
         conn.execute(
             "UPDATE kb.version SET confirmed_by = %s, confirmed_at = now() WHERE version_id = %s", (by, v["version_id"])
@@ -191,7 +203,11 @@ def _endpoint(conn, ref: str) -> tuple[int | None, int | None]:
     if "@" not in head:
         raise LoadRefused(f"{ref}: a provision in a relation needs its version date (KEY@DATE#PATH)")
     key, date = head.split("@", 1)
-    v = _version(conn, key, dt.date.fromisoformat(date))
+    try:
+        version_date = dt.date.fromisoformat(date)
+    except ValueError:
+        raise LoadRefused(f"{ref}: {date!r} is not a date (YYYY-MM-DD)") from None
+    v = _version(conn, key, version_date)
     p = conn.execute(
         "SELECT provision_id FROM kb.provision WHERE version_id = %s AND path = %s", (v["version_id"], path)
     ).fetchone()

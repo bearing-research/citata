@@ -5,9 +5,11 @@ a provision whose path is its number. A heading that carries text of its own bey
 as a provision. Chapters written as 1.0.1 (a zero for an unnamed section level) and appendices (附录A or
 Appendix A, then A.0.1) are understood.
 
-A line that starts with a bare integer is a chapter only if it is the next chapter number and reads like a title
-(short, no closing punctuation); otherwise it is a numbered item inside the clause above (1 ...；2 ...), which
-is how codes write lists. A multi-part number is accepted only under a parent that exists.
+A line that starts with a bare integer is a chapter only if it is the next chapter number, reads like a title
+(short, no closing punctuation), and is the last line with that bare number before the chapter's first clause
+(n.1 or n.0.1); otherwise it is a numbered item inside the clause above (1 ...；2 ...), which is how codes write
+lists. The last condition keeps a short list item such as "2 电子档案" in chapter 1 from being taken for chapter 2
+when the real "2 术语" follows. A multi-part number is accepted only under a parent that exists.
 
 Checks: chapters run 1..N, appendices A, B, ...; the children of every node run from 1 with no gap or repeat.
 """
@@ -38,6 +40,18 @@ class DecimalProfile:
         known: set[tuple[str, ...]] = set()
         chapter, appendix = 0, ""
         out = []
+        numbered = [(i, _parts(m.group(1))) for i, ln in enumerate(lines) if (m := RE_NUM.match(ln.rstrip("\n")))]
+
+        def last_before_first_child(i: int, n: str) -> bool:
+            for j, parts in numbered:
+                if j <= i:
+                    continue
+                if len(parts) > 1 and parts[0] == n:
+                    return True
+                if parts == (n,):
+                    return False
+            return True
+
         for i, ln in enumerate(lines):
             text = ln.rstrip("\n")
             m = RE_APPENDIX.match(text)
@@ -54,7 +68,13 @@ class DecimalProfile:
             title = m.group(2) or ""
             if len(parts) == 1:
                 n = int(parts[0])
-                if n == chapter + 1 and not appendix and len(title) <= 40 and not title.endswith(CLOSERS):
+                if (
+                    n == chapter + 1
+                    and not appendix
+                    and len(title) <= 40
+                    and not title.endswith(CLOSERS)
+                    and last_before_first_child(i, parts[0])
+                ):
                     chapter = n
                     known.add(parts)
                     out.append((i, m.group(1), text.strip(), False))
