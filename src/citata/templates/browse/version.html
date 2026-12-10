@@ -3,9 +3,8 @@
 {% block crumbs %}<span>› <a href="{{ href('/browse/corpus', key=work.corpus_key) }}">{{ work.corpus_key }}</a>
 › <a href="{{ href('/browse/work', key=work.cite_key) }}">{{ work.cite_key }}</a> › {{ version.version_date }}</span>{% endblock %}
 {% macro node(n) %}
-{% if n.title %}<details open><summary>{{ n.title }} <span class="muted small">({{ n.provisions | length }})</span></summary>{% endif %}
-<ul class=tree>{% for p in n.provisions %}<li><a href="#p{{ p.ordinal }}" class=mono>{{ p.path }}</a></li>{% endfor %}
-{% for c in n.children %}<li>{{ node(c) }}</li>{% endfor %}</ul>
+{% if n.title %}<details open><summary>{{ n.title }} <span class="muted small">({{ n.count }})</span></summary>{% endif %}
+<ul class=tree>{% for i in n['items'] %}<li>{% if i.provision %}<a href="#p{{ i.provision.ordinal }}" class=mono>{{ i.provision.path }}</a>{% else %}{{ node(i.node) }}{% endif %}</li>{% endfor %}</ul>
 {% if n.title %}</details>{% endif %}
 {% endmacro %}
 {% block body %}

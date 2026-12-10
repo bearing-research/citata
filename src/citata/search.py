@@ -341,6 +341,9 @@ def matches(cur, tokenizer: str, provision_id: int, text: str) -> bool | None:
     q = _tsquery([[text]], tokenizer, params)
     if q is None:
         return None
-    cur.execute(f"SELECT d.tsv @@ {q} AS m FROM kb.search_doc d WHERE d.provision_id = %(p)s", params)
+    params["tok"] = tokenizer  # a row made for an earlier tokenizer is not searched: not indexed
+    cur.execute(
+        f"SELECT d.tsv @@ {q} AS m FROM kb.search_doc d WHERE d.provision_id = %(p)s AND d.tokenizer = %(tok)s", params
+    )
     r = cur.fetchone()
     return None if r is None else r["m"]

@@ -424,11 +424,8 @@ def app() -> FastAPI:
     @api.get("/browse/search", response_class=HTMLResponse, include_in_schema=False)
     def browse_search(request: Request, b: Browser, q: str = "", corpus: str = "", pid: int | None = None):
         keep = {k: v for k, v in (("q", q), ("corpus", corpus), ("pid", pid)) if v}
-        q = q.strip()
-        if q:
-            ctx = b.explain(q, corpus or None, pid)
-        else:
-            ctx = {"query": "", "corpus": corpus, "target": b.provision(pid) if pid else None, "corpora": []}
-        return render(request, b, "explain", keep, all_corpora=b.svc.corpora(), **ctx)
+        return render(
+            request, b, "explain", keep, all_corpora=b.svc.corpora(), **b.explain(q.strip(), corpus or None, pid)
+        )
 
     return api

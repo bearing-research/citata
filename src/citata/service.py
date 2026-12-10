@@ -31,6 +31,7 @@ SNIPPET = 120
 MAX_MATCHINGS = 64
 _MATCHINGS: dict[tuple, lineage.Matching] = {}  # see Service._matching
 _MATCHINGS_LOCK = threading.Lock()
+_MATCHING_NOW: dict[tuple, threading.Lock] = {}  # one lock per pairing being worked out
 
 
 class NotFound(Exception):
@@ -182,20 +183,27 @@ class Service:
         key = (self.conn.info.dsn, *ids, old["source_hash"], new["source_hash"], n["n"])
         with _MATCHINGS_LOCK:
             found = _MATCHINGS.get(key)
+            wait = _MATCHING_NOW.setdefault(key, threading.Lock())
         if found is not None:
             return found
-        rows = [
-            self.conn.execute(
-                "SELECT path, wording_hash, body, number FROM kb.provision WHERE version_id = %s ORDER BY ordinal",
-                (v["version_id"],),
-            ).fetchall()
-            for v in (old, new)
-        ]
-        found = lineage.match(*rows)
-        with _MATCHINGS_LOCK:  # the read API serves requests on several threads
-            while len(_MATCHINGS) >= MAX_MATCHINGS:
-                _MATCHINGS.pop(next(iter(_MATCHINGS)))
-            _MATCHINGS[key] = found
+        with wait:  # pairing a long law takes seconds: requests that ask meanwhile wait for the one at work
+            with _MATCHINGS_LOCK:
+                found = _MATCHINGS.get(key)
+            if found is None:
+                rows = [
+                    self.conn.execute(
+                        "SELECT path, wording_hash, body, number FROM kb.provision WHERE version_id = %s ORDER BY ordinal",
+                        (v["version_id"],),
+                    ).fetchall()
+                    for v in (old, new)
+                ]
+                found = lineage.match(*rows)
+                with _MATCHINGS_LOCK:  # the read API serves requests on several threads
+                    while len(_MATCHINGS) >= MAX_MATCHINGS:
+                        _MATCHINGS.pop(next(iter(_MATCHINGS)))
+                    _MATCHINGS[key] = found
+        with _MATCHINGS_LOCK:
+            _MATCHING_NOW.pop(key, None)
         return found
 
     @staticmethod

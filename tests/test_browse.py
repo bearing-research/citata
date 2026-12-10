@@ -190,6 +190,13 @@ def test_a_tokenizer_this_database_cannot_search(empty_db, law_conn, load_dam, m
     assert url in page and f'href="{url}"' not in page
 
 
+def test_the_empty_explain_form_is_logged(browser, kb):
+    browser.get("/browse/search", headers={**H, "X-Remote-User": "form-person"})
+    with connect(kb) as conn:
+        row = conn.execute("SELECT detail FROM kb.access_log WHERE person = 'form-person'").fetchone()
+    assert row is not None and row["detail"]["page"] == "explain"
+
+
 def test_browsing_is_logged(browser, kb):
     browser.get("/browse/work", params={"key": "DAM"}, headers={**H, "X-Remote-User": "logged-person"})
     with connect(kb) as conn:
@@ -217,17 +224,20 @@ def test_source_out_of_step_with_the_profile(empty_db, law_conn, load_dam, store
 def test_outline():
     rows = [
         {"heading_path": "", "path": "a"},
-        {"heading_path": "第一章", "path": "b"},
-        {"heading_path": "第一章 / 第一节", "path": "c"},
+        {"heading_path": "第一章 / 第一节", "path": "b"},
+        {"heading_path": "第一章", "path": "c"},  # after the section, directly under the chapter: stays in order
         {"heading_path": "第二章", "path": "d"},
         {"heading_path": "第一章", "path": "e"},  # a heading that comes back is a new node
     ]
+
+    def flat(node):
+        return [
+            i["provision"]["path"] if "provision" in i else (i["node"]["title"], flat(i["node"])) for i in node["items"]
+        ]
+
     tree = browse.outline(rows)
-    assert [p["path"] for p in tree["provisions"]] == ["a"]
-    assert [c["title"] for c in tree["children"]] == ["第一章", "第二章", "第一章"]
-    first = tree["children"][0]
-    assert [p["path"] for p in first["provisions"]] == ["b"]
-    assert first["children"][0]["title"] == "第一节" and first["children"][0]["provisions"][0]["path"] == "c"
+    assert flat(tree) == ["a", ("第一章", [("第一节", ["b"]), "c"]), ("第二章", ["d"]), ("第一章", ["e"])]
+    assert tree["count"] == 1 and tree["items"][1]["node"]["count"] == 1
 
 
 def test_inline_diff():

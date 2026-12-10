@@ -53,10 +53,11 @@ def inline_diff(a: str, b: str) -> list[tuple[str, str]]:
 
 
 def outline(provisions: list[dict]) -> dict:
-    """The heading tree of a version, built from its provisions' heading paths in reading order: nodes with
-    `title`, `children` and `provisions` (those directly under it). The root has no title. A heading that comes
-    back after another one is a new node, as it is in the document."""
-    root: dict = {"title": "", "children": [], "provisions": []}
+    """The heading tree of a version, built from its provisions' heading paths in reading order. A node has
+    `title`, `count` (the provisions directly under it) and `items`, in reading order: each is `{"provision": p}`
+    or `{"node": n}`. The root has no title. A heading that comes back after another one is a new node, as it is
+    in the document."""
+    root: dict = {"title": "", "count": 0, "items": []}
     stack = [root]  # the open nodes, root first
     for p in provisions:
         titles = [t for t in p["heading_path"].split(" / ") if t]
@@ -65,10 +66,11 @@ def outline(provisions: list[dict]) -> dict:
             depth += 1
         del stack[depth + 1 :]
         for t in titles[depth:]:
-            node: dict = {"title": t, "children": [], "provisions": []}
-            stack[-1]["children"].append(node)
+            node: dict = {"title": t, "count": 0, "items": []}
+            stack[-1]["items"].append({"node": node})
             stack.append(node)
-        stack[-1]["provisions"].append(p)
+        stack[-1]["items"].append({"provision": p})
+        stack[-1]["count"] += 1
     return root
 
 
@@ -242,6 +244,8 @@ class Browser:
                 continue
             if p["body_hash"] != s.body_hash:
                 differences.append(f"{path}: the stored text differs from the text the profile cuts now")
+            elif p["wording_hash"] != s.wording_hash or p["number"] != s.number:
+                differences.append(f"{path}: the profile now gives another label or number (pairing uses them)")
             elif p["heading_path"] != s.heading_path:
                 differences.append(f"{path}: heading path is now {s.heading_path!r}")
         out["source"] = {
@@ -428,6 +432,8 @@ class Browser:
             raise NotFound(f"no corpus {corpus!r} that this session may read")
         target = self.provision(provision_id) if provision_id else None
         self._log("explain", query=query, corpus=corpus, provision_id=provision_id, as_of=_d(self.s.as_of))
+        if not query:  # the empty form
+            return {"query": "", "corpus": corpus, "limit": limit, "target": target, "corpora": []}
         corpora = [corpus] if corpus else readable
         if target:  # the provision's own corpus, whatever else was chosen
             own = target["work"]["corpus_key"]

@@ -25,6 +25,7 @@ were amended.
 
 from __future__ import annotations
 
+import bisect
 import re
 from collections import Counter
 from dataclasses import dataclass, field
@@ -89,7 +90,8 @@ def wording(row: dict) -> str:
 
 
 def _score(g: Counter, size: int, h: Counter, other: int) -> float:
-    inter = sum((g & h).values())
+    # The keys in common are found in C; most pairs of articles share few, so little is left to add up.
+    inter = sum(min(g[k], h[k]) for k in g.keys() & h.keys())
     return inter / (size + other - inter) if size + other > inter else 1.0
 
 
@@ -133,14 +135,47 @@ def match(old: list[dict], new: list[dict], similar: float = SIMILAR) -> Matchin
     # Every remaining old article against every remaining new one, most similar first; at equal similarity the
     # same number wins. The same number is not tried first: after a renumbering, a neighbour that shares
     # boilerplate can pass the bar under the old number while the article itself sits one number on.
-    rest_old = [r for r in old if r["path"] not in pairs and single(r)]
-    rest_new = [r for r in new if r["path"] not in taken and single(r)]
-    grams_new = [(r, g, sum(g.values())) for r in rest_new for g in (_grams(wording(r)),)]
+    rest_old = [
+        (r, g, sum(g.values())) for r in old if r["path"] not in pairs and single(r) for g in (_grams(wording(r)),)
+    ]
+    rest_new = [
+        (r, g, sum(g.values())) for r in new if r["path"] not in taken and single(r) for g in (_grams(wording(r)),)
+    ]
+
+    # First, without scoring every article against every other (which takes minutes for a long law reworded
+    # throughout): an article under its old number is paired at once where nothing else can be more similar to
+    # either side. Similarity is at most the ratio of the two lengths, so only articles close enough in length
+    # are scored. The pairs made here are exactly those the ordering below would make first.
+    by_size_old = sorted(((size, i) for i, (_, _, size) in enumerate(rest_old)))
+    by_size_new = sorted(((size, j) for j, (_, _, size) in enumerate(rest_new)))
+    at_new = {r["path"]: j for j, (r, _, _) in enumerate(rest_new)}
+
+    def rival(pool, by_size, skip: int, g: Counter, size: int, score: float) -> bool:
+        """Is anything in the pool, other than `skip`, more similar to this wording than `score`?"""
+        lo = bisect.bisect_right(by_size, (size * score, len(pool)))
+        for other, k in by_size[lo:]:
+            if other * score >= size:
+                break
+            if k != skip and _score(g, size, pool[k][1], other) > score:
+                return True
+        return False
+
+    for i, (r, g, size) in enumerate(rest_old):
+        j = at_new.get(r["path"])
+        if j is None:
+            continue
+        _, h, other = rest_new[j]
+        score = _score(g, size, h, other)
+        if score < similar or rival(rest_new, by_size_new, j, g, size, score):
+            continue
+        if not rival(rest_old, by_size_old, i, h, other, score):
+            pair(r["path"], r["path"], True, 3)
+
+    rest_old = [x for x in rest_old if x[0]["path"] not in pairs]
+    rest_new = [x for x in rest_new if x[0]["path"] not in taken]
     scored = []
-    for i, r in enumerate(rest_old):
-        g = _grams(wording(r))
-        size = sum(g.values())
-        for j, (q, h, other) in enumerate(grams_new):
+    for i, (r, g, size) in enumerate(rest_old):
+        for j, (q, h, other) in enumerate(rest_new):
             if min(size, other) / max(size, other) < similar:  # too different in length to reach the bar
                 continue
             score = _score(g, size, h, other)
