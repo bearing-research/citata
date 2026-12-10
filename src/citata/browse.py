@@ -171,8 +171,9 @@ class Browser:
                       (SELECT count(*) FROM kb.version v WHERE v.work_id = w.work_id AND v.confirmed_at IS NULL
                           AND %(nc)s) AS drafts,
                       (SELECT max(version_date) FROM kb.version v WHERE v.work_id = w.work_id) AS latest,
-                      (SELECT version_date FROM kb.versions_on(%(d)s) o WHERE o.work_id = w.work_id) AS in_force
-                 FROM kb.work w WHERE w.corpus_key = %(c)s ORDER BY w.cite_key""",
+                      o.version_date AS in_force
+                 FROM kb.work w LEFT JOIN kb.versions_on(%(d)s) o ON o.work_id = w.work_id
+                WHERE w.corpus_key = %(c)s ORDER BY w.cite_key""",
             {"c": key, "d": self.s.as_of, "nc": c["needs_confirmation"]},
         ).fetchall()
         synonyms = self.conn.execute(
@@ -242,6 +243,22 @@ class Browser:
             "chars": len(text),
         }
         return out
+
+    def source(self, cite_key: str, version_date: dt.date) -> dict:
+        """The original file of any version, drafts included, checked against its hash (as `Service.source`)."""
+        w = self._work(cite_key)
+        v = self._version(w, version_date)
+        citation = f"{cite_key}@{v['version_date']}"
+        data = objstore.get(v["source_hash"])
+        self._log("source", version=citation)
+        suffix = {"text/plain": ".txt", "text/markdown": ".md"}.get(v["source_type"], "")
+        return {
+            "citation": citation,
+            "filename": f"{citation}{suffix}",
+            "media_type": v["source_type"],
+            "hash": v["source_hash"],
+            "data": data,
+        }
 
     def provision(self, provision_id: int) -> dict:
         p = self.conn.execute(
@@ -399,8 +416,9 @@ class Browser:
         target = self.provision(provision_id) if provision_id else None
         self._log("explain", query=query, corpus=corpus, provision_id=provision_id, as_of=_d(self.s.as_of))
         corpora = [corpus] if corpus else readable
-        if target and not corpus:
-            corpora = [target["work"]["corpus_key"]]
+        if target:  # the provision's own corpus, whatever else was chosen
+            own = target["work"]["corpus_key"]
+            corpora = [own] if not corpus else list(dict.fromkeys([own, *corpora]))
         cur = self.conn.cursor()
         out = []
         for ck in corpora:
@@ -445,8 +463,14 @@ class Browser:
                         for alts in terms
                     ],
                 }
+                # A word matches if one of its alternatives does; None is a word with nothing to search, which a
+                # search leaves out, or a provision that is not indexed.
+                entry["target"]["indexed"] = fts.indexed(cur, c["tokenizer"], pid) is not None
                 entry["target"]["missing"] = [
-                    w["word"] for w in entry["target"]["words"] if not any(a["matches"] for a in w["alternatives"])
+                    w["word"]
+                    for w in entry["target"]["words"]
+                    if not any(a["matches"] for a in w["alternatives"])
+                    and any(a["matches"] is False for a in w["alternatives"])
                 ]
             out.append(entry)
         return {"query": query, "corpus": corpus, "limit": limit, "target": target, "corpora": out}

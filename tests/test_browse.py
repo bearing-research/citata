@@ -116,6 +116,9 @@ def test_explain_against_a_provision(browser):
     assert "This provision is not found: 不存在的词 does not match it." in page
     page = browser.get("/browse/search", params={"q": "移交", "pid": pid, **AS_OF}, headers=H).text
     assert "This provision is hit" in page
+    # Another corpus chosen: the provision's own is explained too.
+    page = browser.get("/browse/search", params={"q": "移交", "pid": pid, "corpus": "std", **AS_OF}, headers=H).text
+    assert "This provision is hit" in page and "<h2>std" in page
     # The same provision before its version is in force.
     page = browser.get("/browse/search", params={"q": "移交", "pid": pid, "as_of": "2025-06-30"}, headers=H).text
     assert "is not in force on 2025-06-30" in page
@@ -141,8 +144,24 @@ def test_drafts_are_shown(empty_db, law_conn, load_dam, monkeypatch):
     pid = _id(page, "第四条")
     page = c.get("/browse/search", params={"q": "移交", "pid": pid, "as_of": "2026-08-01"}, headers=h).text
     assert "(it is a draft)" in page
+    source = c.get("/browse/source", params={"key": "DAM", "date": "2026-05-01"}, headers=h)
+    assert source.status_code == 200 and "移交" in source.text
     # Drafts stay out of the four tools.
     assert "2026-05-01" not in str(c.get("/api/versions", params={"work": "DAM"}, headers=h).json())
+
+
+def test_a_provision_not_in_the_index(empty_db, law_conn, load_dam, monkeypatch):
+    load_dam(law_conn, "law_v1.txt", dt.date(2024, 12, 1), effective_from=dt.date(2025, 1, 1))
+    load.confirm(law_conn, "DAM", dt.date(2024, 12, 1), "librarian")
+    pid = law_conn.execute("SELECT provision_id FROM kb.provision WHERE path = '第四条'").fetchone()["provision_id"]
+    law_conn.execute("DELETE FROM kb.search_doc WHERE provision_id = %s", (pid,))  # derived data: a reindex is due
+    monkeypatch.setenv("CITATA_DSN", empty_db)
+    monkeypatch.setenv("CITATA_BROWSE_GROUP", "all")
+    c, h = TestClient(app()), {"X-Remote-User": "librarian"}
+    page = c.get("/browse/search", params={"q": "移交", "pid": pid, "as_of": "2025-06-30"}, headers=h).text
+    assert "is not in the search index" in page and "does not match" not in page
+    assert "Not indexed" in c.get("/browse/provision", params={"id": pid}, headers=h).text
+    assert '<td class="no">' in c.get("/browse", headers=h).text  # indexed differs from stored
 
 
 def test_browsing_is_logged(browser, kb):

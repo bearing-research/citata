@@ -266,7 +266,7 @@ def pdb_sql(terms: list[list[str]], corpus_key: str, tokenizer: str, as_of, filt
 # provision. Read only; nothing here is used to answer a search.
 
 
-def _pdb_field(cur, name: str, field: str) -> str:
+def _pdb_field(cur, name: str, column: str) -> str:
     """The tokenizer expression of one ParadeDB field (`pdb.jieba('chinese_convert=t2s')`), read from the index
     definition, so the tokens shown are the ones the index made."""
     cur.execute(
@@ -276,10 +276,11 @@ def _pdb_field(cur, name: str, field: str) -> str:
     row = cur.fetchone()
     if row is None:
         raise UnknownTokenizer("there is no ParadeDB index in this database")
-    for m in re.finditer(r"\(\(" + field + r"\)::(pdb\.\w+(?:\([^)]*\))?)\)", row["indexdef"]):
+    stem = "heading" if column == "heading_path" else "body"  # aliases are heading_<name> and body_<name>
+    for m in re.finditer(r"\(\(" + column + r"\)::(pdb\.\w+(?:\([^)]*\))?)\)", row["indexdef"]):
         expr = m.group(1)
         alias = re.search(r"alias=(\w+)", expr)
-        if (alias.group(1) if alias else None) == (None if name == "jieba" else f"{field}_{name}"):
+        if (alias.group(1) if alias else None) == (None if name == "jieba" else f"{stem}_{name}"):
             return expr
     raise UnknownTokenizer(f"the ParadeDB index has no field for pdb:{name}")
 
@@ -314,12 +315,9 @@ def indexed(cur, tokenizer: str, provision_id: int) -> dict | None:
     if r is None:
         return None
     out: dict = {"tokenizer": tokenizer, "indexed_at": r["indexed_at"]}
-    for field in ("heading", "body"):
-        cur.execute(
-            f"SELECT %s::{_pdb_field(cur, name, field + '_path' if field == 'heading' else field)}::text[] AS t",
-            (r["heading_path" if field == "heading" else "body"],),
-        )
-        out[field] = list(cur.fetchone()["t"] or [])
+    for key, column in (("heading", "heading_path"), ("body", "body")):
+        cur.execute(f"SELECT %s::{_pdb_field(cur, name, column)}::text[] AS t", (r[column],))
+        out[key] = list(cur.fetchone()["t"] or [])
     return out
 
 

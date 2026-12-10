@@ -15,7 +15,7 @@
 <tr><th>body_hash</th><td class=mono>{{ provision.body_hash[:16] }}</td><th>wording_hash</th><td class=mono>{{ provision.wording_hash[:16] }}</td></tr>
 <tr><th>characters</th><td>{{ provision.body | length }}</td><th>attributes</th><td class=mono>{{ provision.attrs | tojson }}</td></tr>
 <tr><th>status on {{ as_of }}</th><td colspan=3>{{ version.status }}</td></tr></table>
-<details><summary>Wording used to pair versions (the body without its label)</summary><div class=text>{{ wording }}</div></details>
+<details><summary>Wording compared for similarity when versions are paired (the body without its number)</summary><div class=text>{{ wording }}</div></details>
 {% if assets %}<h2>Assets</h2>{% for a in assets %}<h4>{{ a.kind }} {{ a.ordinal }}: {{ a.caption or '' }}</h4>
 {% if a.content %}<pre>{{ a.content }}</pre>{% endif %}{% if a.object_hash %}<p class=mono>object {{ a.object_hash }}</p>{% endif %}{% endfor %}{% endif %}
 <h2>Relations made on this provision</h2>

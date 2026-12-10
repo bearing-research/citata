@@ -21,6 +21,7 @@
 {% if e.target %}<p class="{{ 'ok' if e.target.position else 'note' }}">
 {% if e.target.position %}This provision is hit {{ e.target.position }}.
 {% elif not e.target.in_force %}This provision's version is not in force on {{ as_of }}{% if not target.version.live %} (it is a draft){% endif %}, so it is not searched.
+{% elif not e.target.indexed %}This provision is not in the search index, so no search finds it. Run <code>citata reindex</code>.
 {% elif e.target.missing %}This provision is not found: {{ e.target.missing | join(', ') }} {{ 'does' if e.target.missing | length == 1 else 'do' }} not match it.
 {% else %}Every word matches this provision, but it ranks below the first {{ limit }} hits.{% endif %}</p>{% endif %}
 <details><summary>SQL</summary><pre class=mono>{{ e.sql or '(nothing to search)' }}</pre><pre class=mono>{% for k, v in e.params.items() %}{{ k }} = {{ v }}

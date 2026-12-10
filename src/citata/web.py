@@ -158,6 +158,20 @@ def _made_on(link: dict) -> str:
     return f" ({_t('made_on')} {_e(link['made_on'])})" if link.get("made_on") else ""
 
 
+def _file(f: dict) -> Response:
+    """An original file, byte for byte, with its hash as the ETag."""
+    media = f["media_type"] + ("; charset=utf-8" if f["media_type"].startswith("text/") else "")
+    return Response(
+        f["data"],
+        media_type=media,
+        headers={
+            "ETag": f'"{f["hash"]}"',
+            "Content-Disposition": f"inline; filename*=UTF-8''{quote(f['filename'], safe='')}",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
 def page_search(svc: Service, query: str, corpus: str) -> HTMLResponse:
     query = query.strip()
     opts = "".join(
@@ -359,17 +373,7 @@ def app() -> FastAPI:
     def source(svc: Svc, ref: Ref) -> Response:
         """The original file of the version a reference resolves to, as loaded, checked against its SHA-256.
         The hash is also the ETag. A reference without a date gives the version in force on `as_of`."""
-        f = svc.source(ref)
-        media = f["media_type"] + ("; charset=utf-8" if f["media_type"].startswith("text/") else "")
-        return Response(
-            f["data"],
-            media_type=media,
-            headers={
-                "ETag": f'"{f["hash"]}"',
-                "Content-Disposition": f"inline; filename*=UTF-8''{quote(f['filename'], safe='')}",
-                "X-Content-Type-Options": "nosniff",
-            },
-        )
+        return _file(svc.source(ref))
 
     @api.get("/", response_class=HTMLResponse, include_in_schema=False)
     def search_page(svc: Svc, q: str = "", corpus: str = ""):
@@ -401,6 +405,10 @@ def app() -> FastAPI:
     def browse_version(request: Request, b: Browser, key: str, date: dt.date, view: str = "provisions"):
         keep = {"key": key, "date": date.isoformat(), "view": view}
         return render(request, b, "version", keep, view=view, **b.version(key, date))
+
+    @api.get("/browse/source", include_in_schema=False)
+    def browse_source(b: Browser, key: str, date: dt.date) -> Response:
+        return _file(b.source(key, date))
 
     @api.get("/browse/provision", response_class=HTMLResponse, include_in_schema=False)
     def browse_provision(request: Request, b: Browser, id: int):

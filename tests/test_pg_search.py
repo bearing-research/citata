@@ -94,5 +94,13 @@ def test_explaining(svc):
     (law,) = out["corpora"]
     assert law["hits"] == [] and law["target"]["position"] is None
     assert [a["matches"] for t in law["target"]["words"] for a in t["alternatives"]] == [True, False]
+    for tok in ("icu", "english"):  # the fields of other tokenizers are aliased
+        pid = s.conn.execute(
+            """SELECT p.provision_id FROM kb.provision p JOIN kb.version v USING (version_id)
+                JOIN kb.work w USING (work_id) WHERE w.cite_key = %s ORDER BY p.ordinal LIMIT 1""",
+            (f"OB_{tok.upper()}",),
+        ).fetchone()["provision_id"]
+        held = fts.indexed(cur, f"pdb:{tok}", pid)
+        assert held is not None and held["body"] and "heading" in held
     v = browse.Browser(s).version("DAM", dt.date(2024, 12, 1))["version"]
     assert v["indexed"] == v["provisions"] > 0

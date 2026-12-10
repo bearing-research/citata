@@ -13,7 +13,7 @@
 {% if not version.live %}<span class="tag draft">draft</span>{% endif %}</h1>
 <p class=small>Status on {{ as_of }}: {{ version.status }} · in force {{ version.effective_from or '?' }} – {{ version.effective_to or '' }}
 · {{ version.provisions }} provisions, {{ version.indexed }} indexed · splitter <code>{{ work.splitter_profile }}</code>
-· tokenizer <code>{{ work.tokenizer }}</code> · <a href="{{ href('/api/source', ref=work.cite_key ~ '@' ~ version.version_date) }}">original file</a>
+· tokenizer <code>{{ work.tokenizer }}</code> · <a href="{{ href('/browse/source', key=work.cite_key, date=version.version_date) }}">original file</a>
 <span class=mono title="{{ version.source_hash }}">{{ version.source_hash[:12] }}</span></p>
 <p><strong>View:</strong>
 {% if view == 'source' %}<a href="{{ href('/browse/version', key=work.cite_key, date=version.version_date) }}">provisions</a> · source and split
