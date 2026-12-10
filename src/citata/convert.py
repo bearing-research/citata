@@ -87,17 +87,16 @@ def _finish(text: str, warnings: list[str]) -> Conversion:
 
 def docx_to_text(path: Path) -> Conversion:
     import docx
+    from docx.opc.exceptions import PackageNotFoundError
     from docx.table import Table
     from docx.text.paragraph import Paragraph
-
-    from docx.opc.exceptions import PackageNotFoundError
-    from lxml.etree import XMLSyntaxError
 
     try:
         document = docx.Document(str(path))
     except PackageNotFoundError as e:  # not a zip file, or not found
         raise ConversionError(f"{path.name} is not a Word (.docx) file") from e
-    except (KeyError, zipfile.BadZipFile, XMLSyntaxError) as e:  # a zip without the parts, or broken XML in them
+    # A zip without the parts, or broken XML in them (lxml's XMLSyntaxError is a SyntaxError).
+    except (KeyError, zipfile.BadZipFile, SyntaxError) as e:
         raise ConversionError(f"{path.name} is a damaged Word file: {e}") from e
     lines: list[str] = []
     numbered = 0
