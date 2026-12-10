@@ -10,6 +10,7 @@ dependencies = [
     "fastapi>=0.120",
     "mcp>=2.3,<3",
     "psycopg[binary]>=3.2",
+    "typer>=0.29",
     "uvicorn>=0.30",
 ]
 

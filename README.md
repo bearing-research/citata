@@ -27,6 +27,8 @@ CITATA_DEV_PERSON=dev uv run citata serve          # search page on http://127.0
 uv run citata mcp --person dev --as-of 2025-06-30  # MCP tools on stdio
 ```
 
+`uv run citata --help` lists every command; each command has its own `--help`.
+
 ## Develop
 
 ```

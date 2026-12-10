@@ -1,187 +1,232 @@
 """Command line: set up the database, load and confirm documents, run the servers.
 
-citata init [--pg-search]                     create the kb schema in the database named by CITATA_DSN
-citata corpus add KEY --title ... --language zh --tokenizer cjk_bigram --profile legal_zh [--read-rule all]
-citata check FILE --profile legal_zh          split a file and run the profile's checks; writes nothing
-citata load FILE --corpus KEY --work KEY --title ... --version-date YYYY-MM-DD [--effective-from ...]
-citata confirm WORK VERSION_DATE --by NAME [--effective-from ...]
-citata end WORK VERSION_DATE --on YYYY-MM-DD --reason amended|repealed
-citata relate KIND FROM TO                    KIND: amends, repeals, interprets, implements, cites
-citata synonym CORPUS TERM EQUIVALENT --by NAME
-citata reindex [--corpus KEY]
-citata mcp --person NAME --as-of YYYY-MM-DD [--groups a,b] [--session ID]
-citata serve [--host 127.0.0.1] [--port 8000]
+`uv run citata --help` lists the commands; each has its own `--help`. The database is the one named by
+CITATA_DSN. Exit codes: 0 done, 1 a file failed its profile's checks (`check`), 2 the database refused a load
+or the arguments were wrong.
 """
 
-from __future__ import annotations
-
-import argparse
 import datetime as dt
+import enum
 import json
-import sys
+from collections.abc import Generator
+from contextlib import contextmanager
 from pathlib import Path
+from typing import Annotated
+
+import typer
 
 from citata import load
 from citata.db import connect, install_schema
 from citata.split import split
+
+app = typer.Typer(
+    name="citata",
+    help="Knowledge base of precisely cited text.",
+    no_args_is_help=True,
+    add_completion=False,
+    pretty_exceptions_enable=False,
+)
+corpus_app = typer.Typer(help="Manage corpora.", no_args_is_help=True)
+app.add_typer(corpus_app, name="corpus")
+
+
+class Reason(str, enum.Enum):
+    amended = "amended"
+    repealed = "repealed"
+
+
+class RelationKind(str, enum.Enum):
+    amends = "amends"
+    repeals = "repeals"
+    interprets = "interprets"
+    implements = "implements"
+    cites = "cites"
 
 
 def _date(s: str) -> dt.date:
     return dt.date.fromisoformat(s)
 
 
-def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(prog="citata", description="Knowledge base of precisely cited text")
-    sub = ap.add_subparsers(dest="cmd", required=True)
+# Typer has no date type; these parse ISO dates and show the format in --help.
+DateOpt = Annotated[dt.date, typer.Option(parser=_date, metavar="YYYY-MM-DD")]
+OptDateOpt = Annotated[dt.date | None, typer.Option(parser=_date, metavar="YYYY-MM-DD")]
+DateArg = Annotated[dt.date, typer.Argument(parser=_date, metavar="VERSION_DATE")]
+ExistingFile = Annotated[Path, typer.Argument(exists=True, dir_okay=False, readable=True)]
 
-    ini = sub.add_parser("init", help="create the kb schema")
-    ini.add_argument("--pg-search", action="store_true", help="also the ParadeDB BM25 index (needs pg_search)")
 
-    c = sub.add_parser("corpus", help="add a corpus").add_subparsers(dest="action", required=True).add_parser("add")
-    c.add_argument("key")
-    c.add_argument("--title", required=True)
-    c.add_argument("--language", required=True)
-    c.add_argument("--tokenizer", required=True)
-    c.add_argument("--profile", required=True)
-    c.add_argument("--read-rule", default="all")
-    c.add_argument("--no-confirmation", action="store_true", help="versions are live without a librarian")
-    c.add_argument("--no-effective-dates", action="store_true", help="material with no 'in force' notion")
-
-    k = sub.add_parser("check", help="split a file and run the checks, writing nothing")
-    k.add_argument("file", type=Path)
-    k.add_argument("--profile", required=True)
-    k.add_argument("--show", action="store_true", help="list the provisions")
-
-    ld = sub.add_parser("load", help="load one version of a work")
-    ld.add_argument("file", type=Path)
-    ld.add_argument("--corpus", required=True)
-    ld.add_argument("--work", required=True, help="citation key of the work")
-    ld.add_argument("--title", required=True)
-    ld.add_argument("--version-date", type=_date, required=True)
-    ld.add_argument("--effective-from", type=_date)
-    ld.add_argument("--promulgated-on", type=_date)
-    ld.add_argument("--source-url")
-    ld.add_argument("--issuer")
-    ld.add_argument("--doc-type")
-    ld.add_argument("--doc-number")
-
-    cf = sub.add_parser("confirm", help="confirm a version (the librarian)")
-    cf.add_argument("work")
-    cf.add_argument("version_date", type=_date)
-    cf.add_argument("--by", required=True)
-    cf.add_argument("--effective-from", type=_date)
-
-    en = sub.add_parser("end", help="record the end of a confirmed version")
-    en.add_argument("work")
-    en.add_argument("version_date", type=_date)
-    en.add_argument("--on", type=_date, required=True)
-    en.add_argument("--reason", choices=("amended", "repealed"), required=True)
-
-    rl = sub.add_parser("relate", help="link two works or provisions")
-    rl.add_argument("kind", choices=("amends", "repeals", "interprets", "implements", "cites"))
-    rl.add_argument("source")
-    rl.add_argument("target")
-
-    sy = sub.add_parser("synonym", help="add a pair of equivalent search terms")
-    sy.add_argument("corpus")
-    sy.add_argument("term")
-    sy.add_argument("equivalent")
-    sy.add_argument("--by", required=True)
-
-    ri = sub.add_parser("reindex", help="rebuild the full-text index")
-    ri.add_argument("--corpus")
-
-    m = sub.add_parser("mcp", help="run the MCP tool server on stdio")
-    m.add_argument("--person", required=True)
-    m.add_argument("--as-of", type=_date, required=True)
-    m.add_argument("--groups", default="")
-    m.add_argument("--session")
-
-    sv = sub.add_parser("serve", help="run the read API and search page")
-    sv.add_argument("--host", default="127.0.0.1")
-    sv.add_argument("--port", type=int, default=8000)
-
-    a = ap.parse_args(argv)
+@contextmanager
+def _refusals() -> Generator[None, None, None]:
+    """Report a refused load as a list of problems and exit with code 2."""
     try:
-        return _run(a)
+        yield
     except load.LoadRefused as e:
-        print(f"refused: {e}", file=sys.stderr)
+        typer.echo(f"refused: {e}", err=True)
         for p in e.problems:
-            print(f"  - {p}", file=sys.stderr)
-        return 2
+            typer.echo(f"  - {p}", err=True)
+        raise typer.Exit(2) from None
 
 
-def _run(a) -> int:
-    if a.cmd == "check":
-        r = split(load.read_text(a.file)[1], a.profile)
-        if a.show:
-            for s in r.provisions:
-                print(f"{s.path}\t{s.heading_path}\t{s.body[:40]!r}")
-        print(f"{len(r.provisions)} provisions; " + ("passed every check" if r.ok else f"{len(r.problems)} problems"))
-        for p in r.problems:
-            print(f"  - {p}")
-        return 0 if r.ok else 1
-    if a.cmd == "mcp":
-        from citata.mcp_server import run
-        from citata.service import Session
-
-        run(
-            Session(
-                person=a.person, as_of=a.as_of, groups=tuple(g for g in a.groups.split(",") if g), session_id=a.session
-            )
-        )
-        return 0
-    if a.cmd == "serve":
-        import uvicorn
-
-        from citata.web import app
-
-        uvicorn.run(app(), host=a.host, port=a.port)
-        return 0
-
+@app.command()
+def init(
+    pg_search: Annotated[bool, typer.Option(help="Also create the ParadeDB BM25 index (needs pg_search).")] = False,
+) -> None:
+    """Create the kb schema."""
     with connect() as conn:
-        if a.cmd == "init":
-            install_schema(conn, pg_search=a.pg_search)
-        elif a.cmd == "corpus":
-            load.add_corpus(
-                conn,
-                a.key,
-                a.title,
-                a.language,
-                a.tokenizer,
-                a.profile,
-                a.read_rule,
-                not a.no_confirmation,
-                not a.no_effective_dates,
-            )
-        elif a.cmd == "load":
-            vid, r = load.load_version(
-                conn,
-                a.corpus,
-                a.work,
-                a.title,
-                a.file,
-                a.version_date,
-                effective_from=a.effective_from,
-                promulgated_on=a.promulgated_on,
-                source_url=a.source_url,
-                issuer=a.issuer,
-                doc_type=a.doc_type,
-                doc_number=a.doc_number,
-            )
-            print(json.dumps({"version_id": vid, "provisions": len(r.provisions)}))
-        elif a.cmd == "confirm":
-            load.confirm(conn, a.work, a.version_date, a.by, a.effective_from)
-        elif a.cmd == "end":
-            load.end_version(conn, a.work, a.version_date, a.on, a.reason)
-        elif a.cmd == "relate":
-            load.add_relation(conn, a.kind, a.source, a.target)
-        elif a.cmd == "synonym":
-            load.add_synonym(conn, a.corpus, a.term, a.equivalent, a.by)
-        elif a.cmd == "reindex":
-            print(f"{load.reindex(conn, a.corpus)} provisions indexed")
-    return 0
+        install_schema(conn, pg_search=pg_search)
+
+
+@corpus_app.command("add")
+def corpus_add(
+    key: str,
+    title: Annotated[str, typer.Option()],
+    language: Annotated[str, typer.Option(help="Language code, such as zh or en.")],
+    tokenizer: Annotated[str, typer.Option(help="cjk_bigram, pg:<config> or pdb:<name>.")],
+    profile: Annotated[str, typer.Option(help="Splitter profile: legal_zh, decimal or headings.")],
+    read_rule: Annotated[str, typer.Option(help="'all', or a comma-separated list of groups.")] = "all",
+    confirmation: Annotated[
+        bool, typer.Option(help="Versions wait for a librarian to confirm them before they are live.")
+    ] = True,
+    effective_dates: Annotated[
+        bool, typer.Option(help="Versions have dates in force; turn off for papers and guides.")
+    ] = True,
+) -> None:
+    """Add a corpus."""
+    with _refusals(), connect() as conn:
+        load.add_corpus(conn, key, title, language, tokenizer, profile, read_rule, confirmation, effective_dates)
+
+
+@app.command()
+def check(
+    file: ExistingFile,
+    profile: Annotated[str, typer.Option()],
+    show: Annotated[bool, typer.Option(help="List the provisions.")] = False,
+) -> None:
+    """Split a file and run its profile's checks, writing nothing."""
+    r = split(load.read_text(file)[1], profile)
+    if show:
+        for s in r.provisions:
+            typer.echo(f"{s.path}\t{s.heading_path}\t{s.body[:40]!r}")
+    typer.echo(f"{len(r.provisions)} provisions; " + ("passed every check" if r.ok else f"{len(r.problems)} problems"))
+    for p in r.problems:
+        typer.echo(f"  - {p}")
+    if not r.ok:
+        raise typer.Exit(1)
+
+
+@app.command("load")
+def load_cmd(
+    file: ExistingFile,
+    corpus: Annotated[str, typer.Option()],
+    work: Annotated[str, typer.Option(help="Citation key of the work.")],
+    title: Annotated[str, typer.Option()],
+    version_date: DateOpt,
+    effective_from: OptDateOpt = None,
+    promulgated_on: OptDateOpt = None,
+    source_url: Annotated[str | None, typer.Option()] = None,
+    issuer: Annotated[str | None, typer.Option()] = None,
+    doc_type: Annotated[str | None, typer.Option()] = None,
+    doc_number: Annotated[str | None, typer.Option()] = None,
+) -> None:
+    """Load one version of a work. Refused unless the file passes its profile's checks."""
+    with _refusals(), connect() as conn:
+        vid, r = load.load_version(
+            conn,
+            corpus,
+            work,
+            title,
+            file,
+            version_date,
+            effective_from=effective_from,
+            promulgated_on=promulgated_on,
+            source_url=source_url,
+            issuer=issuer,
+            doc_type=doc_type,
+            doc_number=doc_number,
+        )
+    typer.echo(json.dumps({"version_id": vid, "provisions": len(r.provisions)}))
+
+
+@app.command()
+def confirm(
+    work: str,
+    version_date: DateArg,
+    by: Annotated[str, typer.Option(help="Who confirms (the librarian).")],
+    effective_from: OptDateOpt = None,
+) -> None:
+    """Confirm a version; the version it replaces ends."""
+    with _refusals(), connect() as conn:
+        load.confirm(conn, work, version_date, by, effective_from)
+
+
+@app.command()
+def end(
+    work: str,
+    version_date: DateArg,
+    on: DateOpt,
+    reason: Annotated[Reason, typer.Option()],
+) -> None:
+    """Record the end of a confirmed version."""
+    with _refusals(), connect() as conn:
+        load.end_version(conn, work, version_date, on, reason.value)
+
+
+@app.command()
+def relate(kind: RelationKind, source: str, target: str) -> None:
+    """Link two works or provisions by citation key."""
+    with _refusals(), connect() as conn:
+        load.add_relation(conn, kind.value, source, target)
+
+
+@app.command()
+def synonym(
+    corpus: str,
+    term: str,
+    equivalent: str,
+    by: Annotated[str, typer.Option()],
+) -> None:
+    """Add a pair of equivalent search terms."""
+    with _refusals(), connect() as conn:
+        load.add_synonym(conn, corpus, term, equivalent, by)
+
+
+@app.command()
+def reindex(corpus: Annotated[str | None, typer.Option(help="Only this corpus.")] = None) -> None:
+    """Rebuild the full-text index."""
+    with _refusals(), connect() as conn:
+        n = load.reindex(conn, corpus)
+    typer.echo(f"{n} provisions indexed")
+
+
+@app.command()
+def mcp(
+    person: Annotated[str, typer.Option()],
+    as_of: DateOpt,
+    groups: Annotated[str, typer.Option(help="Comma-separated groups.")] = "",
+    session: Annotated[str | None, typer.Option(help="Session id for the access log.")] = None,
+) -> None:
+    """Run the MCP tool server on stdio."""
+    from citata.mcp_server import run
+    from citata.service import Session
+
+    run(Session(person=person, as_of=as_of, groups=tuple(g for g in groups.split(",") if g), session_id=session))
+
+
+@app.command()
+def serve(
+    host: Annotated[str, typer.Option()] = "127.0.0.1",
+    port: Annotated[int, typer.Option()] = 8000,
+) -> None:
+    """Run the read API and search page."""
+    import uvicorn
+
+    from citata.web import app as web_app
+
+    uvicorn.run(web_app(), host=host, port=port)
+
+
+def main() -> None:
+    app()
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    main()
