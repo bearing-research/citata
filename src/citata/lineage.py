@@ -9,9 +9,9 @@ the old 第十条 is now 第十一条, and the new 第十条 is another article.
    Only these and (1) are the same article for links (`kb_related`); the database query there applies the same
    two rules (`TWINS_SQL`).
 3. What is left, by similar but not equal text (the share of character pairs two wordings have in common, at
-   least `SIMILAR`): first under the same path (changed in place), then across paths, most similar first (moved
-   and reworded). Wording that occurs more than once in
-   a version is not paired by (2) or (3): which copy is which cannot be told.
+   least `SIMILAR`), most similar first, the same path winning a tie: changed in place where the path is the
+   same, moved and reworded where it is not. Wording that occurs more than once in a version is not paired by
+   (2) or (3): which copy is which cannot be told.
 4. What is still left under the same path in both, where the numbering has not shifted around it (the nearest
    paired article before it and the nearest after it kept their numbers): changed, rewritten beyond recognition
    in its place. Where the numbering shifts after it but held before it, the two must still share a quarter of
@@ -130,13 +130,9 @@ def match(old: list[dict], new: list[dict], similar: float = SIMILAR) -> Matchin
     def single(r: dict) -> bool:
         return old_count[r["wording_hash"]] <= 1 and len(new_at.get(r["wording_hash"], ())) <= 1
 
-    for r in old:  # same number, similar text: no need to look further (and most amendments end here)
-        q = new_by.get(r["path"])
-        if r["path"] in pairs or q is None or q["path"] in taken or not (single(r) and single(q)):
-            continue
-        g, h = _grams(wording(r)), _grams(wording(q))
-        if _score(g, sum(g.values()), h, sum(h.values())) >= similar:
-            pair(r["path"], r["path"], True, 3)
+    # Every remaining old article against every remaining new one, most similar first; at equal similarity the
+    # same number wins. The same number is not tried first: after a renumbering, a neighbour that shares
+    # boilerplate can pass the bar under the old number while the article itself sits one number on.
     rest_old = [r for r in old if r["path"] not in pairs and single(r)]
     rest_new = [r for r in new if r["path"] not in taken and single(r)]
     grams_new = [(r, g, sum(g.values())) for r in rest_new for g in (_grams(wording(r)),)]
