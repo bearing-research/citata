@@ -11,7 +11,8 @@ import psycopg
 from psycopg.rows import dict_row
 
 SCHEMA_DIR = Path(__file__).resolve().parents[2] / "schema"
-SCHEMA_FILES = ("01_kb.sql", "02_search.sql")
+# Run in this order; pg_search.sql is optional and comes last. selftest.sql only runs in tests.
+SCHEMA_FILES = ("kb.sql", "search.sql")
 
 
 def connect(dsn: str | None = None, autocommit: bool = True) -> psycopg.Connection[Any]:
@@ -23,5 +24,5 @@ def connect(dsn: str | None = None, autocommit: bool = True) -> psycopg.Connecti
 def install_schema(conn: psycopg.Connection[Any], schema_dir: Path = SCHEMA_DIR, pg_search: bool = False) -> None:
     """Create the kb schema in an empty database (the same files `psql -f` would run). With pg_search, also the
     optional ParadeDB index (needs the extension on the server)."""
-    for name in SCHEMA_FILES + (("03_pg_search.sql",) if pg_search else ()):
+    for name in SCHEMA_FILES + (("pg_search.sql",) if pg_search else ()):
         conn.execute((schema_dir / name).read_text())  # ty: ignore[no-matching-overload]

@@ -1,5 +1,5 @@
--- Self-test of the controls in 01_kb.sql. Run on a database that holds only the schema:
---   psql -v ON_ERROR_STOP=1 -d <db> -f schema/01_kb.sql -f schema/90_selftest.sql
+-- Self-test of the controls in kb.sql. Run on a database that holds only the schema:
+--   psql -v ON_ERROR_STOP=1 -d <db> -f schema/kb.sql -f schema/selftest.sql
 -- Everything happens in one transaction that is rolled back. The texts are invented for the test.
 
 BEGIN;

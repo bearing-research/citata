@@ -21,7 +21,7 @@ These come from the owner (9 December 2026). Do not relax them.
 3. **No model calls when the service is queried.** Search is fetch by citation and full-text. This is a guide, not a hard rule, and it does not cover loading: the loading pipeline may use a model (OCR on scans, for example). Adding a query-time model call, such as embeddings, is the owner's decision.
 4. **Corpora are data, not code.** Nothing in the schema, the tools or the search names a particular corpus. A new body of text is a row in `kb.corpus` and, if its numbering is new, a splitter profile.
 5. **One deployment per organisation.** Reuse the code; never put two organisations' content in one database.
-6. **Versions and provisions are append-only.** A citation key must resolve to the same words forever. The database enforces this (`schema/01_kb.sql`); do not weaken those triggers.
+6. **Versions and provisions are append-only.** A citation key must resolve to the same words forever. The database enforces this (`schema/kb.sql`); do not weaken those triggers.
 7. **Infrastructure is PostgreSQL 18 and an object store.** No cloud vendor's proprietary services.
 8. **Be exact about what has been shown.** How accurately documents split into provisions has not been measured. Mark unverified claims as unverified.
 
@@ -29,10 +29,10 @@ These come from the owner (9 December 2026). Do not relax them.
 
 | Path | Contents |
 |---|---|
-| `schema/01_kb.sql` | The content model: corpus, work, version, provision, asset, synonym, relation, external link, access log, with the append-only and confirmation controls |
-| `schema/90_selftest.sql` | Self-test of those controls; run it after any schema change |
-| `schema/02_search.sql` | The built-in full-text index (`kb.search_doc`): derived data, rebuildable, not append-only |
-| `schema/03_pg_search.sql` | Optional ParadeDB pg_search BM25 index (`kb.search_text`, jieba) for corpora whose tokenizer is `jieba`; only where the extension is installed (`citata init --pg-search`). Tested in CI on ParadeDB 0.27.2 |
+| `schema/kb.sql` | The content model: corpus, work, version, provision, asset, synonym, relation, external link, access log, with the append-only and confirmation controls |
+| `schema/selftest.sql` | Self-test of the controls in `kb.sql`; run it after any schema change |
+| `schema/search.sql` | The built-in full-text index (`kb.search_doc`): derived data, rebuildable, not append-only |
+| `schema/pg_search.sql` | Optional ParadeDB pg_search BM25 index (`kb.search_text`, jieba) for corpora whose tokenizer is `jieba`; only where the extension is installed (`citata init --pg-search`). Tested in CI on ParadeDB 0.27.2 |
 | `src/citata/split/` | Splitter profiles (`legal_zh`, `decimal`, `headings`), the general checks every split must pass, and each profile's own checks and pinpoint (款, 项, numbered items) |
 | `src/citata/cite.py` | Citation parser: `KEY@DATE#PATH`, `KEY#PATH`, `《title》第十条第二款`, `title第18条`, `KEY 5.3.2` |
 | `src/citata/tokenize.py`, `search.py` | Search backends, chosen by the corpus's tokenizer: built-in (`cjk_bigram`, `simple`: tokens made in Python, tsvector, `ts_rank_cd`) and pg_search (`jieba`: BM25 in the database). The only modules that know how search is stored |
@@ -52,7 +52,7 @@ uv run pre-commit install           # once: lint on every commit
 uv run pre-commit run --all-files   # every check: ruff check and format, ty, file hygiene
 uv run pytest                       # makes and drops its own databases, including the schema self-test
 createdb citata_selftest
-psql -v ON_ERROR_STOP=1 -d citata_selftest -f schema/01_kb.sql -f schema/02_search.sql -f schema/90_selftest.sql
+psql -v ON_ERROR_STOP=1 -d citata_selftest -f schema/kb.sql -f schema/search.sql -f schema/selftest.sql
 ```
 
 The command line is `uv run citata --help`; the README has a walk-through. CI runs the suite on PostgreSQL 18 (plain, and ParadeDB's image). Development containers may only have PostgreSQL 16, which also passes; the pg_search tests need ParadeDB, so CI is where they run.
@@ -65,7 +65,8 @@ The command line is `uv run citata --help`; the README has a walk-through. CI ru
 - The MCP SDK is 2.x (`mcp.server.mcpserver.MCPServer`; `FastMCP` is gone).
 - A new splitter profile goes in `src/citata/split/`, is registered in `get_profile`, has checks that fail on gaps and repeats, and has tests with a passing text and a failing one.
 - Connections are autocommit; writes that belong together use `conn.transaction()`.
-- Plain SQL, no ORM. A control that must hold even if application code is wrong goes in the database, then in `schema/90_selftest.sql`.
+- Schema files have no number prefixes; the order they run in is `SCHEMA_FILES` in `src/citata/db.py` (`kb.sql`, `search.sql`, then optionally `pg_search.sql`).
+- Plain SQL, no ORM. A control that must hold even if application code is wrong goes in the database, then in `schema/selftest.sql`.
 - Code comments, docstrings and these notes are in English. What a deployment's users read is in their language and belongs to configuration.
 
 ## Not yours to decide

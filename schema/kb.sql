@@ -4,7 +4,7 @@
 -- A version is the text of a work as issued or amended. A provision is one addressable piece of a version
 -- (an article, a paragraph, a numbered item): the unit that is searched and cited.
 --
--- Controls that hold even if application code is wrong (self-test: 90_selftest.sql):
+-- Controls that hold even if application code is wrong (self-test: selftest.sql):
 --   * provisions and assets are never changed or deleted;
 --   * provisions can only be added to a version that is not yet confirmed;
 --   * a version's identity and source never change, and it is never deleted;

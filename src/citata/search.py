@@ -1,9 +1,9 @@
 """Full-text search. The corpus's tokenizer picks the backend:
 
-    cjk_bigram, simple   built-in (`schema/02_search.sql`): tokens made in Python by `citata.tokenize`, stored as a
+    cjk_bigram, simple   built-in (`schema/search.sql`): tokens made in Python by `citata.tokenize`, stored as a
                          tsvector, ranked with ts_rank_cd. Needs nothing beyond PostgreSQL. Heading paths carry weight
                          A and body text weight D. Every word must match as a phrase.
-    jieba                ParadeDB pg_search (`schema/03_pg_search.sql`, optional): BM25 over heading path and body,
+    jieba                ParadeDB pg_search (`schema/pg_search.sql`, optional): BM25 over heading path and body,
                          tokenised by jieba inside the database. Every word must match (all of its jieba tokens, in
                          any order). Tested in CI on ParadeDB 0.27.2 (PostgreSQL 18).
 
@@ -20,7 +20,7 @@ from __future__ import annotations
 from citata.tokenize import TOKENIZERS, query_words, tsquery_literal, tsvector_literal
 
 WEIGHTS = "{0.1, 0.2, 0.4, 1.0}"  # D, C, B, A
-PG_SEARCH = ("jieba",)  # tokenizers served by the pg_search index; its field tokenizer is set in 03_pg_search.sql
+PG_SEARCH = ("jieba",)  # tokenizers served by the pg_search index; its field tokenizer is set in pg_search.sql
 # How a query word is cut for pg_search: whole words only, as ParadeDB advises for queries in search mode.
 PG_QUERY_CAST = "pdb.jieba('search_mode=false', 'chinese_convert=t2s')"
 
