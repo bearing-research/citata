@@ -11,7 +11,7 @@ Each document is a work with versions. Every version is split into addressable p
 
 ## Try it
 
-Needs [uv](https://docs.astral.sh/uv/) and PostgreSQL (18 is the target; tried on 16).
+Needs [uv](https://docs.astral.sh/uv/) and PostgreSQL 18 (CI runs on 18; 16 also works). Optional: ParadeDB pg_search for BM25 search of `jieba` corpora (`citata init --pg-search`).
 
 ```
 uv sync

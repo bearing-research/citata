@@ -5,7 +5,7 @@
                          A and body text weight D. Every word must match as a phrase.
     jieba                ParadeDB pg_search (`schema/03_pg_search.sql`, optional): BM25 over heading path and body,
                          tokenised by jieba inside the database. Every word must match (all of its jieba tokens, in
-                         any order). Written against ParadeDB's documentation; NOT YET RUN against the extension.
+                         any order). Tested in CI on ParadeDB 0.27.2 (PostgreSQL 18).
 
 Both apply the same filters (corpus, as_of, issuer, doc_type, work), widen each word with the corpus's synonyms, and
 return (provision_id, rank). Ranks from the two backends are on different scales; a search over corpora that use
