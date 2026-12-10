@@ -169,13 +169,36 @@ def test_verify_checks_asset_files(empty_db, store):
         assert r.missing == [(img, "DAM@2024-12-01#第一条 asset 1")]
 
 
-def test_storing_an_old_orphan_again_restarts_its_grace_period(empty_db, store):
+def test_an_orphan_a_load_is_about_to_name_is_not_removed(empty_db, store):
+    data = (TEXTS / "law_v1.txt").read_bytes()
+    h = objstore.put(data)  # left by a load that failed at commit
+    with connect(empty_db) as conn, connect(empty_db) as loading:
+        _add_law(conn)
+        with loading.transaction():  # a load of the same file, stored again, not yet committed
+            loading.execute("SELECT pg_advisory_xact_lock_shared(%s)", (objstore.lock_key(h),))
+            r = verify(conn, remove_orphans=True, grace=dt.timedelta(0))
+            assert r.orphans == [h] and r.removed == [] and objstore.has(h)
+        # Something names it after the references were read: the second look keeps it.
+        _load(conn)
+        from citata.verify import _remove_if_unnamed
+
+        assert not _remove_if_unnamed(conn, h) and objstore.has(h)
+
+
+def test_a_load_takes_the_objects_lock(empty_db, store, monkeypatch):
+    seen = []
+    real_put = objstore.put
+
+    def put(data):
+        with connect(empty_db) as other:  # verify, at the moment the load stores its file
+            row = other.execute(
+                "SELECT pg_try_advisory_lock(%s) AS got", (objstore.lock_key(objstore.hash_of(data)),)
+            ).fetchone()
+            seen.append(row["got"] if row else None)
+        return real_put(data)
+
     with connect(empty_db) as conn:
         _add_law(conn)
-        data = (TEXTS / "law_v1.txt").read_bytes()
-        h = objstore.put(data)  # left by a load that failed at commit, long ago
-        old = objstore.path_of(h).stat().st_mtime - 86400
-        os.utime(objstore.path_of(h), (old, old))
-        objstore.put(data)  # a new load of the same file, its transaction still open
-        r = verify(conn, remove_orphans=True)
-        assert r.orphans == [h] and r.removed == [] and objstore.has(h)
+        monkeypatch.setattr(objstore, "put", put)
+        _load(conn)
+    assert seen == [False]

@@ -73,3 +73,8 @@ def test_only_legal_components_are_rewritten():
     ]:
         c = parse(ref)
         assert c is not None and c.path == path and c.strict
+
+
+@pytest.mark.parametrize("ref", ["第0条", "DAM#第00款", "《法》第0条", "某某法第0条", "DAM#第100000000条"])
+def test_numbers_no_article_has_do_not_crash(ref):
+    parse(ref)  # parses or not, but never raises

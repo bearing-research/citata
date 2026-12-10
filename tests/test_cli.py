@@ -201,3 +201,18 @@ def test_verify_reports_a_missing_file(dsn, tmp_path, monkeypatch):
         path.unlink()
     r = run("verify", code=1)
     assert "missing:" in r.output and "(DAM@2024-12-01)" in r.output
+
+
+def test_a_damaged_stored_copy_refuses_the_load(dsn, tmp_path, monkeypatch):
+    monkeypatch.setenv("CITATA_OBJECTS", str(tmp_path / "objects"))
+    run("init")
+    run(
+        "corpus", "add", "law", "--title", "T", "--language", "zh", "--tokenizer", "cjk_bigram", "--profile", "legal_zh"
+    )
+    h = objstore.put((TEXTS / "law_v1.txt").read_bytes())
+    p = objstore.path_of(h)
+    p.chmod(0o644)
+    p.write_bytes(b"damaged")
+    base = ("--corpus", "law", "--work", "DAM", "--title", "T", "--version-date", "2024-12-01")
+    r = run("load", TEXTS / "law_v1.txt", *base, code=2)
+    assert "refused by the object store" in r.output and "Traceback" not in r.output

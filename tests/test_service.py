@@ -65,6 +65,10 @@ def test_search_filters_and_corpus(svc):
 def test_search_finds_a_citation_first(svc):
     hits = svc().kb_search("《示例档案管理办法》第3条")["hits"]
     assert hits[0]["citation"] == "DAM@2024-12-01#第三条" and hits[0]["match"] == "citation"
+    # The filters apply to a citation hit too.
+    hits = svc().kb_search("DAM#第三条", filters={"work": "WH1"})["hits"]
+    assert all(h["match"] != "citation" for h in hits)
+    assert svc().kb_search("DAM#第三条", filters={"work": "DAM"})["hits"][0]["match"] == "citation"
 
 
 def test_english_corpus_without_dates(svc):
@@ -153,6 +157,11 @@ def test_check_quote(svc):
     assert s.check_quote("DAM@2024-12-01#第四条", "三十日", dt.date(2026, 8, 1))["in_force_on"] is False
     assert s.check_quote("DAM#第三条", "不存在", None)["quote_found"] is False
     assert s.check_quote("DAM#第九十条", None, None)["resolves"] is False
+    # Without a version date, `on` picks the version: the one in force that day, not on the session's date.
+    later = svc(dt.date(2026, 8, 1))
+    r = later.check_quote("DAM#第四条", "三十日", dt.date(2025, 6, 1))
+    assert r["citation"] == "DAM@2024-12-01#第四条" and r["in_force_on"] and r["quote_found"]
+    assert later.check_quote("DAM#第四条", None, None)["citation"] == "DAM@2026-05-01#第四条"
 
 
 def test_access_log(svc):

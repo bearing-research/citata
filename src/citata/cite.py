@@ -51,9 +51,18 @@ class Citation:
         return out
 
 
+def _cn(digits: str) -> str:
+    """Arabic digits as a Chinese numeral; digits no article can have (0, or past 99 999 999) stay as they are,
+    so the reference simply finds nothing."""
+    try:
+        return int2cn(int(digits))
+    except ValueError:
+        return digits
+
+
 def _arabic_articles(s: str) -> str:
-    s = re.sub(r"第(\d+)(条|款|项|章|节)", lambda m: f"第{int2cn(int(m.group(1)))}{m.group(2)}", s)
-    return re.sub(r"条之(\d+)", lambda m: f"条之{int2cn(int(m.group(1)))}", s)
+    s = re.sub(r"第(\d+)(条|款|项|章|节)", lambda m: f"第{_cn(m.group(1))}{m.group(2)}", s)
+    return re.sub(r"条之(\d+)", lambda m: f"条之{_cn(m.group(1))}", s)
 
 
 def _legal_path(s: str) -> list[str] | None:

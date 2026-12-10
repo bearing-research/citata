@@ -45,7 +45,7 @@ def put(data: bytes) -> str:
     h = hash_of(data)
     p = path_of(h)
     if p.exists():
-        _reuse(h)
+        get(h)
         return h
     p.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=p.parent, prefix=f".{h[2:10]}.", suffix=TMP_SUFFIX)
@@ -58,17 +58,16 @@ def put(data: bytes) -> str:
         try:
             os.link(tmp, p)
         except FileExistsError:
-            _reuse(h)  # another process stored it first
+            get(h)  # another process stored it first
     finally:
         os.unlink(tmp)
     return h
 
 
-def _reuse(h: str) -> None:
-    """Check a stored copy and touch it. The new time restarts the grace period of `verify --remove-orphans`, so
-    a file left orphaned long ago is not removed while a load that has just stored it again is still open."""
-    get(h)
-    os.utime(path_of(h))
+def lock_key(h: str) -> int:
+    """The PostgreSQL advisory lock key for an object: a load holds it shared until it commits, and
+    `verify --remove-orphans` must take it exclusively before deleting the object."""
+    return int(h[:15], 16)
 
 
 def get(h: str) -> bytes:
@@ -103,5 +102,6 @@ def leftovers() -> Iterator[Path]:
 
 
 def remove(h: str) -> None:
-    """Delete an object. Only `citata verify --remove-orphans` calls this, for objects nothing refers to."""
+    """Delete an object. Only `citata verify --remove-orphans` calls this, for objects nothing refers to, holding
+    the object's advisory lock (`lock_key`)."""
     path_of(h).unlink()

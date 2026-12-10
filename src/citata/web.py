@@ -314,7 +314,7 @@ def app() -> FastAPI:
             media_type=media,
             headers={
                 "ETag": f'"{f["hash"]}"',
-                "Content-Disposition": f"inline; filename*=UTF-8''{quote(f['filename'])}",
+                "Content-Disposition": f"inline; filename*=UTF-8''{quote(f['filename'], safe='')}",
                 "X-Content-Type-Options": "nosniff",
             },
         )

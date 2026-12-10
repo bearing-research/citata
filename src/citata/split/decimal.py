@@ -153,7 +153,10 @@ class DecimalProfile:
         m = RE_PIN.match(parts[0])
         if not m:
             return None
-        n = cn2int(m.group(1))
+        try:
+            n = cn2int(m.group(1))
+        except ValueError:
+            return None
         items: dict[int, str] = {}
         for ln in body.splitlines()[1:]:
             mi = RE_ITEM.match(ln)

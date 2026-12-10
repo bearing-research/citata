@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import datetime as dt
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from psycopg.types.json import Jsonb
 
@@ -166,7 +166,7 @@ class Service:
         if parse(query) is not None:
             try:
                 work, v, p, pin = self.resolve(query)
-                if p is not None and work["corpus_key"] in targets:
+                if p is not None and work["corpus_key"] in targets and _passes(work, filters):
                     exact = p["provision_id"]
                     hits.append(self._hit(p["provision_id"], None, match="citation"))
             except NotFound:
@@ -378,9 +378,14 @@ class Service:
         }
 
     def check_quote(self, ref: str, quote: str | None, on: dt.date | None) -> dict:
-        """For other systems: does the reference resolve, does the quote occur in it, was it in force on a day."""
+        """For other systems: does the reference resolve, does the quote occur in it, was it in force on a day.
+        A reference without a version date is resolved for `on` when it is given (the version in force that day),
+        else for the session's date."""
+        c = parse(ref)
+        undated = on is not None and not (c and c.version_date)
+        resolver = Service(self.conn, replace(self.s, as_of=on)) if undated else self
         try:
-            work, v, p, pin = self.resolve(ref)
+            work, v, p, pin = resolver.resolve(ref)
         except NotFound as e:
             self.log("check", {"ref": ref, "resolves": False})
             return {"resolves": False, "problem": str(e)}
@@ -396,6 +401,14 @@ class Service:
             )
         self.log("check", {"ref": ref, **{k: out[k] for k in out if k != "citation"}})
         return out
+
+
+def _passes(work: dict, filters: dict) -> bool:
+    """The search filters, applied to the work of a hit found by citation rather than by the index."""
+    return all(
+        not filters.get(k) or work.get(col) == filters[k]
+        for k, col in (("issuer", "issuer"), ("doc_type", "doc_type"), ("work", "cite_key"))
+    )
 
 
 def _squash(s: str) -> str:

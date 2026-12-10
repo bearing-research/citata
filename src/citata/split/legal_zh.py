@@ -48,9 +48,10 @@ def _article(line: str):
         return None
     try:
         n, sub = cn2int(m.group(2)), (cn2int(m.group(3)) if m.group(3) else 0)
-    except ValueError:
+        path = f"第{int2cn(n)}条" + (f"之{int2cn(sub)}" if sub else "")
+    except ValueError:  # not a numeral, or one no article has (第0条): body text, which the checks then see
         return None
-    return f"第{int2cn(n)}条" + (f"之{int2cn(sub)}" if sub else ""), n, sub, m.group(1)
+    return path, n, sub, m.group(1)
 
 
 class LegalZhProfile:
@@ -160,7 +161,11 @@ class LegalZhProfile:
             m = RE_PIN.match(part)
             if not m:
                 return None
-            n, kind = cn2int(m.group(1)), m.group(2)
+            try:
+                n = cn2int(m.group(1))
+            except ValueError:  # 第万款: not a numeral
+                return None
+            kind = m.group(2)
             if kind == "款":
                 if not 1 <= n <= len(kuan):
                     return None

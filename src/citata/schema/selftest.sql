@@ -1,5 +1,6 @@
 -- Self-test of the controls in kb.sql. Run on a database that holds only the schema:
---   psql -v ON_ERROR_STOP=1 -d <db> -f schema/kb.sql -f schema/selftest.sql
+--   psql -v ON_ERROR_STOP=1 -d <db> -f src/citata/schema/kb.sql -f src/citata/schema/search.sql \
+--        -f src/citata/schema/selftest.sql
 -- Everything happens in one transaction that is rolled back. The texts are invented for the test.
 
 BEGIN;

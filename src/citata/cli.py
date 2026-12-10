@@ -17,7 +17,7 @@ from typing import Annotated
 import psycopg
 import typer
 
-from citata import load
+from citata import load, objstore
 from citata.db import connect, install_schema
 from citata.split import split
 
@@ -73,6 +73,9 @@ def _refusals() -> Generator[None, None, None]:
         raise typer.Exit(2) from None
     except KeyError as e:  # an unknown splitter profile
         typer.echo(f"refused: {e.args[0]}", err=True)
+        raise typer.Exit(2) from None
+    except (objstore.ObjectError, OSError) as e:  # the object store: a damaged copy, no space, no permission
+        typer.echo(f"refused by the object store: {e}", err=True)
         raise typer.Exit(2) from None
 
 

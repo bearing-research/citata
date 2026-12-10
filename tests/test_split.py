@@ -170,3 +170,11 @@ def test_decimal_list_item_is_not_taken_for_the_next_chapter():
     assert [p.path for p in r.provisions] == ["1.0.1", "1.0.2", "2.0.1"]
     assert "3 声像档案" in r.provisions[1].body
     assert r.provisions[2].heading_path == "2 术语"
+
+
+def test_pinpoints_that_are_not_numerals_find_nothing():
+    body = "第十条　甲。\n乙。\n"
+    assert get_profile("legal_zh").pinpoint(body, ["第万款"]) is None
+    assert get_profile("legal_zh").pinpoint(body, ["第二款"]) == "乙。"
+    r = split("第0条　零。\n第1条　一。\n", "legal_zh")
+    assert [p.path for p in r.provisions] == ["第一条"] and r.provisions[0].number == "第1条"

@@ -71,11 +71,15 @@ def read_text(path: Path) -> tuple[bytes, str]:
         raise LoadRefused(f"{path.name} is not UTF-8") from e
 
 
-def check_file(conn, corpus: str, path: Path) -> SplitResult:
-    row = conn.execute("SELECT splitter_profile FROM kb.corpus WHERE corpus_key = %s", (corpus,)).fetchone()
+def _corpus(conn, corpus: str) -> dict:
+    row = conn.execute("SELECT * FROM kb.corpus WHERE corpus_key = %s", (corpus,)).fetchone()
     if row is None:
         raise LoadRefused(f"no corpus {corpus!r}")
-    return split(read_text(path)[1], row["splitter_profile"])
+    return row
+
+
+def check_file(conn, corpus: str, path: Path) -> SplitResult:
+    return split(read_text(path)[1], _corpus(conn, corpus)["splitter_profile"])
 
 
 def load_version(
@@ -95,8 +99,10 @@ def load_version(
     doc_number: str | None = None,
     attrs: dict | None = None,
 ) -> tuple[int, SplitResult]:
-    data, _ = read_text(path)
-    result = check_file(conn, corpus, path)
+    # One read: the bytes that are hashed and stored are the bytes that are split.
+    data, text = read_text(path)
+    c = _corpus(conn, corpus)
+    result = split(text, c["splitter_profile"])
     if not result.ok:
         raise LoadRefused(f"{path.name} failed the checks of profile {result.profile}", result.problems)
 
@@ -139,12 +145,13 @@ def load_version(
                 (v["version_id"], s.path, i, s.heading_path, s.number, s.body, s.body_hash, _json(s.attrs)),
             )
         index_version(conn.cursor(), v["version_id"])
-        c = conn.execute("SELECT tokenizer FROM kb.corpus WHERE corpus_key = %s", (corpus,)).fetchone()
-        assert c is not None  # check_file has found the corpus
         for s in result.provisions:
             why = phrase_limit(c["tokenizer"], s.heading_path, s.body)
             if why:
                 result.warnings.append(f"{s.path}: search will miss some phrases: {why}")
+        h = objstore.hash_of(data)
+        # Held until commit: `verify --remove-orphans` will not delete this file while the load is open.
+        conn.execute("SELECT pg_advisory_xact_lock_shared(%s)", (objstore.lock_key(h),))
         objstore.put(data)
     return v["version_id"], result
 
