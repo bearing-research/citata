@@ -1,0 +1,115 @@
+from pathlib import Path
+
+import pytest
+
+from citata.numerals import cn2int, int2cn
+from citata.split import get_profile, split
+
+TEXTS = Path(__file__).parent / "texts"
+
+
+def read(name):
+    return (TEXTS / name).read_text()
+
+
+@pytest.mark.parametrize("n,s", [(1, "一"), (10, "十"), (11, "十一"), (20, "二十"), (105, "一百零五"),
+                                 (110, "一百一十"), (1001, "一千零一"), (1260, "一千二百六十"), (10010, "一万零一十")])
+def test_numerals_round_trip(n, s):
+    assert int2cn(n) == s
+    assert cn2int(s) == n
+
+
+def test_numeral_variants():
+    assert cn2int("两百") == 200
+    assert cn2int("〇") == 0
+    with pytest.raises(ValueError):
+        cn2int("十x")
+
+
+def test_legal_profile_passes_and_rejoins():
+    text = read("law_v1.txt")
+    r = split(text, "legal_zh")
+    assert r.ok, r.problems
+    assert [p.path for p in r.provisions] == ["第一条", "第二条", "第三条", "第四条", "第五条", "第六条", "第六条之一", "第七条"]
+    assert "".join(s.raw for s in r.segments) == text
+    p4 = r.provisions[3]
+    assert p4.heading_path == "第二章 档案的收集 / 第一节 一般规定"
+    assert r.provisions[0].heading_path == "第一章 总 则"
+
+
+def test_legal_profile_without_toc():
+    assert split(read("law_v2.txt"), "legal_zh").ok
+
+
+def test_legal_profile_reports_gaps_repeats_and_toc():
+    r = split(read("law_broken.txt"), "legal_zh")
+    joined = "\n".join(r.problems)
+    assert "expected 2" in joined
+    assert "occurs twice" in joined
+    assert "table of contents" in joined
+
+
+def test_legal_profile_reports_heading_gap():
+    text = "第一章　总则\n第一条　甲。\n第三章　附则\n第二条　乙。\n"
+    assert any("heading 第三章" in p for p in split(text, "legal_zh").problems)
+
+
+def test_article_reference_at_line_start_is_not_an_article():
+    text = "第一条　甲。\n第一条规定的事项，另行规定。\n第二条　乙。\n"
+    r = split(text, "legal_zh")
+    assert r.ok, r.problems
+    assert len(r.provisions) == 2
+    assert "另行规定" in r.provisions[0].body
+
+
+def test_windows_line_ends_and_bom():
+    r = split("﻿第一条　甲。\r\n第二条　乙。\r\n", "legal_zh")
+    assert r.ok and len(r.provisions) == 2
+
+
+def test_legal_pinpoint():
+    body = split(read("law_v1.txt"), "legal_zh").provisions[2].body
+    pp = get_profile("legal_zh").pinpoint
+    assert pp(body, ["第一款"]) == "档案工作实行统一管理、分级负责的原则。"
+    assert (pp(body, ["第二款"]) or "").startswith("档案管理人员应当具备下列条件：\n（一）")
+    assert pp(body, ["第二款", "第二项"]) == "（二）遵守保密纪律；"
+    assert pp(body, ["第三项"]) == "（三）具有相应的专业能力。"
+    assert pp(body, ["第三款"]) == "单位负责人对本单位档案的真实性负责。"
+    assert pp(body, ["第四款"]) is None
+
+
+def test_decimal_profile():
+    r = split(read("standard.txt"), "decimal")
+    assert r.ok, r.problems
+    assert [p.path for p in r.provisions] == ["1.0.1", "1.0.2", "2.0.1", "3.1.1", "3.1.2", "3.2.1", "A.0.1"]
+    p = r.provisions[4]
+    assert p.heading_path == "3 基本规定 / 3.1 一般规定"
+    assert "3 应设置不少于2个安全出口" in p.body          # numbered items stay inside the clause
+    assert get_profile("decimal").pinpoint(p.body, ["第2款"]) == "2 货架之间的距离不应小于1.2m；"
+
+
+def test_decimal_profile_reports_gap():
+    text = "1 总则\n1.0.1 甲。\n1.0.3 丙。\n"
+    assert any("expected 1..2" in p for p in split(text, "decimal").problems)
+
+
+def test_headings_profile():
+    text = read("paper.md")
+    r = split(text, "headings")
+    assert r.ok, r.problems
+    assert [p.path for p in r.provisions] == ["Introduction", "Methods", "Methods/Sample", "Methods/Sample~2", "Results"]
+    assert "not a heading" in r.provisions[-1].body
+    assert "".join(s.raw for s in r.segments) == text
+
+
+def test_headings_profile_reports_jump():
+    assert split("# A\n\n### C\n", "headings").problems
+
+
+def test_no_provisions_is_a_problem():
+    assert "no provisions found" in split("只是一段文字。\n", "legal_zh").problems
+
+
+def test_unknown_profile():
+    with pytest.raises(KeyError):
+        split("x", "nope")

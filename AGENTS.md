@@ -10,7 +10,7 @@ The design is `docs/design.md`.
 
 This repository is public and the tool is general. Keep it that way: nothing about a particular organisation, its people, its systems or its plans belongs here. A deployment's corpora, sources and settings live with that deployment.
 
-Nothing is built yet beyond the database schema. Nothing has run on real documents.
+Phase 1 is built: splitter profiles with their checks, the citation parser, built-in full-text search, the four MCP tools, the read API and the search page. It has run only on short texts written for the tests. Nothing has run on real documents.
 
 ## Rules
 
@@ -32,21 +32,36 @@ These come from the owner (9 December 2026). Do not relax them.
 | `docs/design.md` | The design |
 | `schema/01_kb.sql` | The content model: corpus, work, version, provision, asset, synonym, relation, external link, access log, with the append-only and confirmation controls |
 | `schema/90_selftest.sql` | Self-test of those controls; run it after any schema change |
-| `src/citata/` | The package (empty so far) |
-| `tests/` | Tests (none so far) |
+| `schema/02_search.sql` | The built-in full-text index (`kb.search_doc`): derived data, rebuildable, not append-only |
+| `src/citata/split/` | Splitter profiles (`legal_zh`, `decimal`, `headings`), the general checks every split must pass, and each profile's own checks and pinpoint (款, 项, numbered items) |
+| `src/citata/cite.py` | Citation parser: `KEY@DATE#PATH`, `KEY#PATH`, `《title》第十条第二款`, `title第18条`, `KEY 5.3.2` |
+| `src/citata/tokenize.py`, `search.py` | Built-in search: tokenisers (`cjk_bigram`, `simple`) run in Python for index and query alike, tsvector/tsquery literals, ranking with `ts_rank_cd`. The only modules that know how search is stored |
+| `src/citata/load.py` | Corpus, load (refused unless the file passes its profile's checks), confirm (ends the replaced version), end, relations, synonyms, reindex |
+| `src/citata/service.py` | The four tools (`kb_search`, `kb_get`, `kb_versions`, `kb_related`) and the quote check, over a `Session` (person, groups, session id, `as_of`); read rules and the access log |
+| `src/citata/mcp_server.py`, `web.py`, `cli.py` | MCP server (stdio, MCP Python SDK 2.x), read API and search page (Starlette), command line |
+| `src/citata/objstore.py` | Original files by SHA-256 in a directory, written once |
+| `tests/` | Tests; `tests/texts/` holds the texts written for them |
 
 ## Commands
 
 ```
+uv sync
+uv run pytest            # makes and drops its own databases, including the schema self-test
+uv run ruff check .
+uv run ty check
 createdb citata_selftest
-psql -v ON_ERROR_STOP=1 -d citata_selftest -f schema/01_kb.sql -f schema/90_selftest.sql
+psql -v ON_ERROR_STOP=1 -d citata_selftest -f schema/01_kb.sql -f schema/02_search.sql -f schema/90_selftest.sql
 ```
 
-The schema and self-test were run on PostgreSQL 16 only (the one available where they were written). PostgreSQL 18 is the target and has not been tried.
+The command line is `uv run citata --help`; the README has a walk-through. Everything was run on PostgreSQL 16 only (the one available where it was written). PostgreSQL 18 is the target and has not been tried.
 
 ## Conventions
 
-- Python is managed with uv; dependencies in `pyproject.toml`, pinned in `uv.lock` once there are any.
+- Python is managed with uv; dependencies in `pyproject.toml`, pinned in `uv.lock`. The build backend is `uv_build`. Development tools (pytest, ruff, ty, httpx) are in the `dev` group. `.python-version` is 3.14; the code supports 3.10+.
+- `ruff check .` and `ty check` must pass. Absolute imports only.
+- The MCP SDK is 2.x (`mcp.server.mcpserver.MCPServer`; `FastMCP` is gone).
+- A new splitter profile goes in `src/citata/split/`, is registered in `get_profile`, has checks that fail on gaps and repeats, and has tests with a passing text and a failing one.
+- Connections are autocommit; writes that belong together use `conn.transaction()`.
 - Plain SQL, no ORM. A control that must hold even if application code is wrong goes in the database, then in `schema/90_selftest.sql`.
 - Code comments, docstrings and these notes are in English. What a deployment's users read is in their language and belongs to configuration.
 
@@ -61,4 +76,13 @@ Ask the owner.
 
 ## Where the work stands
 
-Next, in the order of the design's plan: splitter profiles (legal numbering, standards, plain headings) with their self-checks, tried on real public documents; the citation parser; full-text search; the four tools, the read API and the search page.
+Built (phase 1, 10 December 2026), tested only on texts written for the tests:
+
+- Splitter profiles `legal_zh` (编/分编/章/节 headings, 条 provisions, 款/项 pinpoints; checks: articles 1..N with 之一 allowed, headings numbered within their parent, table of contents matches the body), `decimal` (3 / 3.1 / 3.1.2, 1.0.1, appendices A.0.1; numbered list items stay in their clause) and `headings` (Markdown; paths are heading chains). Every split must rejoin to the source exactly.
+- Loading text and Markdown files only. Word, HTML and PDF must be converted first; that step is not built.
+- Search is the built-in fallback, not ParadeDB: a dictionary-free CJK bigram tokeniser in Python, phrase queries, every word required, synonyms widen a word, ranking by `ts_rank_cd` with heading paths weighted up. `pg_jieba` and `zhparser` are not used either. Quality is unmeasured.
+- The read API trusts `X-Remote-User` and `X-Remote-Groups` from a signing-in proxy; there is no sign-in of its own.
+
+Not built: release numbers on publish, the publish endpoint, the ParadeDB backend, asset extraction, notifying owners of external links when a provision changes, correcting a confirmed version's dates, an S3 object store, connection pooling.
+
+Next: try the profiles on real public documents (needs an environment that can reach the issuers' sites), then the design's measurement step.

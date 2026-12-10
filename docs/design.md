@@ -1,6 +1,6 @@
 # citata: design
 
-Status, 9 December 2026: design and database schema only. Statements below that have not been tried are marked as such.
+Status, 10 December 2026: phase 1 is built (splitters, citation parser, built-in full-text search, the four tools, read API, search page) and tested on short texts written for the tests. Nothing has run on real documents. Statements below that have not been tried are marked as such.
 
 ## Summary
 
@@ -106,7 +106,8 @@ Checked 9 December 2026.
 | --- | --- | --- | --- |
 | Storage | PostgreSQL 18 | PostgreSQL licence | The schema has been run on PostgreSQL 16 only so far |
 | Chinese full-text search | [ParadeDB pg\_search](https://www.paradedb.com/docs/reference/tokenizers/available-tokenizers/jieba) with the jieba tokeniser | [AGPL-3.0](https://paradedb.com/blog/agpl), commercial licence available | BM25 ranking inside PostgreSQL. Read its terms before deploying. Fallback: built-in full-text search with `pg_jieba` or `zhparser` (weaker ranking, permissive licences). Search sits behind one interface so the switch stays small. Not integrated yet |
-| Tool server | [MCP Python SDK](https://pypi.org/project/mcp) | MIT | Python 3.10+ |
+| Tool server | [MCP Python SDK](https://pypi.org/project/mcp) 2.x | MIT | Python 3.10+. Stdio transport |
+| Read API and search page | Starlette, served by uvicorn | BSD-3-Clause | No scripts from a CDN |
 | Office files and difficult PDF layouts | [Docling](https://github.com/docling-project/docling) | MIT | Used at load time only |
 | Scans | A document-parsing model such as PaddleOCR-VL | Apache-2.0 | Offline, at load time, proofread. Needs a GPU |
 | Vector search, deferred | pgvector | PostgreSQL licence | Only if the answer key shows full-text misses |
@@ -139,5 +140,6 @@ How well the model fits depends on the text. Regulations, standards and codes fi
 
 - How accurately documents split into provisions.
 - How good full-text search is without vectors, for any corpus.
-- The schema on PostgreSQL 18, and the full-text index (not written yet).
+- The schema and the code on PostgreSQL 18 (run on 16 only).
+- ParadeDB pg_search. What is built is the fallback: tokens made in Python (CJK bigrams, or words for languages written with spaces) stored as a tsvector in `kb.search_doc`, phrase queries, ranking by `ts_rank_cd`.
 - Table, figure and formula extraction.

@@ -1,0 +1,76 @@
+import asyncio
+import datetime as dt
+import json
+
+import pytest
+from starlette.testclient import TestClient
+
+from citata.mcp_server import build
+from citata.service import Session
+from citata.web import app
+
+
+@pytest.fixture
+def client(kb, monkeypatch):
+    monkeypatch.setenv("CITATA_DSN", kb)
+    monkeypatch.delenv("CITATA_DEV_PERSON", raising=False)
+    return TestClient(app())
+
+
+H = {"X-Remote-User": "reader"}
+
+
+def test_api_refuses_without_a_person(client):
+    assert client.get("/api/corpora").status_code == 401
+    assert client.get("/").status_code == 401
+
+
+def test_api(client):
+    assert {c["corpus_key"] for c in client.get("/api/corpora", headers=H).json()["corpora"]} == {"law", "std", "paper"}
+    r = client.get("/api/search", params={"q": "移交档案管理人员", "as_of": "2026-08-01"}, headers=H).json()
+    assert r["hits"][0]["citation"] == "DAM@2026-05-01#第四条"
+    r = client.get("/api/provision", params={"ref": "WH1#3.1.2第2款", "as_of": "2025-07-01"}, headers=H).json()
+    assert r["pinpoint"]["text"] == "2 货架之间的距离不应小于1.2m；"
+    assert client.get("/api/versions", params={"work": "DAM"}, headers=H).json()["versions"]
+    assert client.get("/api/related", params={"ref": "WH1#3.1.2", "as_of": "2025-07-01"}, headers=H).json()["relations"]
+    r = client.get("/api/check", params={"ref": "DAM@2024-12-01#第四条", "quote": "三十日内", "on": "2025-02-01"},
+                   headers=H).json()
+    assert r["quote_found"] and r["in_force_on"]
+    assert client.get("/api/provision", params={"ref": "DAM#第九十条"}, headers=H).status_code == 404
+    assert client.get("/api/search", headers=H).status_code == 400
+
+
+def test_groups_header(client):
+    h = {**H, "X-Remote-Groups": "staff, legal"}
+    assert "restricted" in {c["corpus_key"] for c in client.get("/api/corpora", headers=h).json()["corpora"]}
+
+
+def test_pages(client):
+    page = client.get("/", params={"q": "电子档案", "as_of": "2025-06-30"}, headers=H).text
+    assert "DAM@2024-12-01#第六条" in page and "<script" not in page
+    page = client.get("/p", params={"ref": "DAM@2024-12-01#第四条", "as_of": "2025-06-30"}, headers=H).text
+    assert "三十日内" in page and "2026-05-01" in page
+
+
+def test_page_escapes_the_query(client):
+    page = client.get("/", params={"q": "<script>alert(1)</script>"}, headers=H).text
+    assert "<script>alert" not in page
+
+
+def test_mcp_tools(kb):
+    server = build(Session(person="agent-user", as_of=dt.date(2025, 6, 30), session_id="sess"), kb)
+
+    async def go():
+        tools = {t.name: t for t in await server.list_tools()}
+        assert set(tools) == {"kb_search", "kb_get", "kb_versions", "kb_related"}
+        description = tools["kb_search"].description or ""
+        assert "law (Test regulations, zh)" in description
+        assert "restricted" not in description
+        assert "as_of" not in json.dumps(tools["kb_search"].input_schema)
+        res = await server.call_tool("kb_get", {"ref": "DAM#第六条之一"})
+        return res
+
+    res = asyncio.run(go())
+    data = res.structured_content or json.loads(res.content[0].text)
+    assert data["citation"] == "DAM@2024-12-01#第六条之一"
+    assert data["notice"].startswith("Text in")
