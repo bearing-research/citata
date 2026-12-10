@@ -141,9 +141,20 @@ def load_version(
         ).fetchone()
         for i, s in enumerate(result.provisions, 1):
             conn.execute(
-                """INSERT INTO kb.provision (version_id, path, ordinal, heading_path, number, body, body_hash, attrs)
-                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s)""",
-                (v["version_id"], s.path, i, s.heading_path, s.number, s.body, s.body_hash, _json(s.attrs)),
+                """INSERT INTO kb.provision
+                       (version_id, path, ordinal, heading_path, number, body, body_hash, wording_hash, attrs)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)""",
+                (
+                    v["version_id"],
+                    s.path,
+                    i,
+                    s.heading_path,
+                    s.number,
+                    s.body,
+                    s.body_hash,
+                    s.wording_hash,
+                    _json(s.attrs),
+                ),
             )
         index_version(conn.cursor(), v["version_id"])
         for s in result.provisions:

@@ -17,7 +17,7 @@ from dataclasses import dataclass, field, replace
 
 from psycopg.types.json import Jsonb
 
-from citata import objstore
+from citata import lineage, objstore
 from citata import search as fts
 from citata.cite import Citation, parse
 from citata.split import get_profile
@@ -168,6 +168,21 @@ class Service:
             "source_type": v["source_type"],
         }
 
+    def _rows(self, version_id: int) -> list[dict]:
+        return self.conn.execute(
+            "SELECT path, wording_hash, body FROM kb.provision WHERE version_id = %s ORDER BY ordinal", (version_id,)
+        ).fetchall()
+
+    @staticmethod
+    def _twin_args(work: dict, v: dict, p: dict) -> dict:
+        return {
+            "work": work["work_id"],
+            "pid": p["provision_id"],
+            "version": v["version_id"],
+            "path": p["path"],
+            "wording": p["wording_hash"],
+        }
+
     # ----------------------------------------------------------------------------------------------- tools
     def kb_search(self, query: str, corpus: str | None = None, filters: dict | None = None, limit: int = 10) -> dict:
         limit = max(1, min(int(limit), MAX_LIMIT))
@@ -276,18 +291,24 @@ class Service:
                 for r in rows
             ]
         newer = self.conn.execute(
-            """SELECT n.version_date, q.path, q.body_hash FROM kb.v_version_live n
-                 LEFT JOIN kb.provision q ON q.version_id = n.version_id AND q.path = %s
-                WHERE n.work_id = %s AND n.version_date > %s ORDER BY n.version_date DESC LIMIT 1""",
-            (p["path"], work["work_id"], v["version_date"]),
+            """SELECT version_id, version_date FROM kb.v_version_live
+                WHERE work_id = %s AND version_date > %s ORDER BY version_date DESC LIMIT 1""",
+            (work["work_id"], v["version_date"]),
         ).fetchone()
         if newer:
+            twin = self.conn.execute(
+                "SELECT * FROM (" + lineage.TWINS_SQL + ") t WHERE t.version_date = %(on)s",
+                {**self._twin_args(work, v, p), "on": newer["version_date"]},
+            ).fetchone()
+            if twin:
+                path, changed = twin["path"], False
+            else:  # the wording changed, or the article is gone: pair the two versions' articles
+                pair = lineage.match(self._rows(v["version_id"]), self._rows(newer["version_id"])).new_of(p["path"])
+                path, changed = (pair.new, True) if pair else (None, None)
             out["superseded_by"] = {
                 "version_date": _d(newer["version_date"]),
-                "citation": _citation({**work, "version_date": newer["version_date"], "path": p["path"]})
-                if newer["path"]
-                else None,
-                "text_changed": None if newer["path"] is None else newer["body_hash"] != p["body_hash"],
+                "citation": _citation({**work, "version_date": newer["version_date"], "path": path}) if path else None,
+                "text_changed": changed,
             }
         return out
 
@@ -300,21 +321,11 @@ class Service:
         ).fetchall()
         out, prev = [], None
         for v in vs:
-            cur = {
-                r["path"]: r["body_hash"]
-                for r in self.conn.execute(
-                    "SELECT path, body_hash FROM kb.provision WHERE version_id = %s ORDER BY ordinal",
-                    (v["version_id"],),
-                )
-            }
+            cur = self._rows(v["version_id"])
             info = self._version_info(w, v)
             info["provisions"] = len(cur)
             if prev is not None:
-                info["changes_from_previous"] = {
-                    "added": [k for k in cur if k not in prev],
-                    "removed": [k for k in prev if k not in cur],
-                    "changed": [k for k in cur if k in prev and prev[k] != cur[k]],
-                }
+                info["changes_from_previous"] = lineage.match(prev, cur).changes()
             out.append(info)
             prev = cur
         return {
@@ -326,21 +337,17 @@ class Service:
 
     def kb_related(self, ref: str) -> dict:
         """Relations to and from a provision or work, and outside objects that rest on it. A link made on an
-        article carries over to the same article (same path) of the work's other versions where the wording is
-        unchanged (same body hash); such an entry names, in `made_on`, the provision it was made on. Where the
-        wording changed, the link stays with the version it was made on."""
+        article carries over to the same article of the work's other versions where its wording is unchanged,
+        under the same path or, if the article was renumbered, under its new one (`lineage`); such an entry names,
+        in `made_on`, the provision it was made on. Where the wording changed, the link stays with the version it
+        was made on."""
         work, v, p, _ = self.resolve(ref)
         self.log("related", {"ref": ref})
         readable = self._readable()
         same: list[int] = []  # this provision and its unchanged twins in the work's other versions
         made_on: dict[int, str] = {}
         if p:
-            for r in self.conn.execute(
-                """SELECT q.provision_id, q.path, v.version_date, v.cite_key FROM kb.provision q
-                     JOIN kb.v_version_live v USING (version_id)
-                    WHERE v.work_id = %s AND q.path = %s AND q.body_hash = %s""",
-                (work["work_id"], p["path"], p["body_hash"]),
-            ).fetchall():
+            for r in self.conn.execute(lineage.TWINS_SQL, self._twin_args(work, v, p)).fetchall():
                 same.append(r["provision_id"])
                 made_on[r["provision_id"]] = _citation(r)
             if p["provision_id"] not in same:  # a version not yet published, read by its own reference

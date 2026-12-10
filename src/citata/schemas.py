@@ -49,10 +49,19 @@ class WorkInfo(BaseModel):
     corpus_key: str
 
 
+class Moved(BaseModel):
+    from_: str = Field(alias="from", description="Path in the previous version")
+    to: str = Field(description="Path in this version")
+    text_changed: bool = Field(description="Whether the wording changed too (found by similar text)")
+
+
 class Changes(BaseModel):
     added: list[str]
     removed: list[str]
-    changed: list[str]
+    changed: list[str] = Field(description="Same path, different wording")
+    moved: list[Moved] = Field(
+        default_factory=list, description="Articles renumbered by the amendment, found by their wording"
+    )
 
 
 class VersionInfo(BaseModel):
@@ -91,7 +100,10 @@ class Neighbour(BaseModel):
 
 class SupersededBy(BaseModel):
     version_date: str
-    citation: str | None = Field(description="The same path in the newer version; null if it is not there")
+    citation: str | None = Field(
+        description="The same article in the newer version, under its new number if it was renumbered; null if it "
+        "is not there"
+    )
     text_changed: bool | None
 
 

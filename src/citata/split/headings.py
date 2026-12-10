@@ -54,6 +54,7 @@ class HeadingsProfile:
                         number=None,
                         heading_path=hp,
                         attrs={"level": level, "title": title},
+                        label=ln.strip(),
                     )
                 )
             elif segs:

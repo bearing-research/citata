@@ -134,6 +134,7 @@ def test_versions_show_changes(svc):
         "added": [],
         "removed": [],
         "changed": ["第二条", "第四条", "第七条"],
+        "moved": [],
     }
     assert svc().kb_versions("示例档案管理办法")["work"]["cite_key"] == "DAM"
 
@@ -330,3 +331,63 @@ def test_a_relation_between_two_versions_of_an_article_keeps_its_direction(law_c
     new = s.kb_related("DAM@2026-05-01#第六条")["relations"]
     assert [(r["direction"], r["target"]) for r in new] == [("outgoing", "DAM@2024-12-01#第六条")]
     assert "made_on" not in old[0] and "made_on" not in new[0]
+
+
+@pytest.fixture
+def renumbered(law_conn, load_dam):
+    """DAM in three confirmed versions; the third inserts 第四条 and renumbers every article after it."""
+    load_dam(law_conn, effective_from=dt.date(2025, 1, 1))
+    load.confirm(law_conn, "DAM", dt.date(2024, 12, 1), "librarian")
+    load_dam(law_conn, "law_v2.txt", dt.date(2026, 5, 1))
+    load.confirm(law_conn, "DAM", dt.date(2026, 5, 1), "librarian", effective_from=dt.date(2026, 7, 1))
+    load_dam(law_conn, "law_v3.txt", dt.date(2026, 11, 1))
+    load.confirm(law_conn, "DAM", dt.date(2026, 11, 1), "librarian", effective_from=dt.date(2027, 1, 1))
+    return law_conn
+
+
+def test_versions_follow_renumbered_articles(renumbered, service):
+    r = service(renumbered, dt.date(2027, 2, 1)).kb_versions("DAM")
+    assert r["versions"][2]["changes_from_previous"] == {
+        "added": ["第四条"],
+        "removed": [],
+        "changed": [],
+        "moved": [
+            {"from": "第四条", "to": "第五条", "text_changed": False},
+            {"from": "第五条", "to": "第六条", "text_changed": True},
+            {"from": "第六条", "to": "第七条", "text_changed": False},
+            {"from": "第六条之一", "to": "第七条之一", "text_changed": False},
+            {"from": "第七条", "to": "第八条", "text_changed": True},
+        ],
+    }
+    assert r["versions"][1]["changes_from_previous"]["moved"] == []
+
+
+def test_newer_version_names_the_renumbered_article(renumbered, service):
+    s = service(renumbered, dt.date(2026, 8, 1))
+    assert s.kb_get("DAM#第四条")["superseded_by"] == {
+        "version_date": "2026-11-01",
+        "citation": "DAM@2026-11-01#第五条",
+        "text_changed": False,
+    }
+    assert s.kb_get("DAM#第五条")["superseded_by"]["citation"] == "DAM@2026-11-01#第六条"
+    assert s.kb_get("DAM#第五条")["superseded_by"]["text_changed"] is True
+    # The oldest version points to the newest: its 第四条 was amended in 2026, then renumbered.
+    assert s.kb_get("DAM@2024-12-01#第四条")["superseded_by"] == {
+        "version_date": "2026-11-01",
+        "citation": "DAM@2026-11-01#第五条",
+        "text_changed": True,
+    }
+    assert s.kb_get("DAM#第一条")["superseded_by"]["text_changed"] is False
+
+
+def test_links_follow_a_renumbered_article_while_its_wording_is_unchanged(renumbered, service):
+    load.add_relation(renumbered, "cites", "DAM@2024-12-01#第六条", "DAM@2024-12-01#第一条")  # never reworded
+    load.add_relation(renumbered, "cites", "DAM@2026-05-01#第五条", "DAM@2024-12-01#第一条")  # reworded in 2026-11
+    s = service(renumbered, dt.date(2027, 2, 1))
+    seven = s.kb_related("DAM#第七条")
+    assert [(r["target"], r["made_on"]) for r in seven["relations"]] == [
+        ("DAM@2024-12-01#第一条", "DAM@2024-12-01#第六条")
+    ]
+    assert s.kb_related("DAM#第六条")["relations"] == []
+    # From the old article, the link made on it is its own.
+    assert "made_on" not in s.kb_related("DAM@2026-05-01#第五条")["relations"][0]
