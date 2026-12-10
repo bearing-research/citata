@@ -1,0 +1,49 @@
+{% extends "browse/base.html" %}
+{% block title %}{{ citation }}{% endblock %}
+{% block crumbs %}<span>› <a href="{{ href('/browse/corpus', key=work.corpus_key) }}">{{ work.corpus_key }}</a>
+› <a href="{{ href('/browse/work', key=work.cite_key) }}">{{ work.cite_key }}</a>
+› <a href="{{ href('/browse/version', key=work.cite_key, date=version.version_date) }}">{{ version.version_date }}</a> › {{ provision.path }}</span>{% endblock %}
+{% block body %}
+<h1>{{ citation }} {% if not version.live %}<span class="tag draft">draft</span>{% endif %}</h1>
+<p class=small>{% for n in neighbours %}{% if n.ordinal < provision.ordinal %}<a href="{{ href('/browse/provision', id=n.provision_id) }}">← {{ n.path }}</a>{% endif %}{% endfor %}
+{% if version.live %} · <a href="{{ href('/p', ref=citation) }}">as the search page shows it</a> · {% endif %}
+{% for n in neighbours %}{% if n.ordinal > provision.ordinal %}<a href="{{ href('/browse/provision', id=n.provision_id) }}">{{ n.path }} →</a>{% endif %}{% endfor %}</p>
+<div class=small>{{ provision.heading_path }}</div>
+<div class=text>{{ provision.body }}</div>
+<table class=small><tr><th>provision_id</th><td>{{ provision.provision_id }}</td><th>ordinal</th><td>{{ provision.ordinal }}</td></tr>
+<tr><th>path</th><td class=mono>{{ provision.path }}</td><th>number</th><td>{{ provision.number or '' }}</td></tr>
+<tr><th>body_hash</th><td class=mono>{{ provision.body_hash[:16] }}</td><th>wording_hash</th><td class=mono>{{ provision.wording_hash[:16] }}</td></tr>
+<tr><th>characters</th><td>{{ provision.body | length }}</td><th>attributes</th><td class=mono>{{ provision.attrs | tojson }}</td></tr>
+<tr><th>status on {{ as_of }}</th><td colspan=3>{{ version.status }}</td></tr></table>
+<details><summary>Wording used to pair versions (the body without its label)</summary><div class=text>{{ wording }}</div></details>
+{% if assets %}<h2>Assets</h2>{% for a in assets %}<h4>{{ a.kind }} {{ a.ordinal }}: {{ a.caption or '' }}</h4>
+{% if a.content %}<pre>{{ a.content }}</pre>{% endif %}{% if a.object_hash %}<p class=mono>object {{ a.object_hash }}</p>{% endif %}{% endfor %}{% endif %}
+<h2>Relations made on this provision</h2>
+{% if relations %}<ul>{% for r in relations %}<li>{{ r.kind }} ({{ r.direction }}):
+{% if r.provision_id %}<a class=mono href="{{ href('/browse/provision', id=r.provision_id) }}">{{ r.target }}</a>{% else %}<a class=mono href="{{ href('/browse/work', key=r.work) }}">{{ r.target }}</a>{% endif %} {{ r.title }}</li>{% endfor %}</ul>
+{% else %}<p class=muted>None.</p>{% endif %}
+<h2>External links made on this provision</h2>
+{% if links %}<table><tr><th>System</th><th>Kind</th><th>Object</th><th>Added by</th><th>At</th></tr>
+{% for l in links %}<tr><td>{{ l.system }}</td><td>{{ l.object_kind }}</td><td class=mono>{{ l.object_id }}</td><td>{{ l.added_by }}</td><td class=small>{{ l.added_at.date() }}</td></tr>{% endfor %}</table>
+{% else %}<p class=muted>None.</p>{% endif %}
+<p class="muted small">Links made on the same article in other versions carry over where its wording is unchanged; the search page lists them with where they were made.</p>
+<h2>The same article in other versions</h2>
+{% if elsewhere %}<table><tr><th>Version</th><th>Path</th><th>Wording</th><th>Paired by step</th><th>Similarity</th><th></th></tr>
+{% for e in elsewhere %}<tr><td class=mono>{{ e.version.version_date }}{% if not e.version.live %} <span class="tag draft">draft</span>{% endif %}</td>
+<td>{% if e.provision_id %}<a class=mono href="{{ href('/browse/provision', id=e.provision_id) }}">{{ e.path }}</a>{% else %}<span class=muted>no pair</span>{% endif %}</td>
+<td>{% if e.wording_changed is none %}{% elif e.wording_changed %}changed{% else %}same{% endif %}</td><td>{{ e.step or '' }}</td>
+<td>{{ '%.2f' | format(e.similarity) if e.similarity is not none else '' }}</td>
+<td class=small>{% if e.version.version_date < version.version_date %}<a href="{{ href('/browse/diff', key=work.cite_key, old=e.version.version_date, new=version.version_date) }}">diff</a>
+{% else %}<a href="{{ href('/browse/diff', key=work.cite_key, old=version.version_date, new=e.version.version_date) }}">diff</a>{% endif %}</td></tr>{% endfor %}</table>
+<p class="muted small">Steps: 1 same path and wording, 2 same wording under another path, 3 similar wording, 4 same path where the numbering held.</p>
+{% else %}<p class=muted>The work has no other version.</p>{% endif %}
+<h2>Search index</h2>
+{% if limit %}<p class=bad>{{ limit }}</p>{% endif %}
+{% if index is none %}<p class=bad>Not indexed: searches cannot find it. Run <code>citata reindex</code>.</p>
+{% elif index.tsvector is defined %}<p class=small>Tokenizer <code>{{ index.tokenizer }}</code> · indexed {{ index.indexed_at }} · weight A is the heading path, D the body</p><pre class=mono>{{ index.tsvector }}</pre>
+{% else %}<p class=small>Tokenizer <code>{{ index.tokenizer }}</code> · indexed {{ index.indexed_at }}</p>
+<p><strong>Heading path tokens</strong></p><pre class=mono>{{ index.heading | join(' | ') }}</pre>
+<p><strong>Body tokens</strong></p><pre class=mono>{{ index.body | join(' | ') }}</pre>{% endif %}
+<form method=get action="/browse/search"><input type=hidden name=pid value="{{ provision.provision_id }}"><input type=hidden name=as_of value="{{ as_of }}">
+<label>Why does a search find this or not? <input type=search name=q required></label> <button>Explain</button></form>
+{% endblock %}

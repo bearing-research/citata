@@ -232,7 +232,7 @@ class Service:
         for ck in targets:
             try:
                 found += fts.search(self.conn.cursor(), ck, tokenizers[ck], query, self.s.as_of, filters, limit + 1)
-            except ValueError:
+            except fts.UnknownTokenizer:
                 continue  # a tokenizer this backend does not have
         found.sort(key=lambda r: (-r["rank"], r["provision_id"]))
         words = query_words(query)

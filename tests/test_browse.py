@@ -1,0 +1,195 @@
+import datetime as dt
+import re
+
+import pytest
+from fastapi.testclient import TestClient
+
+from citata import browse, load
+from citata.db import connect
+from citata.web import app
+
+H = {"X-Remote-User": "librarian", "X-Remote-Groups": "kb_admin"}
+AS_OF = {"as_of": "2026-08-01"}
+
+
+@pytest.fixture
+def browser(kb, monkeypatch):
+    """The web app on the shared knowledge base, browsing open to the group kb_admin."""
+    monkeypatch.setenv("CITATA_DSN", kb)
+    monkeypatch.setenv("CITATA_BROWSE_GROUP", "kb_admin")
+    monkeypatch.delenv("CITATA_DEV_PERSON", raising=False)
+    return TestClient(app())
+
+
+def _id(page: str, path: str) -> int:
+    """The provision_id a page links to for a path."""
+    m = re.search(r"/browse/provision\?id=(\d+)[^>]*>" + re.escape(path) + "<", page)
+    assert m, path
+    return int(m.group(1))
+
+
+def test_off_unless_a_group_is_named(kb, monkeypatch):
+    monkeypatch.setenv("CITATA_DSN", kb)
+    monkeypatch.delenv("CITATA_BROWSE_GROUP", raising=False)
+    c = TestClient(app())
+    assert c.get("/browse", headers=H).status_code == 404
+    monkeypatch.setenv("CITATA_BROWSE_GROUP", "all")
+    assert c.get("/browse", headers={"X-Remote-User": "anyone"}).status_code == 200
+
+
+def test_only_the_named_group(browser):
+    assert browser.get("/browse", headers={"X-Remote-User": "reader"}).status_code == 403
+    assert browser.get("/browse").status_code == 401
+
+
+def test_corpora_follow_read_rules(browser):
+    page = browser.get("/browse", headers=H).text
+    assert "Test regulations" in page and "restricted" not in page
+    page = browser.get("/browse", headers={**H, "X-Remote-Groups": "kb_admin,legal"}).text
+    assert "restricted" in page
+    assert browser.get("/browse/corpus", params={"key": "restricted"}, headers=H).status_code == 404
+    assert browser.get("/browse/work", params={"key": "SECRET"}, headers=H).status_code == 404
+
+
+def test_corpus_and_work(browser):
+    page = browser.get("/browse/corpus", params={"key": "law", **AS_OF}, headers=H).text
+    assert "DAM" in page and "电子档案" in page and "数字档案" in page  # the synonym
+    page = browser.get("/browse/work", params={"key": "DAM", **AS_OF}, headers=H).text
+    assert "2024-12-01" in page and "2026-05-01" in page and "superseded" in page
+    assert "/browse/diff?key=DAM&amp;old=2024-12-01&amp;new=2026-05-01" in page
+
+
+def test_version_outline_and_source(browser):
+    params = {"key": "DAM", "date": "2024-12-01", **AS_OF}
+    page = browser.get("/browse/version", params=params, headers=H).text
+    assert "第六条" in page and "<details open>" in page
+    assert "A fresh split of the original file gives the stored provisions" in page
+    page = browser.get("/browse/version", params={**params, "view": "source"}, headers=H).text
+    assert 'class="tag heading"' in page and 'class="tag provision"' in page
+    assert browser.get("/browse/version", params={**params, "date": "2020-01-01"}, headers=H).status_code == 404
+
+
+def test_provision(browser):
+    page = browser.get("/browse/version", params={"key": "WH1", "date": "2025-03-01"}, headers=H).text
+    pid = _id(page, "3.1.2")
+    page = browser.get("/browse/provision", params={"id": pid}, headers=H).text
+    assert "WH1@2025-03-01#3.1.2" in page
+    assert "interprets (outgoing)" in page and "DAM@2024-12-01#第六条" in page
+    assert "R-17" in page  # the external link
+    assert "Not indexed" not in page and "weight A is the heading path" in page
+
+
+def test_provision_pairs_in_other_versions(browser):
+    page = browser.get("/browse/version", params={"key": "DAM", "date": "2024-12-01"}, headers=H).text
+    page = browser.get("/browse/provision", params={"id": _id(page, "第六条")}, headers=H).text
+    assert "The same article in other versions" in page and "2026-05-01" in page
+    assert "interprets (incoming)" in page
+
+
+def test_diff(browser):
+    params = {"key": "DAM", "old": "2024-12-01", "new": "2026-05-01"}
+    page = browser.get("/browse/diff", params=params, headers=H).text
+    assert "<del>" in page or "<ins>" in page
+    assert "unchanged" in page
+    everything = browser.get("/browse/diff", params={**params, "all": 1}, headers=H).text
+    assert everything.count("<tr>") > page.count("<tr>")
+    backwards = {"key": "DAM", "old": "2026-05-01", "new": "2024-12-01"}
+    assert browser.get("/browse/diff", params=backwards, headers=H).status_code == 404
+
+
+def test_explain(browser):
+    q = {"q": "电子档案", "corpus": "law", "as_of": "2025-06-30"}
+    page = browser.get("/browse/search", params=q, headers=H).text
+    assert "数字档案" in page and "synonym" in page  # the word is widened by its synonym
+    assert "电子 | 子档 | 档案" in page  # cjk_bigram cuts the word into overlapping pairs
+    import re as _r
+
+    print(_r.sub(r"<style>.*?</style>", "", page, flags=_r.S)[-5000:])
+    assert "ts_rank_cd" in page and "DAM@2024-12-01#第六条" in page
+
+
+def test_explain_against_a_provision(browser):
+    page = browser.get("/browse/version", params={"key": "DAM", "date": "2026-05-01"}, headers=H).text
+    pid = _id(page, "第四条")
+    page = browser.get("/browse/search", params={"q": "移交 不存在的词", "pid": pid, **AS_OF}, headers=H).text
+    assert "no match" in page and "matches" in page
+    assert "This provision is not found: 不存在的词 does not match it." in page
+    page = browser.get("/browse/search", params={"q": "移交", "pid": pid, **AS_OF}, headers=H).text
+    assert "This provision is hit" in page
+    # The same provision before its version is in force.
+    page = browser.get("/browse/search", params={"q": "移交", "pid": pid, "as_of": "2025-06-30"}, headers=H).text
+    assert "is not in force on 2025-06-30" in page
+
+
+def test_pages_escape_the_query(browser):
+    page = browser.get("/browse/search", params={"q": "<script>x</script>"}, headers=H).text
+    assert "<script>x" not in page
+
+
+def test_drafts_are_shown(empty_db, law_conn, load_dam, monkeypatch):
+    load_dam(law_conn, "law_v1.txt", dt.date(2024, 12, 1), effective_from=dt.date(2025, 1, 1))
+    load.confirm(law_conn, "DAM", dt.date(2024, 12, 1), "librarian")
+    load_dam(law_conn, "law_v2.txt", dt.date(2026, 5, 1))  # loaded, not confirmed
+    monkeypatch.setenv("CITATA_DSN", empty_db)
+    monkeypatch.setenv("CITATA_BROWSE_GROUP", "all")
+    c = TestClient(app())
+    h = {"X-Remote-User": "librarian"}
+    page = c.get("/browse/work", params={"key": "DAM"}, headers=h).text
+    assert 'class="tag draft"' in page
+    page = c.get("/browse/version", params={"key": "DAM", "date": "2026-05-01"}, headers=h).text
+    assert 'class="tag draft"' in page
+    pid = _id(page, "第四条")
+    page = c.get("/browse/search", params={"q": "移交", "pid": pid, "as_of": "2026-08-01"}, headers=h).text
+    assert "(it is a draft)" in page
+    # Drafts stay out of the four tools.
+    assert "2026-05-01" not in str(c.get("/api/versions", params={"work": "DAM"}, headers=h).json())
+
+
+def test_browsing_is_logged(browser, kb):
+    browser.get("/browse/work", params={"key": "DAM"}, headers={**H, "X-Remote-User": "logged-person"})
+    with connect(kb) as conn:
+        row = conn.execute(
+            "SELECT action, detail FROM kb.access_log WHERE person = 'logged-person' ORDER BY log_id DESC LIMIT 1"
+        ).fetchone()
+    assert row is not None
+    assert row["action"] == "browse" and row["detail"] == {"page": "work", "work": "DAM"}
+
+
+def test_source_out_of_step_with_the_profile(empty_db, law_conn, load_dam, store, monkeypatch):
+    load_dam(law_conn, "law_v1.txt", dt.date(2024, 12, 1), effective_from=dt.date(2025, 1, 1))
+    monkeypatch.setenv("CITATA_DSN", empty_db)
+    monkeypatch.setenv("CITATA_BROWSE_GROUP", "all")
+    for f in store.rglob("*"):
+        if f.is_file():
+            f.chmod(0o600)
+            f.unlink()
+    page = TestClient(app()).get(
+        "/browse/version", params={"key": "DAM", "date": "2024-12-01"}, headers={"X-Remote-User": "x"}
+    )
+    assert page.status_code == 200 and "Source file:" in page.text
+
+
+def test_outline():
+    rows = [
+        {"heading_path": "", "path": "a"},
+        {"heading_path": "第一章", "path": "b"},
+        {"heading_path": "第一章 / 第一节", "path": "c"},
+        {"heading_path": "第二章", "path": "d"},
+        {"heading_path": "第一章", "path": "e"},  # a heading that comes back is a new node
+    ]
+    tree = browse.outline(rows)
+    assert [p["path"] for p in tree["provisions"]] == ["a"]
+    assert [c["title"] for c in tree["children"]] == ["第一章", "第二章", "第一章"]
+    first = tree["children"][0]
+    assert [p["path"] for p in first["provisions"]] == ["b"]
+    assert first["children"][0]["title"] == "第一节" and first["children"][0]["provisions"][0]["path"] == "c"
+
+
+def test_inline_diff():
+    assert browse.inline_diff("应当在三十日内移交", "应当在六十日内移交") == [
+        ("=", "应当在"),
+        ("-", "三"),
+        ("+", "六"),
+        ("=", "十日内移交"),
+    ]
+    assert browse.inline_diff("", "新") == [("+", "新")]

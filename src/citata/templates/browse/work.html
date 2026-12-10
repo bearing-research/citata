@@ -1,0 +1,32 @@
+{% extends "browse/base.html" %}
+{% block title %}{{ work.cite_key }}{% endblock %}
+{% block crumbs %}<span>› <a href="{{ href('/browse/corpus', key=work.corpus_key) }}">{{ work.corpus_key }}</a> › {{ work.cite_key }}</span>{% endblock %}
+{% block body %}
+<h1>{{ work.title }} <span class=cite>{{ work.cite_key }}</span></h1>
+<table><tr><th>Issuer</th><td>{{ work.issuer or '' }}</td></tr><tr><th>Type</th><td>{{ work.doc_type or '' }}</td></tr>
+<tr><th>Number</th><td>{{ work.doc_number or '' }}</td></tr><tr><th>Attributes</th><td class=mono>{{ work.attrs | tojson }}</td></tr>
+<tr><th>work_id</th><td>{{ work.work_id }}</td></tr></table>
+<h2>Versions</h2>
+<table><tr><th>Version</th><th>Status on {{ as_of }}</th><th>Promulgated</th><th>In force</th><th>End</th><th>Replaces</th>
+<th>Confirmed</th><th>Provisions</th><th>Indexed</th><th>Source</th><th>Changes from previous</th></tr>
+{% for v in versions %}<tr>
+<td><a class=mono href="{{ href('/browse/version', key=work.cite_key, date=v.version_date) }}">{{ v.version_date }}</a></td>
+<td>{% if not v.live %}<span class="tag draft">draft</span>{% else %}{{ v.status }}{% endif %}</td>
+<td>{{ v.promulgated_on or '' }}</td><td>{{ v.effective_from or '' }} – {{ v.effective_to or '' }}</td><td>{{ v.end_reason or '' }}</td>
+<td>{{ v.replaces or '' }}</td><td class=small>{{ v.confirmed_by or '' }}{% if v.confirmed_at %} {{ v.confirmed_at.date() }}{% endif %}</td>
+<td>{{ v.provisions }}</td><td class="{{ 'no' if v.indexed != v.provisions }}">{{ v.indexed }}</td>
+<td class=small><span class=mono title="{{ v.source_hash }}">{{ v.source_hash[:12] }}</span> {{ v.source_type }}
+{% if v.source_url %}<br><a href="{{ v.source_url }}" rel=noreferrer>{{ v.source_url | truncate(40) }}</a>{% endif %}</td>
+<td class=small>{% if v.changes %}<a href="{{ href('/browse/diff', key=work.cite_key, old=loop.previtem.version_date, new=v.version_date) }}">
+{{ v.changes.changed }} changed, {{ v.changes.moved }} moved, {{ v.changes.added }} added, {{ v.changes.removed }} removed</a>{% endif %}</td></tr>
+{% endfor %}</table>
+{% if versions | length > 1 %}
+<form method=get action="/browse/diff"><input type=hidden name=key value="{{ work.cite_key }}"><input type=hidden name=as_of value="{{ as_of }}">
+Compare <select name=old>{% for v in versions %}<option{% if loop.first %} selected{% endif %}>{{ v.version_date }}</option>{% endfor %}</select>
+with <select name=new>{% for v in versions %}<option{% if loop.last %} selected{% endif %}>{{ v.version_date }}</option>{% endfor %}</select>
+<button>Compare</button></form>{% endif %}
+<h2>Relations between works</h2>
+{% if relations %}<ul>{% for r in relations %}<li>{{ r.kind }} ({{ r.direction }}):
+<a class=mono href="{{ href('/browse/work', key=r.other) }}">{{ r.other }}</a> {{ r.title }}</li>{% endfor %}</ul>
+{% else %}<p class=muted>None. Relations between provisions are on each provision's page.</p>{% endif %}
+{% endblock %}

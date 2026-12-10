@@ -1,0 +1,20 @@
+{% extends "browse/base.html" %}
+{% block title %}{{ corpus.corpus_key }}{% endblock %}
+{% block crumbs %}<span>› {{ corpus.corpus_key }}</span>{% endblock %}
+{% block body %}
+<h1>{{ corpus.title }} <span class=cite>{{ corpus.corpus_key }}</span></h1>
+<p class=small>Tokenizer <code>{{ corpus.tokenizer }}</code> · splitter <code>{{ corpus.splitter_profile }}</code> ·
+read rule <code>{{ corpus.read_rule }}</code> · confirmation {{ 'on' if corpus.needs_confirmation else 'off' }} ·
+effective dates {{ 'on' if corpus.has_effective_dates else 'off' }}</p>
+<h2>Works</h2>
+<table><tr><th>Key</th><th>Title</th><th>Issuer</th><th>Type</th><th>Number</th><th>Versions</th><th>Drafts</th>
+<th>Latest</th><th>In force on {{ as_of }}</th></tr>
+{% for w in works %}<tr><td><a class=mono href="{{ href('/browse/work', key=w.cite_key) }}">{{ w.cite_key }}</a></td>
+<td>{{ w.title }}</td><td>{{ w.issuer or '' }}</td><td>{{ w.doc_type or '' }}</td><td>{{ w.doc_number or '' }}</td>
+<td>{{ w.versions }}</td><td>{{ w.drafts }}</td><td>{{ w.latest or '' }}</td><td>{{ w.in_force or '—' }}</td></tr>
+{% else %}<tr><td colspan=9>No works.</td></tr>{% endfor %}</table>
+<h2>Synonyms</h2>
+{% if synonyms %}<table><tr><th>Term</th><th>Equivalent</th><th>Added by</th><th>At</th></tr>
+{% for s in synonyms %}<tr><td>{{ s.term }}</td><td>{{ s.equivalent }}</td><td>{{ s.added_by }}</td><td class=small>{{ s.added_at.date() }}</td></tr>{% endfor %}
+</table>{% else %}<p class=muted>None.</p>{% endif %}
+{% endblock %}

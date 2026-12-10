@@ -1,0 +1,15 @@
+{% extends "browse/base.html" %}
+{% block title %}Corpora{% endblock %}
+{% block body %}
+<h1>Corpora</h1>
+<table><tr><th>Corpus</th><th>Title</th><th>Language</th><th>Tokenizer</th><th>Splitter</th><th>Read rule</th>
+<th>Confirmation</th><th>Dates</th><th>Works</th><th>Versions</th><th>Drafts</th><th>Provisions</th><th>Indexed</th><th>Synonyms</th></tr>
+{% for c in corpora %}<tr><td><a href="{{ href('/browse/corpus', key=c.corpus_key) }}">{{ c.corpus_key }}</a></td>
+<td>{{ c.title }}</td><td>{{ c.language }}</td><td class=mono>{{ c.tokenizer }}</td><td class=mono>{{ c.splitter_profile }}</td>
+<td>{{ c.read_rule }}</td><td>{{ 'yes' if c.needs_confirmation else 'no' }}</td><td>{{ 'yes' if c.has_effective_dates else 'no' }}</td>
+<td>{{ c.works }}</td><td>{{ c.versions }}</td><td>{{ c.drafts }}</td><td>{{ c.provisions }}</td>
+<td class="{{ 'no' if c.indexed != c.provisions }}">{{ c.indexed }}</td><td>{{ c.synonyms }}</td></tr>
+{% else %}<tr><td colspan=14>No corpus this session may read.</td></tr>{% endfor %}
+</table>
+<p class="muted small">Indexed counts the provisions in the search index; it differs from Provisions where a reindex is due.</p>
+{% endblock %}

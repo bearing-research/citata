@@ -1,0 +1,45 @@
+{% extends "browse/base.html" %}
+{% block title %}{{ work.cite_key }}@{{ version.version_date }}{% endblock %}
+{% block crumbs %}<span>› <a href="{{ href('/browse/corpus', key=work.corpus_key) }}">{{ work.corpus_key }}</a>
+› <a href="{{ href('/browse/work', key=work.cite_key) }}">{{ work.cite_key }}</a> › {{ version.version_date }}</span>{% endblock %}
+{% macro node(n) %}
+{% if n.title %}<details open><summary>{{ n.title }} <span class="muted small">({{ n.provisions | length }})</span></summary>{% endif %}
+<ul class=tree>{% for p in n.provisions %}<li><a href="#p{{ p.ordinal }}" class=mono>{{ p.path }}</a></li>{% endfor %}
+{% for c in n.children %}<li>{{ node(c) }}</li>{% endfor %}</ul>
+{% if n.title %}</details>{% endif %}
+{% endmacro %}
+{% block body %}
+<h1>{{ work.title }} <span class=cite>{{ work.cite_key }}@{{ version.version_date }}</span>
+{% if not version.live %}<span class="tag draft">draft</span>{% endif %}</h1>
+<p class=small>Status on {{ as_of }}: {{ version.status }} · in force {{ version.effective_from or '?' }} – {{ version.effective_to or '' }}
+· {{ version.provisions }} provisions, {{ version.indexed }} indexed · splitter <code>{{ work.splitter_profile }}</code>
+· tokenizer <code>{{ work.tokenizer }}</code> · <a href="{{ href('/api/source', ref=work.cite_key ~ '@' ~ version.version_date) }}">original file</a>
+<span class=mono title="{{ version.source_hash }}">{{ version.source_hash[:12] }}</span></p>
+<p><strong>View:</strong>
+{% if view == 'source' %}<a href="{{ href('/browse/version', key=work.cite_key, date=version.version_date) }}">provisions</a> · source and split
+{% else %}provisions · <a href="{{ href('/browse/version', key=work.cite_key, date=version.version_date, view='source') }}">source and split</a>{% endif %}</p>
+{% if source_problem %}<p class=bad>Source file: {{ source_problem }}</p>{% endif %}
+{% if source %}
+{% if source.problems %}<div class=bad><strong>The file fails its profile's checks now:</strong><ul>{% for x in source.problems %}<li>{{ x }}</li>{% endfor %}</ul></div>{% endif %}
+{% if source.differences %}<div class=note><strong>Stored provisions differ from a fresh split:</strong><ul>{% for x in source.differences %}<li>{{ x }}</li>{% endfor %}</ul></div>
+{% elif not source.problems %}<p class="ok small">A fresh split of the original file gives the stored provisions.</p>{% endif %}
+{% endif %}
+{% if view == 'source' and source %}
+<h2>Source, cut into segments</h2>
+<p class="muted small">{{ source.chars }} characters, {{ source.segments | length }} segments. Headings and front matter are not stored as provisions; they give the heading path.</p>
+{% for s in source.segments %}<div class=seg><div><span class="tag {{ s.kind }}">{{ s.kind }}</span>
+{% if s.path %}<a class=mono href="#p-{{ s.path }}" id="p-{{ s.path }}">{{ s.path }}</a>{% endif %}
+{% if s.label %}<div class="small muted">label {{ s.label }}</div>{% endif %}
+{% if s.heading_path %}<div class="small muted">{{ s.heading_path }}</div>{% endif %}</div><pre>{{ s.raw }}</pre></div>{% endfor %}
+{% elif view != 'source' %}
+<h2>Outline</h2>
+{{ node(outline) }}
+<h2>Provisions</h2>
+<table><tr><th>#</th><th>Path</th><th>Number</th><th>Heading path</th><th>Text</th><th>Chars</th><th>Indexed</th><th>Assets</th><th>Relations</th><th>Links</th></tr>
+{% for p in provisions %}<tr id="p{{ p.ordinal }}"><td>{{ p.ordinal }}</td>
+<td><a class=mono href="{{ href('/browse/provision', id=p.provision_id) }}">{{ p.path }}</a></td><td>{{ p.number or '' }}</td>
+<td class=small>{{ p.heading_path }}</td><td class=small>{{ p.body | truncate(80) }}{% if p.limit %}<div class=no>search: {{ p.limit }}</div>{% endif %}</td>
+<td>{{ p.body | length }}</td><td class="{{ 'ok' if p.indexed else 'no' }}">{{ 'yes' if p.indexed else 'no' }}</td>
+<td>{{ p.assets or '' }}</td><td>{{ p.relations or '' }}</td><td>{{ p.links or '' }}</td></tr>{% endfor %}</table>
+{% endif %}
+{% endblock %}

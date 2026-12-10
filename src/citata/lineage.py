@@ -27,7 +27,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 SIMILAR = 0.5
 RELATED = 0.25  # step 4, where the numbering shifts after an article: the least it shares with its successor
@@ -51,6 +51,7 @@ class Pair:
     old: str
     new: str
     wording_changed: bool
+    step: int = field(default=0, compare=False)  # which step of the module docstring paired them (1-4)
 
 
 @dataclass
@@ -81,7 +82,7 @@ def _grams(body: str) -> Counter:
     return Counter(s[i : i + 2] for i in range(len(s) - 1)) if len(s) > 1 else Counter([s])
 
 
-def _wording(row: dict) -> str:
+def wording(row: dict) -> str:
     """The row's body without the number it opens with, so 第九条 against 第十一条 does not count as a difference."""
     body, number = row["body"], row.get("number")
     return body[len(number) :] if number and body.startswith(number) else body
@@ -92,20 +93,27 @@ def _score(g: Counter, size: int, h: Counter, other: int) -> float:
     return inter / (size + other - inter) if size + other > inter else 1.0
 
 
+def similarity(old: dict, new: dict) -> float:
+    """The share of character pairs two provisions' wordings have in common (0 to 1), as the pairing uses it.
+    Each row has body and number."""
+    g, h = _grams(wording(old)), _grams(wording(new))
+    return _score(g, sum(g.values()), h, sum(h.values()))
+
+
 def match(old: list[dict], new: list[dict], similar: float = SIMILAR) -> Matching:
     """Pair two versions' provisions. Each row has path, wording_hash, body and number, in reading order."""
     old_by, new_by = {r["path"]: r for r in old}, {r["path"]: r for r in new}
     pairs: dict[str, Pair] = {}  # by old path
     taken: set[str] = set()  # new paths already paired
 
-    def pair(o: str, n: str, changed: bool) -> None:
-        pairs[o] = Pair(o, n, changed)
+    def pair(o: str, n: str, changed: bool, step: int) -> None:
+        pairs[o] = Pair(o, n, changed, step)
         taken.add(n)
 
     for path, r in old_by.items():  # 1
         q = new_by.get(path)
         if q is not None and q["wording_hash"] == r["wording_hash"]:
-            pair(path, path, False)
+            pair(path, path, False, 1)
     old_count = Counter(r["wording_hash"] for r in old)
     new_at = {}
     for r in new:
@@ -116,7 +124,7 @@ def match(old: list[dict], new: list[dict], similar: float = SIMILAR) -> Matchin
             continue
         n = new_at[h][0]
         if n not in taken:
-            pair(r["path"], n, False)
+            pair(r["path"], n, False, 2)
 
     # 3: wording that is repeated in its own version is left out, which copy is which cannot be told
     def single(r: dict) -> bool:
@@ -126,15 +134,15 @@ def match(old: list[dict], new: list[dict], similar: float = SIMILAR) -> Matchin
         q = new_by.get(r["path"])
         if r["path"] in pairs or q is None or q["path"] in taken or not (single(r) and single(q)):
             continue
-        g, h = _grams(_wording(r)), _grams(_wording(q))
+        g, h = _grams(wording(r)), _grams(wording(q))
         if _score(g, sum(g.values()), h, sum(h.values())) >= similar:
-            pair(r["path"], r["path"], True)
+            pair(r["path"], r["path"], True, 3)
     rest_old = [r for r in old if r["path"] not in pairs and single(r)]
     rest_new = [r for r in new if r["path"] not in taken and single(r)]
-    grams_new = [(r, g, sum(g.values())) for r in rest_new for g in (_grams(_wording(r)),)]
+    grams_new = [(r, g, sum(g.values())) for r in rest_new for g in (_grams(wording(r)),)]
     scored = []
     for i, r in enumerate(rest_old):
-        g = _grams(_wording(r))
+        g = _grams(wording(r))
         size = sum(g.values())
         for j, (q, h, other) in enumerate(grams_new):
             if min(size, other) / max(size, other) < similar:  # too different in length to reach the bar
@@ -144,7 +152,7 @@ def match(old: list[dict], new: list[dict], similar: float = SIMILAR) -> Matchin
                 scored.append((-score, r["path"] != q["path"], i, j, r["path"], q["path"]))
     for _, _, _, _, o, n in sorted(scored):
         if o not in pairs and n not in taken:
-            pair(o, n, True)
+            pair(o, n, True, 3)
 
     paths = [r["path"] for r in old]
     for k, o in enumerate(paths):  # 4
@@ -157,10 +165,10 @@ def match(old: list[dict], new: list[dict], similar: float = SIMILAR) -> Matchin
             # before it held and the two still share some text.
             if before is None or before.old != before.new:
                 continue
-            g, h = _grams(_wording(old_by[o])), _grams(_wording(new_by[o]))
+            g, h = _grams(wording(old_by[o])), _grams(wording(new_by[o]))
             if _score(g, sum(g.values()), h, sum(h.values())) < RELATED:
                 continue
-        pair(o, o, True)
+        pair(o, o, True, 4)
 
     order = {r["path"]: i for i, r in enumerate(old)}
     return Matching(
