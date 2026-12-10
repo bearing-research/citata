@@ -19,6 +19,7 @@ repos:
     rev: v0.17.6
     hooks:
       - id: ruff-check
+      - id: ruff-format
 
   # Type checks the whole project with its own dependencies resolvable (runs `uv check`).
   - repo: https://github.com/astral-sh/ty-pre-commit

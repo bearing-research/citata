@@ -98,7 +98,7 @@ class DecimalProfile:
                     segs.append(Segment("heading", raw, number=num))
                     continue
             elif not has_body and len(p) == 1:
-                segs.append(Segment("heading", raw, number=num))   # an empty chapter: the check reports it
+                segs.append(Segment("heading", raw, number=num))  # an empty chapter: the check reports it
                 continue
             segs.append(Segment("provision", raw, path=num, number=num, heading_path=hp))
         return segs

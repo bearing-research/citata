@@ -12,8 +12,20 @@ def read(name):
     return (TEXTS / name).read_text()
 
 
-@pytest.mark.parametrize("n,s", [(1, "一"), (10, "十"), (11, "十一"), (20, "二十"), (105, "一百零五"),
-                                 (110, "一百一十"), (1001, "一千零一"), (1260, "一千二百六十"), (10010, "一万零一十")])
+@pytest.mark.parametrize(
+    "n,s",
+    [
+        (1, "一"),
+        (10, "十"),
+        (11, "十一"),
+        (20, "二十"),
+        (105, "一百零五"),
+        (110, "一百一十"),
+        (1001, "一千零一"),
+        (1260, "一千二百六十"),
+        (10010, "一万零一十"),
+    ],
+)
 def test_numerals_round_trip(n, s):
     assert int2cn(n) == s
     assert cn2int(s) == n
@@ -30,7 +42,16 @@ def test_legal_profile_passes_and_rejoins():
     text = read("law_v1.txt")
     r = split(text, "legal_zh")
     assert r.ok, r.problems
-    assert [p.path for p in r.provisions] == ["第一条", "第二条", "第三条", "第四条", "第五条", "第六条", "第六条之一", "第七条"]
+    assert [p.path for p in r.provisions] == [
+        "第一条",
+        "第二条",
+        "第三条",
+        "第四条",
+        "第五条",
+        "第六条",
+        "第六条之一",
+        "第七条",
+    ]
     assert "".join(s.raw for s in r.segments) == text
     p4 = r.provisions[3]
     assert p4.heading_path == "第二章 档案的收集 / 第一节 一般规定"
@@ -84,7 +105,7 @@ def test_decimal_profile():
     assert [p.path for p in r.provisions] == ["1.0.1", "1.0.2", "2.0.1", "3.1.1", "3.1.2", "3.2.1", "A.0.1"]
     p = r.provisions[4]
     assert p.heading_path == "3 基本规定 / 3.1 一般规定"
-    assert "3 应设置不少于2个安全出口" in p.body          # numbered items stay inside the clause
+    assert "3 应设置不少于2个安全出口" in p.body  # numbered items stay inside the clause
     assert get_profile("decimal").pinpoint(p.body, ["第2款"]) == "2 货架之间的距离不应小于1.2m；"
 
 
@@ -97,7 +118,13 @@ def test_headings_profile():
     text = read("paper.md")
     r = split(text, "headings")
     assert r.ok, r.problems
-    assert [p.path for p in r.provisions] == ["Introduction", "Methods", "Methods/Sample", "Methods/Sample~2", "Results"]
+    assert [p.path for p in r.provisions] == [
+        "Introduction",
+        "Methods",
+        "Methods/Sample",
+        "Methods/Sample~2",
+        "Results",
+    ]
     assert "not a heading" in r.provisions[-1].body
     assert "".join(s.raw for s in r.segments) == text
 

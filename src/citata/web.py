@@ -30,14 +30,38 @@ from citata.db import connect
 from citata.service import NotFound, Service, Session
 
 LABELS = {
-    "en": {"search": "Search", "as_of": "As of", "all": "All corpora", "none": "No results. Try other words.",
-           "more": "More results exist; narrow the search.", "versions": "Versions", "related": "Related",
-           "context": "Neighbouring provisions", "newer": "A newer version exists", "effective": "In force",
-           "status": "Status", "source": "Source", "pinpoint": "Cited part", "back": "Back to search"},
-    "zh": {"search": "搜索", "as_of": "时点", "all": "全部文库", "none": "没有结果，请换个说法。",
-           "more": "结果较多，请缩小范围。", "versions": "版本", "related": "关联", "context": "相邻条文",
-           "newer": "已有更新版本", "effective": "施行期间", "status": "状态", "source": "来源",
-           "pinpoint": "所引部分", "back": "返回搜索"},
+    "en": {
+        "search": "Search",
+        "as_of": "As of",
+        "all": "All corpora",
+        "none": "No results. Try other words.",
+        "more": "More results exist; narrow the search.",
+        "versions": "Versions",
+        "related": "Related",
+        "context": "Neighbouring provisions",
+        "newer": "A newer version exists",
+        "effective": "In force",
+        "status": "Status",
+        "source": "Source",
+        "pinpoint": "Cited part",
+        "back": "Back to search",
+    },
+    "zh": {
+        "search": "搜索",
+        "as_of": "时点",
+        "all": "全部文库",
+        "none": "没有结果，请换个说法。",
+        "more": "结果较多，请缩小范围。",
+        "versions": "版本",
+        "related": "关联",
+        "context": "相邻条文",
+        "newer": "已有更新版本",
+        "effective": "施行期间",
+        "status": "状态",
+        "source": "来源",
+        "pinpoint": "所引部分",
+        "back": "返回搜索",
+    },
 }
 
 
@@ -53,8 +77,12 @@ def get_session(
         person, groups = os.environ["CITATA_DEV_PERSON"], os.environ.get("CITATA_DEV_GROUPS", "")
     else:
         raise HTTPException(401, "not signed in")
-    return Session(person=person, as_of=as_of or dt.date.today(), session_id=x_citata_session,
-                   groups=tuple(g.strip() for g in groups.split(",") if g.strip()))
+    return Session(
+        person=person,
+        as_of=as_of or dt.date.today(),
+        session_id=x_citata_session,
+        groups=tuple(g.strip() for g in groups.split(",") if g.strip()),
+    )
 
 
 def get_service(session: Annotated[Session, Depends(get_session)]) -> Iterator[Service]:
@@ -64,7 +92,9 @@ def get_service(session: Annotated[Session, Depends(get_session)]) -> Iterator[S
 
 Svc = Annotated[Service, Depends(get_service)]
 ERRORS: dict[int | str, dict[str, Any]] = {401: {"model": schemas.Error}, 404: {"model": schemas.Error}}
-Ref = Annotated[str, Query(min_length=1, description="A citation: KEY@DATE#PATH, KEY#PATH, 《title》第十条第二款, KEY 5.3.2")]
+Ref = Annotated[
+    str, Query(min_length=1, description="A citation: KEY@DATE#PATH, KEY#PATH, 《title》第十条第二款, KEY 5.3.2")
+]
 
 
 CSS = """body{font-family:system-ui,"Noto Sans CJK SC",sans-serif;max-width:52rem;margin:2rem auto;padding:0 1rem;
@@ -76,9 +106,11 @@ border-bottom:1px solid #ddd;text-align:left}"""
 
 
 def _page(title: str, body: str) -> HTMLResponse:
-    return HTMLResponse(f"<!doctype html><html><head><meta charset=utf-8><meta name=viewport "
-                        f"content='width=device-width,initial-scale=1'><title>{html.escape(title)}</title>"
-                        f"<style>{CSS}</style></head><body>{body}</body></html>")
+    return HTMLResponse(
+        f"<!doctype html><html><head><meta charset=utf-8><meta name=viewport "
+        f"content='width=device-width,initial-scale=1'><title>{html.escape(title)}</title>"
+        f"<style>{CSS}</style></head><body>{body}</body></html>"
+    )
 
 
 def _t(key: str) -> str:
@@ -91,12 +123,17 @@ def _e(x) -> str:
 
 def page_search(svc: Service, query: str, corpus: str) -> HTMLResponse:
     query = query.strip()
-    opts = "".join(f"<option value='{_e(c['corpus_key'])}'{' selected' if c['corpus_key'] == corpus else ''}>"
-                   f"{_e(c['title'])}</option>" for c in svc.corpora())
-    form = (f"<form method=get action='/'><input type=search name=q value='{_e(query)}' autofocus>"
-            f"<select name=corpus><option value=''>{_t('all')}</option>{opts}</select>"
-            f"<label>{_t('as_of')} <input type=date name=as_of value='{svc.s.as_of.isoformat()}'></label>"
-            f"<button>{_t('search')}</button></form>")
+    opts = "".join(
+        f"<option value='{_e(c['corpus_key'])}'{' selected' if c['corpus_key'] == corpus else ''}>"
+        f"{_e(c['title'])}</option>"
+        for c in svc.corpora()
+    )
+    form = (
+        f"<form method=get action='/'><input type=search name=q value='{_e(query)}' autofocus>"
+        f"<select name=corpus><option value=''>{_t('all')}</option>{opts}</select>"
+        f"<label>{_t('as_of')} <input type=date name=as_of value='{svc.s.as_of.isoformat()}'></label>"
+        f"<button>{_t('search')}</button></form>"
+    )
     out = [form]
     if query:
         res = svc.kb_search(query, corpus or None, None, 20)
@@ -105,9 +142,11 @@ def page_search(svc: Service, query: str, corpus: str) -> HTMLResponse:
         for h in res["hits"]:
             link = "/p?" + urlencode({"ref": h["citation"], "as_of": svc.s.as_of.isoformat()})
             newer = f" · <em>{_t('newer')}</em>" if h["newer_version_exists"] else ""
-            out.append(f"<div class=hit><a href='{_e(link)}'>{_e(h['title'])} {_e(h['citation'].split('#', 1)[1])}</a>"
-                       f"<div class=hp>{_e(h['heading_path'])}</div><div>{_e(h['snippet'])}</div>"
-                       f"<div class=cite>{_e(h['citation'])}{newer}</div></div>")
+            out.append(
+                f"<div class=hit><a href='{_e(link)}'>{_e(h['title'])} {_e(h['citation'].split('#', 1)[1])}</a>"
+                f"<div class=hp>{_e(h['heading_path'])}</div><div>{_e(h['snippet'])}</div>"
+                f"<div class=cite>{_e(h['citation'])}{newer}</div></div>"
+            )
         if res["truncated"]:
             out.append(f"<p>{_t('more')}</p>")
     return _page("citata", "".join(out))
@@ -117,20 +156,26 @@ def page_provision(svc: Service, ref: str) -> HTMLResponse:
     r = svc.kb_get(ref, 1)
     v = r["version"]
     back = "/?" + urlencode({"as_of": svc.s.as_of.isoformat()})
-    parts = [f"<p><a href='{_e(back)}'>{_t('back')}</a></p>",
-             f"<h1>{_e(r['work']['title'])}</h1><div class=hp>{_e(r['heading_path'])}</div>",
-             f"<p class=cite>{_e(r['citation'])}</p>"]
+    parts = [
+        f"<p><a href='{_e(back)}'>{_t('back')}</a></p>",
+        f"<h1>{_e(r['work']['title'])}</h1><div class=hp>{_e(r['heading_path'])}</div>",
+        f"<p class=cite>{_e(r['citation'])}</p>",
+    ]
     if "superseded_by" in r:
         parts.append(f"<p class=note>{_t('newer')}: {_e(r['superseded_by']['version_date'])}</p>")
     parts.append(f"<div class=text>{_e(r['text'])}</div>")
     if r.get("pinpoint"):
-        parts.append(f"<h3>{_t('pinpoint')} {_e(r['pinpoint']['ref'])}</h3><div class=text>"
-                     f"{_e(r['pinpoint']['text'] or r['pinpoint'].get('problem'))}</div>")
+        parts.append(
+            f"<h3>{_t('pinpoint')} {_e(r['pinpoint']['ref'])}</h3><div class=text>"
+            f"{_e(r['pinpoint']['text'] or r['pinpoint'].get('problem'))}</div>"
+        )
     for a in r["assets"]:
         parts.append(f"<h4>{_e(a['caption'])}</h4><pre>{_e(a['content'])}</pre>")
-    parts.append(f"<table><tr><th>{_t('status')}</th><td>{_e(v['status_on_as_of'])} ({_e(svc.s.as_of)})</td></tr>"
-                 f"<tr><th>{_t('effective')}</th><td>{_e(v['effective_from'])} – {_e(v['effective_to'])}</td></tr>"
-                 f"<tr><th>{_t('source')}</th><td>{_e(v['source_url'])}</td></tr></table>")
+    parts.append(
+        f"<table><tr><th>{_t('status')}</th><td>{_e(v['status_on_as_of'])} ({_e(svc.s.as_of)})</td></tr>"
+        f"<tr><th>{_t('effective')}</th><td>{_e(v['effective_from'])} – {_e(v['effective_to'])}</td></tr>"
+        f"<tr><th>{_t('source')}</th><td>{_e(v['source_url'])}</td></tr></table>"
+    )
     if r.get("context"):
         parts.append(f"<h3>{_t('context')}</h3>")
         for c in r["context"]:
@@ -140,10 +185,13 @@ def page_provision(svc: Service, ref: str) -> HTMLResponse:
     parts.append(f"<h3>{_t('versions')}</h3><ul>")
     path = r["citation"].split("#", 1)[1]
     for ver in versions:
-        link = "/p?" + urlencode({"ref": f"{r['work']['cite_key']}@{ver['version_date']}#{path}",
-                                  "as_of": svc.s.as_of.isoformat()})
-        parts.append(f"<li><a href='{_e(link)}'>{_e(ver['version_date'])}</a> "
-                     f"{_e(ver['effective_from'])} – {_e(ver['effective_to'])}</li>")
+        link = "/p?" + urlencode(
+            {"ref": f"{r['work']['cite_key']}@{ver['version_date']}#{path}", "as_of": svc.s.as_of.isoformat()}
+        )
+        parts.append(
+            f"<li><a href='{_e(link)}'>{_e(ver['version_date'])}</a> "
+            f"{_e(ver['effective_from'])} – {_e(ver['effective_to'])}</li>"
+        )
     parts.append("</ul>")
     rel = svc.kb_related(r["citation"])
     if rel["relations"] or rel["external_links"]:
@@ -157,8 +205,13 @@ def page_provision(svc: Service, ref: str) -> HTMLResponse:
 
 
 def app() -> FastAPI:
-    api = FastAPI(title="citata", summary="Read API of a knowledge base of precisely cited text",
-                  version="0.0.1", docs_url=None, redoc_url=None)
+    api = FastAPI(
+        title="citata",
+        summary="Read API of a knowledge base of precisely cited text",
+        version="0.0.1",
+        docs_url=None,
+        redoc_url=None,
+    )
 
     @api.exception_handler(NotFound)
     def not_found(request: Request, exc: NotFound) -> JSONResponse:
@@ -169,25 +222,44 @@ def app() -> FastAPI:
         """The corpora the caller may read."""
         return {"corpora": svc.corpora()}
 
-    @api.get("/api/search", response_model=schemas.SearchResult, response_model_exclude_unset=True,
-             responses=ERRORS, tags=["read"])
-    def search(svc: Svc, q: Annotated[str, Query(min_length=1, description="Words, all required; a citation is "
-                                                 "looked up first")],
-               corpus: str | None = None, issuer: str | None = None, doc_type: str | None = None,
-               work: Annotated[str | None, Query(description="Citation key of one work")] = None,
-               limit: Annotated[int, Query(ge=1, le=50)] = 10):
+    @api.get(
+        "/api/search",
+        response_model=schemas.SearchResult,
+        response_model_exclude_unset=True,
+        responses=ERRORS,
+        tags=["read"],
+    )
+    def search(
+        svc: Svc,
+        q: Annotated[str, Query(min_length=1, description="Words, all required; a citation is looked up first")],
+        corpus: str | None = None,
+        issuer: str | None = None,
+        doc_type: str | None = None,
+        work: Annotated[str | None, Query(description="Citation key of one work")] = None,
+        limit: Annotated[int, Query(ge=1, le=50)] = 10,
+    ):
         """Full-text search over provisions in force on `as_of` (kb_search)."""
         filters = {k: v for k, v in (("issuer", issuer), ("doc_type", doc_type), ("work", work)) if v}
         return svc.kb_search(q, corpus, filters, limit)
 
-    @api.get("/api/provision", response_model=schemas.Provision, response_model_exclude_unset=True,
-             responses=ERRORS, tags=["read"])
+    @api.get(
+        "/api/provision",
+        response_model=schemas.Provision,
+        response_model_exclude_unset=True,
+        responses=ERRORS,
+        tags=["read"],
+    )
     def provision(svc: Svc, ref: Ref, context: Annotated[int, Query(ge=0, le=5)] = 0):
         """One provision by citation, with its version, assets, pinpoint and newer version (kb_get)."""
         return svc.kb_get(ref, context)
 
-    @api.get("/api/versions", response_model=schemas.Versions, response_model_exclude_unset=True,
-             responses=ERRORS, tags=["read"])
+    @api.get(
+        "/api/versions",
+        response_model=schemas.Versions,
+        response_model_exclude_unset=True,
+        responses=ERRORS,
+        tags=["read"],
+    )
     def versions(svc: Svc, work: Annotated[str, Query(min_length=1, description="Citation key or title")]):
         """Every published version of a work and what changed between them (kb_versions)."""
         return svc.kb_versions(work)
@@ -197,10 +269,19 @@ def app() -> FastAPI:
         """Relations to and from a provision or work, and outside objects that rest on it (kb_related)."""
         return svc.kb_related(ref)
 
-    @api.get("/api/check", response_model=schemas.Check, response_model_exclude_unset=True,
-             responses={401: ERRORS[401]}, tags=["check"])
-    def check(svc: Svc, ref: Ref, quote: str | None = None,
-              on: Annotated[dt.date | None, Query(description="Was the version in force on this day?")] = None):
+    @api.get(
+        "/api/check",
+        response_model=schemas.Check,
+        response_model_exclude_unset=True,
+        responses={401: ERRORS[401]},
+        tags=["check"],
+    )
+    def check(
+        svc: Svc,
+        ref: Ref,
+        quote: str | None = None,
+        on: Annotated[dt.date | None, Query(description="Was the version in force on this day?")] = None,
+    ):
         """For another system checking a citation: does the reference resolve, does the quote occur in the
         provision (white space ignored), and was that version in force on a given day. A lookup, no model."""
         return svc.check_quote(ref, quote, on)

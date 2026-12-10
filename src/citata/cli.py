@@ -1,16 +1,16 @@
 """Command line: set up the database, load and confirm documents, run the servers.
 
-    citata init [--pg-search]                     create the kb schema in the database named by CITATA_DSN
-    citata corpus add KEY --title ... --language zh --tokenizer cjk_bigram --profile legal_zh [--read-rule all]
-    citata check FILE --profile legal_zh          split a file and run the profile's checks; writes nothing
-    citata load FILE --corpus KEY --work KEY --title ... --version-date YYYY-MM-DD [--effective-from ...]
-    citata confirm WORK VERSION_DATE --by NAME [--effective-from ...]
-    citata end WORK VERSION_DATE --on YYYY-MM-DD --reason amended|repealed
-    citata relate KIND FROM TO                    KIND: amends, repeals, interprets, implements, cites
-    citata synonym CORPUS TERM EQUIVALENT --by NAME
-    citata reindex [--corpus KEY]
-    citata mcp --person NAME --as-of YYYY-MM-DD [--groups a,b] [--session ID]
-    citata serve [--host 127.0.0.1] [--port 8000]
+citata init [--pg-search]                     create the kb schema in the database named by CITATA_DSN
+citata corpus add KEY --title ... --language zh --tokenizer cjk_bigram --profile legal_zh [--read-rule all]
+citata check FILE --profile legal_zh          split a file and run the profile's checks; writes nothing
+citata load FILE --corpus KEY --work KEY --title ... --version-date YYYY-MM-DD [--effective-from ...]
+citata confirm WORK VERSION_DATE --by NAME [--effective-from ...]
+citata end WORK VERSION_DATE --on YYYY-MM-DD --reason amended|repealed
+citata relate KIND FROM TO                    KIND: amends, repeals, interprets, implements, cites
+citata synonym CORPUS TERM EQUIVALENT --by NAME
+citata reindex [--corpus KEY]
+citata mcp --person NAME --as-of YYYY-MM-DD [--groups a,b] [--session ID]
+citata serve [--host 127.0.0.1] [--port 8000]
 """
 
 from __future__ import annotations
@@ -125,8 +125,11 @@ def _run(a) -> int:
         from citata.mcp_server import run
         from citata.service import Session
 
-        run(Session(person=a.person, as_of=a.as_of, groups=tuple(g for g in a.groups.split(",") if g),
-                    session_id=a.session))
+        run(
+            Session(
+                person=a.person, as_of=a.as_of, groups=tuple(g for g in a.groups.split(",") if g), session_id=a.session
+            )
+        )
         return 0
     if a.cmd == "serve":
         import uvicorn
@@ -140,13 +143,32 @@ def _run(a) -> int:
         if a.cmd == "init":
             install_schema(conn, pg_search=a.pg_search)
         elif a.cmd == "corpus":
-            load.add_corpus(conn, a.key, a.title, a.language, a.tokenizer, a.profile, a.read_rule,
-                            not a.no_confirmation, not a.no_effective_dates)
+            load.add_corpus(
+                conn,
+                a.key,
+                a.title,
+                a.language,
+                a.tokenizer,
+                a.profile,
+                a.read_rule,
+                not a.no_confirmation,
+                not a.no_effective_dates,
+            )
         elif a.cmd == "load":
             vid, r = load.load_version(
-                conn, a.corpus, a.work, a.title, a.file, a.version_date, effective_from=a.effective_from,
-                promulgated_on=a.promulgated_on, source_url=a.source_url, issuer=a.issuer, doc_type=a.doc_type,
-                doc_number=a.doc_number)
+                conn,
+                a.corpus,
+                a.work,
+                a.title,
+                a.file,
+                a.version_date,
+                effective_from=a.effective_from,
+                promulgated_on=a.promulgated_on,
+                source_url=a.source_url,
+                issuer=a.issuer,
+                doc_type=a.doc_type,
+                doc_number=a.doc_number,
+            )
             print(json.dumps({"version_id": vid, "provisions": len(r.provisions)}))
         elif a.cmd == "confirm":
             load.confirm(conn, a.work, a.version_date, a.by, a.effective_from)

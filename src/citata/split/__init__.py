@@ -17,11 +17,11 @@ from typing import Protocol
 
 @dataclass
 class Segment:
-    kind: str                       # 'provision', 'heading' or 'front'
-    raw: str                        # exactly as in the source, whitespace and line ends included
-    path: str = ""                  # provisions only: stable within the work, unique in the version
+    kind: str  # 'provision', 'heading' or 'front'
+    raw: str  # exactly as in the source, whitespace and line ends included
+    path: str = ""  # provisions only: stable within the work, unique in the version
     number: str | None = None
-    heading_path: str = ""          # titles of the headings above it, joined with ' / '
+    heading_path: str = ""  # titles of the headings above it, joined with ' / '
     attrs: dict = field(default_factory=dict)
 
     @property
@@ -37,7 +37,7 @@ class Segment:
 class SplitResult:
     profile: str
     segments: list[Segment]
-    problems: list[str]             # empty means the file passed every check
+    problems: list[str]  # empty means the file passed every check
 
     @property
     def provisions(self) -> list[Segment]:
@@ -70,7 +70,9 @@ def general_checks(text: str, segments: list[Segment]) -> list[str]:
     problems = []
     joined = "".join(s.raw for s in segments)
     if joined != text:
-        at = next((i for i, (a, b) in enumerate(zip(joined, text, strict=False)) if a != b), min(len(joined), len(text)))
+        at = next(
+            (i for i, (a, b) in enumerate(zip(joined, text, strict=False)) if a != b), min(len(joined), len(text))
+        )
         problems.append(f"the pieces do not rejoin to the source (first difference at character {at})")
     seen: set[str] = set()
     for s in segments:

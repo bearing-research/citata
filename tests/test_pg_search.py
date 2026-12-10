@@ -13,6 +13,7 @@ from citata.service import Service, Session
 def svc(kb_bm25):
     def make(as_of=dt.date(2025, 6, 30)):
         return Service(connect(kb_bm25), Session(person="tester", as_of=as_of))
+
     return make
 
 

@@ -87,8 +87,9 @@ class LegalZhProfile:
             elif a:
                 path, n, sub = a
                 hp = " / ".join(stack[lv] for lv in sorted(stack))
-                segs.append(Segment("provision", ln, path=path, number=path, heading_path=hp,
-                                    attrs={"n": n, "sub": sub}))
+                segs.append(
+                    Segment("provision", ln, path=path, number=path, heading_path=hp, attrs={"n": n, "sub": sub})
+                )
             elif segs:
                 segs[-1].raw += ln
             else:
@@ -126,12 +127,14 @@ class LegalZhProfile:
         flines = lines_with_ends(front)
         toc_at = next((i for i, ln in enumerate(flines) if RE_TOC.match(ln)), None)
         if toc_at is not None:
-            toc = [h for h in map(_heading, flines[toc_at + 1:]) if h]
+            toc = [h for h in map(_heading, flines[toc_at + 1 :]) if h]
             levels = {h[0] for h in toc}
             want = [h for h in body_headings if h and h[0] in levels]
             if [h[2] for h in toc] != [h[2] for h in want]:
-                problems.append(f"the table of contents lists {len(toc)} headings and the body has {len(want)} "
-                                "at those levels, or their titles differ")
+                problems.append(
+                    f"the table of contents lists {len(toc)} headings and the body has {len(want)} "
+                    "at those levels, or their titles differ"
+                )
         return problems
 
     def pinpoint(self, body: str, parts: list[str]) -> str | None:
@@ -140,7 +143,7 @@ class LegalZhProfile:
             return None
         m = RE_ARTICLE.match(paras[0] + " ")
         if m:
-            paras[0] = paras[0][m.end():].strip() if m.end() <= len(paras[0]) else ""
+            paras[0] = paras[0][m.end() :].strip() if m.end() <= len(paras[0]) else ""
         # Paragraphs (款), each with the items (项) that follow it.
         kuan: list[tuple[str, list[str]]] = []
         for p in paras:

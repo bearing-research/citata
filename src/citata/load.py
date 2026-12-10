@@ -23,13 +23,24 @@ class LoadRefused(Exception):
         self.problems = problems or []
 
 
-def add_corpus(conn, key: str, title: str, language: str, tokenizer: str, profile: str, read_rule: str = "all",
-               needs_confirmation: bool = True, has_effective_dates: bool = True) -> None:
+def add_corpus(
+    conn,
+    key: str,
+    title: str,
+    language: str,
+    tokenizer: str,
+    profile: str,
+    read_rule: str = "all",
+    needs_confirmation: bool = True,
+    has_effective_dates: bool = True,
+) -> None:
     get_profile(profile)
     known = known_tokenizers(conn.cursor())
     if tokenizer not in known:
-        raise LoadRefused(f"tokenizer {tokenizer!r} is not available in this database (known: {', '.join(known)}; "
-                          "jieba needs schema/03_pg_search.sql and the pg_search extension)")
+        raise LoadRefused(
+            f"tokenizer {tokenizer!r} is not available in this database (known: {', '.join(known)}; "
+            "jieba needs schema/03_pg_search.sql and the pg_search extension)"
+        )
     conn.execute(
         """INSERT INTO kb.corpus (corpus_key, title, language, tokenizer, splitter_profile, read_rule,
                                   needs_confirmation, has_effective_dates)
@@ -41,8 +52,10 @@ def add_corpus(conn, key: str, title: str, language: str, tokenizer: str, profil
 
 def read_text(path: Path) -> tuple[bytes, str]:
     if path.suffix.lower() not in TEXT_SUFFIXES:
-        raise LoadRefused(f"{path.name}: only text and Markdown files can be loaded so far "
-                          f"({', '.join(TEXT_SUFFIXES)}); convert Word, HTML and PDF first")
+        raise LoadRefused(
+            f"{path.name}: only text and Markdown files can be loaded so far "
+            f"({', '.join(TEXT_SUFFIXES)}); convert Word, HTML and PDF first"
+        )
     data = path.read_bytes()
     try:
         return data, data.decode("utf-8-sig")
@@ -57,11 +70,23 @@ def check_file(conn, corpus: str, path: Path) -> SplitResult:
     return split(read_text(path)[1], row["splitter_profile"])
 
 
-def load_version(conn, corpus: str, cite_key: str, title: str, path: Path, version_date: dt.date, *,
-                 effective_from: dt.date | None = None, promulgated_on: dt.date | None = None,
-                 source_url: str | None = None, retrieved_at: dt.datetime | None = None,
-                 issuer: str | None = None, doc_type: str | None = None, doc_number: str | None = None,
-                 attrs: dict | None = None) -> tuple[int, SplitResult]:
+def load_version(
+    conn,
+    corpus: str,
+    cite_key: str,
+    title: str,
+    path: Path,
+    version_date: dt.date,
+    *,
+    effective_from: dt.date | None = None,
+    promulgated_on: dt.date | None = None,
+    source_url: str | None = None,
+    retrieved_at: dt.datetime | None = None,
+    issuer: str | None = None,
+    doc_type: str | None = None,
+    doc_number: str | None = None,
+    attrs: dict | None = None,
+) -> tuple[int, SplitResult]:
     data, _ = read_text(path)
     result = check_file(conn, corpus, path)
     if not result.ok:
@@ -87,8 +112,16 @@ def load_version(conn, corpus: str, cite_key: str, title: str, path: Path, versi
             """INSERT INTO kb.version (work_id, version_date, promulgated_on, effective_from, replaces_version_id,
                                        source_url, source_hash, retrieved_at)
                VALUES (%s, %s, %s, %s, %s, %s, %s, %s) RETURNING version_id""",
-            (work["work_id"], version_date, promulgated_on, effective_from, prev["version_id"] if prev else None,
-             source_url, h, retrieved_at or dt.datetime.now(dt.timezone.utc)),
+            (
+                work["work_id"],
+                version_date,
+                promulgated_on,
+                effective_from,
+                prev["version_id"] if prev else None,
+                source_url,
+                h,
+                retrieved_at or dt.datetime.now(dt.timezone.utc),
+            ),
         ).fetchone()
         for i, s in enumerate(result.provisions, 1):
             conn.execute(
@@ -118,23 +151,27 @@ def confirm(conn, cite_key: str, version_date: dt.date, by: str, effective_from:
         v = _version(conn, cite_key, version_date)
         start = effective_from or v["effective_from"]
         if effective_from and v["effective_from"] != effective_from:
-            conn.execute("UPDATE kb.version SET effective_from = %s WHERE version_id = %s",
-                         (effective_from, v["version_id"]))
+            conn.execute(
+                "UPDATE kb.version SET effective_from = %s WHERE version_id = %s", (effective_from, v["version_id"])
+            )
         if v["replaces_version_id"] and start:
             conn.execute(
                 """UPDATE kb.version SET effective_to = %s, end_reason = 'amended'
                     WHERE version_id = %s AND confirmed_at IS NOT NULL AND effective_to IS NULL""",
                 (start, v["replaces_version_id"]),
             )
-        conn.execute("UPDATE kb.version SET confirmed_by = %s, confirmed_at = now() WHERE version_id = %s",
-                     (by, v["version_id"]))
+        conn.execute(
+            "UPDATE kb.version SET confirmed_by = %s, confirmed_at = now() WHERE version_id = %s", (by, v["version_id"])
+        )
 
 
 def end_version(conn, cite_key: str, version_date: dt.date, effective_to: dt.date, reason: str) -> None:
     with conn.transaction():
         v = _version(conn, cite_key, version_date)
-        conn.execute("UPDATE kb.version SET effective_to = %s, end_reason = %s WHERE version_id = %s",
-                     (effective_to, reason, v["version_id"]))
+        conn.execute(
+            "UPDATE kb.version SET effective_to = %s, end_reason = %s WHERE version_id = %s",
+            (effective_to, reason, v["version_id"]),
+        )
 
 
 def _endpoint(conn, ref: str) -> tuple[int | None, int | None]:
@@ -149,8 +186,9 @@ def _endpoint(conn, ref: str) -> tuple[int | None, int | None]:
         raise LoadRefused(f"{ref}: a provision in a relation needs its version date (KEY@DATE#PATH)")
     key, date = head.split("@", 1)
     v = _version(conn, key, dt.date.fromisoformat(date))
-    p = conn.execute("SELECT provision_id FROM kb.provision WHERE version_id = %s AND path = %s",
-                     (v["version_id"], path)).fetchone()
+    p = conn.execute(
+        "SELECT provision_id FROM kb.provision WHERE version_id = %s AND path = %s", (v["version_id"], path)
+    ).fetchone()
     if p is None:
         raise LoadRefused(f"no provision {ref}")
     return None, p["provision_id"]
@@ -168,8 +206,10 @@ def add_relation(conn, kind: str, source: str, target: str) -> None:
 
 
 def add_synonym(conn, corpus: str, term: str, equivalent: str, by: str) -> None:
-    conn.execute("INSERT INTO kb.synonym (corpus_key, term, equivalent, added_by) VALUES (%s, %s, %s, %s)",
-                 (corpus, term, equivalent, by))
+    conn.execute(
+        "INSERT INTO kb.synonym (corpus_key, term, equivalent, added_by) VALUES (%s, %s, %s, %s)",
+        (corpus, term, equivalent, by),
+    )
     conn.commit()
 
 

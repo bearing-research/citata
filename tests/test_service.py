@@ -18,6 +18,7 @@ def svc(kb):
     def make(as_of=dt.date(2025, 6, 30), groups=()):
         conn = connect(kb)
         return Service(conn, Session(person="tester", as_of=as_of, groups=groups, session_id="s1"))
+
     return make
 
 
@@ -86,8 +87,11 @@ def test_get_with_pinpoint_context_and_newer_version(svc):
     assert r["pinpoint"] == {"ref": "第二款/第二项", "text": "（二）遵守保密纪律；"}
     assert [c["citation"] for c in r["context"]] == ["DAM@2024-12-01#第二条", "DAM@2024-12-01#第四条"]
     assert r["version"]["status_on_as_of"] == "in force"
-    assert r["superseded_by"] == {"version_date": "2026-05-01", "citation": "DAM@2026-05-01#第三条",
-                                  "text_changed": False}
+    assert r["superseded_by"] == {
+        "version_date": "2026-05-01",
+        "citation": "DAM@2026-05-01#第三条",
+        "text_changed": False,
+    }
     assert svc().kb_get("DAM#第四条")["superseded_by"]["text_changed"] is True
 
 
@@ -111,15 +115,19 @@ def test_versions_show_changes(svc):
     r = svc().kb_versions("DAM")
     assert [v["version_date"] for v in r["versions"]] == ["2024-12-01", "2026-05-01"]
     assert r["versions"][0]["end_reason"] == "amended"
-    assert r["versions"][1]["changes_from_previous"] == {"added": [], "removed": [],
-                                                        "changed": ["第二条", "第四条", "第七条"]}
+    assert r["versions"][1]["changes_from_previous"] == {
+        "added": [],
+        "removed": [],
+        "changed": ["第二条", "第四条", "第七条"],
+    }
     assert svc().kb_versions("示例档案管理办法")["work"]["cite_key"] == "DAM"
 
 
 def test_related(svc):
     r = svc().kb_related("WH1#3.1.2")
-    assert r["relations"] == [{"kind": "interprets", "direction": "outgoing",
-                               "target": "DAM@2024-12-01#第六条", "title": "示例档案管理办法"}]
+    assert r["relations"] == [
+        {"kind": "interprets", "direction": "outgoing", "target": "DAM@2024-12-01#第六条", "title": "示例档案管理办法"}
+    ]
     assert r["external_links"][0]["object_id"] == "R-17"
     back = svc().kb_related("DAM@2024-12-01#第六条")
     assert back["relations"][0]["direction"] == "incoming"
@@ -144,8 +152,15 @@ def test_access_log(svc):
 def test_unconfirmed_version_is_not_visible(empty_db):
     with connect(empty_db) as conn:
         load.add_corpus(conn, "law", "Laws", "zh", "cjk_bigram", "legal_zh")
-        load.load_version(conn, "law", "DAM", "示例档案管理办法", TEXTS / "law_v1.txt", dt.date(2024, 12, 1),
-                          effective_from=dt.date(2025, 1, 1))
+        load.load_version(
+            conn,
+            "law",
+            "DAM",
+            "示例档案管理办法",
+            TEXTS / "law_v1.txt",
+            dt.date(2024, 12, 1),
+            effective_from=dt.date(2025, 1, 1),
+        )
         s = Service(conn, Session(person="t", as_of=dt.date(2025, 6, 1)))
         assert s.kb_search("档案")["hits"] == []
         load.confirm(conn, "DAM", dt.date(2024, 12, 1), "librarian")

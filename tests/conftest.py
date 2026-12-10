@@ -63,30 +63,73 @@ def kb(make_db):
         install_schema(conn)
         load.add_corpus(conn, "law", "Test regulations", "zh", "cjk_bigram", "legal_zh")
         load.add_corpus(conn, "std", "Test standards", "zh", "cjk_bigram", "decimal")
-        load.add_corpus(conn, "paper", "Test papers", "en", "simple", "headings",
-                        needs_confirmation=False, has_effective_dates=False)
+        load.add_corpus(
+            conn,
+            "paper",
+            "Test papers",
+            "en",
+            "simple",
+            "headings",
+            needs_confirmation=False,
+            has_effective_dates=False,
+        )
         load.add_corpus(conn, "restricted", "Restricted", "zh", "cjk_bigram", "legal_zh", read_rule="legal")
-        load.load_version(conn, "law", "DAM", "示例档案管理办法", TEXTS / "law_v1.txt", dt.date(2024, 12, 1),
-                          effective_from=dt.date(2025, 1, 1), issuer="测试机关", doc_type="办法")
+        load.load_version(
+            conn,
+            "law",
+            "DAM",
+            "示例档案管理办法",
+            TEXTS / "law_v1.txt",
+            dt.date(2024, 12, 1),
+            effective_from=dt.date(2025, 1, 1),
+            issuer="测试机关",
+            doc_type="办法",
+        )
         load.confirm(conn, "DAM", dt.date(2024, 12, 1), "librarian")
-        load.load_version(conn, "law", "DAM", "示例档案管理办法", TEXTS / "law_v2.txt", dt.date(2026, 5, 1),
-                          issuer="测试机关", doc_type="办法")
+        load.load_version(
+            conn,
+            "law",
+            "DAM",
+            "示例档案管理办法",
+            TEXTS / "law_v2.txt",
+            dt.date(2026, 5, 1),
+            issuer="测试机关",
+            doc_type="办法",
+        )
         load.confirm(conn, "DAM", dt.date(2026, 5, 1), "librarian", effective_from=dt.date(2026, 7, 1))
-        load.load_version(conn, "std", "WH1", "示例仓储建筑设计标准", TEXTS / "standard.txt", dt.date(2025, 3, 1),
-                          effective_from=dt.date(2025, 6, 1))
+        load.load_version(
+            conn,
+            "std",
+            "WH1",
+            "示例仓储建筑设计标准",
+            TEXTS / "standard.txt",
+            dt.date(2025, 3, 1),
+            effective_from=dt.date(2025, 6, 1),
+        )
         load.confirm(conn, "WH1", dt.date(2025, 3, 1), "librarian")
-        load.load_version(conn, "paper", "OB2025", "A short paper written for the tests", TEXTS / "paper.md",
-                          dt.date(2025, 1, 1))
-        load.load_version(conn, "restricted", "SECRET", "内部示例规定", TEXTS / "law_v1.txt", dt.date(2024, 12, 1),
-                          effective_from=dt.date(2025, 1, 1))
+        load.load_version(
+            conn, "paper", "OB2025", "A short paper written for the tests", TEXTS / "paper.md", dt.date(2025, 1, 1)
+        )
+        load.load_version(
+            conn,
+            "restricted",
+            "SECRET",
+            "内部示例规定",
+            TEXTS / "law_v1.txt",
+            dt.date(2024, 12, 1),
+            effective_from=dt.date(2025, 1, 1),
+        )
         load.confirm(conn, "SECRET", dt.date(2024, 12, 1), "librarian")
         load.add_relation(conn, "interprets", "WH1@2025-03-01#3.1.2", "DAM@2024-12-01#第六条")
         load.add_synonym(conn, "law", "电子档案", "数字档案", "librarian")
         p = conn.execute("""SELECT p.provision_id FROM kb.provision p JOIN kb.version v USING (version_id)
                              JOIN kb.work w USING (work_id) WHERE w.cite_key = 'WH1' AND p.path = '3.1.2'""").fetchone()
         assert p is not None
-        conn.execute("""INSERT INTO kb.external_link (system, object_kind, object_id, provision_id, added_by)
-                        VALUES ('checker', 'rule', 'R-17', %s, 'librarian')""", (p["provision_id"],))
+        conn.execute(
+            """INSERT INTO kb.external_link (system, object_kind, object_id, provision_id, added_by)
+                        VALUES ('checker', 'rule', 'R-17', %s, 'librarian')""",
+            (p["provision_id"],),
+        )
     return dsn
 
 
@@ -100,11 +143,20 @@ def kb_bm25(make_db):
     with connect(dsn) as conn:
         install_schema(conn, pg_search=True)
         load.add_corpus(conn, "law", "Test regulations", "zh", "jieba", "legal_zh")
-        load.load_version(conn, "law", "DAM", "示例档案管理办法", TEXTS / "law_v1.txt", dt.date(2024, 12, 1),
-                          effective_from=dt.date(2025, 1, 1), doc_type="办法")
+        load.load_version(
+            conn,
+            "law",
+            "DAM",
+            "示例档案管理办法",
+            TEXTS / "law_v1.txt",
+            dt.date(2024, 12, 1),
+            effective_from=dt.date(2025, 1, 1),
+            doc_type="办法",
+        )
         load.confirm(conn, "DAM", dt.date(2024, 12, 1), "librarian")
-        load.load_version(conn, "law", "DAM", "示例档案管理办法", TEXTS / "law_v2.txt", dt.date(2026, 5, 1),
-                          doc_type="办法")
+        load.load_version(
+            conn, "law", "DAM", "示例档案管理办法", TEXTS / "law_v2.txt", dt.date(2026, 5, 1), doc_type="办法"
+        )
         load.confirm(conn, "DAM", dt.date(2026, 5, 1), "librarian", effective_from=dt.date(2026, 7, 1))
         load.add_synonym(conn, "law", "电子档案", "数字档案", "librarian")
     return dsn

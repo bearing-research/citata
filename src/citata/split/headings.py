@@ -29,7 +29,7 @@ class HeadingsProfile:
     def segments(self, text: str) -> list[Segment]:
         lines = lines_with_ends(text)
         segs: list[Segment] = []
-        stack: list[tuple[int, str]] = []          # (level, path component)
+        stack: list[tuple[int, str]] = []  # (level, path component)
         used: dict[tuple[str, ...], int] = {}
         fenced = False
         for ln in lines:
@@ -46,8 +46,16 @@ class HeadingsProfile:
                 comp = title if used[key] == 1 else f"{title}~{used[key]}"
                 hp = " / ".join(parent)
                 stack.append((level, comp))
-                segs.append(Segment("provision", ln, path="/".join((*parent, comp)), number=None,
-                                    heading_path=hp, attrs={"level": level, "title": title}))
+                segs.append(
+                    Segment(
+                        "provision",
+                        ln,
+                        path="/".join((*parent, comp)),
+                        number=None,
+                        heading_path=hp,
+                        attrs={"level": level, "title": title},
+                    )
+                )
             elif segs:
                 segs[-1].raw += ln
             else:

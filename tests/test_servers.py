@@ -33,8 +33,9 @@ def test_api(client):
     assert r["pinpoint"]["text"] == "2 货架之间的距离不应小于1.2m；"
     assert client.get("/api/versions", params={"work": "DAM"}, headers=H).json()["versions"]
     assert client.get("/api/related", params={"ref": "WH1#3.1.2", "as_of": "2025-07-01"}, headers=H).json()["relations"]
-    r = client.get("/api/check", params={"ref": "DAM@2024-12-01#第四条", "quote": "三十日内", "on": "2025-02-01"},
-                   headers=H).json()
+    r = client.get(
+        "/api/check", params={"ref": "DAM@2024-12-01#第四条", "quote": "三十日内", "on": "2025-02-01"}, headers=H
+    ).json()
     assert r["quote_found"] and r["in_force_on"]
     assert client.get("/api/provision", params={"ref": "DAM#第九十条"}, headers=H).status_code == 404
     assert client.get("/api/search", headers=H).status_code == 422
@@ -51,9 +52,10 @@ def test_optional_parts_are_left_out(client):
 def test_openapi(client):
     spec = client.get("/openapi.json").json()
     assert {"/api/search", "/api/provision", "/api/versions", "/api/related", "/api/check", "/api/corpora"} <= set(
-        spec["paths"])
+        spec["paths"]
+    )
     assert "/p" not in spec["paths"]
-    assert client.get("/docs").status_code == 404           # would load scripts from a CDN
+    assert client.get("/docs").status_code == 404  # would load scripts from a CDN
 
 
 def test_groups_header(client):

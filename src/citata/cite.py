@@ -31,10 +31,10 @@ RE_PART = re.compile(rf"第{NUM}[款项目]")
 
 @dataclass
 class Citation:
-    work: str | None = None          # a citation key
-    title: str | None = None         # or a title, to be looked up
+    work: str | None = None  # a citation key
+    title: str | None = None  # or a title, to be looked up
     version_date: dt.date | None = None
-    path: list[str] = field(default_factory=list)   # provision path components, pinpoints included
+    path: list[str] = field(default_factory=list)  # provision path components, pinpoints included
 
     @property
     def path_str(self) -> str:

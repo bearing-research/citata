@@ -49,7 +49,9 @@ def _status(v: dict, as_of: dt.date) -> str:
         return "not yet in force"
     if v.get("effective_to") and as_of >= v["effective_to"]:
         return "repealed" if v["end_reason"] == "repealed" else "superseded"
-    return "in force" if v.get("effective_from") or not v.get("has_effective_dates", True) else "in force (no start date)"
+    return (
+        "in force" if v.get("effective_from") or not v.get("has_effective_dates", True) else "in force (no start date)"
+    )
 
 
 def _d(x):
@@ -138,11 +140,15 @@ class Service:
 
     def _version_info(self, work: dict, v: dict) -> dict:
         return {
-            "version_date": _d(v["version_date"]), "promulgated_on": _d(v["promulgated_on"]),
-            "effective_from": _d(v["effective_from"]), "effective_to": _d(v["effective_to"]),
-            "end_reason": v["end_reason"], "confirmed_by": v["confirmed_by"],
+            "version_date": _d(v["version_date"]),
+            "promulgated_on": _d(v["promulgated_on"]),
+            "effective_from": _d(v["effective_from"]),
+            "effective_to": _d(v["effective_to"]),
+            "end_reason": v["end_reason"],
+            "confirmed_by": v["confirmed_by"],
             "status_on_as_of": _status({**v, "has_effective_dates": work["has_effective_dates"]}, self.s.as_of),
-            "source_url": v["source_url"], "source_hash": v["source_hash"],
+            "source_url": v["source_url"],
+            "source_hash": v["source_hash"],
         }
 
     # ----------------------------------------------------------------------------------------------- tools
@@ -167,13 +173,17 @@ class Service:
                 pass
 
         found = []
-        tokenizers = {r["corpus_key"]: r["tokenizer"] for r in self.conn.execute(
-            "SELECT corpus_key, tokenizer FROM kb.corpus WHERE corpus_key = ANY(%s)", (targets,)).fetchall()}
+        tokenizers = {
+            r["corpus_key"]: r["tokenizer"]
+            for r in self.conn.execute(
+                "SELECT corpus_key, tokenizer FROM kb.corpus WHERE corpus_key = ANY(%s)", (targets,)
+            ).fetchall()
+        }
         for ck in targets:
             try:
                 found += fts.search(self.conn.cursor(), ck, tokenizers[ck], query, self.s.as_of, filters, limit + 1)
             except ValueError:
-                continue                    # a tokenizer this backend does not have
+                continue  # a tokenizer this backend does not have
         found.sort(key=lambda r: (-r["rank"], r["provision_id"]))
         words = query_words(query)
         for r in found:
@@ -193,10 +203,15 @@ class Service:
             (provision_id,),
         ).fetchone()
         return {
-            "citation": _citation(r), "corpus": r["corpus_key"], "title": r["title"],
-            "heading_path": r["heading_path"], "snippet": _snippet(r["body"], words),
-            "effective_from": _d(r["effective_from"]), "effective_to": _d(r["effective_to"]),
-            "newer_version_exists": r["newer_version"], "match": match,
+            "citation": _citation(r),
+            "corpus": r["corpus_key"],
+            "title": r["title"],
+            "heading_path": r["heading_path"],
+            "snippet": _snippet(r["body"], words),
+            "effective_from": _d(r["effective_from"]),
+            "effective_to": _d(r["effective_to"]),
+            "newer_version_exists": r["newer_version"],
+            "match": match,
             **({"rank": round(rank, 4)} if rank is not None else {}),
         }
 
@@ -205,13 +220,17 @@ class Service:
         work, v, p, pin = self.resolve(ref)
         if p is None:
             raise NotFound(f"{ref!r} names a work or version, not a provision; use kb_versions or add a provision")
-        self.log("get", {"ref": ref, "citation": _citation({**work, **v, "path": p["path"]}), "as_of": _d(self.s.as_of)})
+        self.log(
+            "get", {"ref": ref, "citation": _citation({**work, **v, "path": p["path"]}), "as_of": _d(self.s.as_of)}
+        )
         out: dict = {
-            "notice": NOTICE, "as_of": _d(self.s.as_of),
+            "notice": NOTICE,
+            "as_of": _d(self.s.as_of),
             "citation": _citation({**work, **v, "path": p["path"]}),
             "work": {k: work[k] for k in ("cite_key", "title", "issuer", "doc_type", "doc_number", "corpus_key")},
             "version": self._version_info(work, v),
-            "heading_path": p["heading_path"], "text": p["body"],
+            "heading_path": p["heading_path"],
+            "text": p["body"],
             "assets": self.conn.execute(
                 "SELECT kind, caption, content, object_hash FROM kb.asset WHERE provision_id = %s ORDER BY ordinal",
                 (p["provision_id"],),
@@ -219,16 +238,25 @@ class Service:
         }
         if pin:
             part = get_profile(work["splitter_profile"]).pinpoint(p["body"], pin)
-            out["pinpoint"] = {"ref": "/".join(pin), "text": part,
-                               **({} if part else {"problem": "not found in the provision's text"})}
+            out["pinpoint"] = {
+                "ref": "/".join(pin),
+                "text": part,
+                **({} if part else {"problem": "not found in the provision's text"}),
+            }
         if context:
             rows = self.conn.execute(
                 """SELECT path, heading_path, body FROM kb.provision WHERE version_id = %s
                      AND ordinal BETWEEN %s AND %s AND ordinal <> %s ORDER BY ordinal""",
                 (v["version_id"], p["ordinal"] - context, p["ordinal"] + context, p["ordinal"]),
             ).fetchall()
-            out["context"] = [{"citation": _citation({**work, **v, "path": r["path"]}),
-                               "heading_path": r["heading_path"], "text": r["body"]} for r in rows]
+            out["context"] = [
+                {
+                    "citation": _citation({**work, **v, "path": r["path"]}),
+                    "heading_path": r["heading_path"],
+                    "text": r["body"],
+                }
+                for r in rows
+            ]
         newer = self.conn.execute(
             """SELECT n.version_date, q.path, q.body_hash FROM kb.v_version_live n
                  LEFT JOIN kb.provision q ON q.version_id = n.version_id AND q.path = %s
@@ -239,7 +267,8 @@ class Service:
             out["superseded_by"] = {
                 "version_date": _d(newer["version_date"]),
                 "citation": _citation({**work, "version_date": newer["version_date"], "path": p["path"]})
-                if newer["path"] else None,
+                if newer["path"]
+                else None,
                 "text_changed": None if newer["path"] is None else newer["body_hash"] != p["body_hash"],
             }
         return out
@@ -253,8 +282,13 @@ class Service:
         ).fetchall()
         out, prev = [], None
         for v in vs:
-            cur = {r["path"]: r["body_hash"] for r in self.conn.execute(
-                "SELECT path, body_hash FROM kb.provision WHERE version_id = %s ORDER BY ordinal", (v["version_id"],))}
+            cur = {
+                r["path"]: r["body_hash"]
+                for r in self.conn.execute(
+                    "SELECT path, body_hash FROM kb.provision WHERE version_id = %s ORDER BY ordinal",
+                    (v["version_id"],),
+                )
+            }
             info = self._version_info(w, v)
             info["provisions"] = len(cur)
             if prev is not None:
@@ -265,9 +299,12 @@ class Service:
                 }
             out.append(info)
             prev = cur
-        return {"notice": NOTICE, "as_of": _d(self.s.as_of),
-                "work": {k: w[k] for k in ("cite_key", "title", "issuer", "doc_type", "doc_number", "corpus_key")},
-                "versions": out}
+        return {
+            "notice": NOTICE,
+            "as_of": _d(self.s.as_of),
+            "work": {k: w[k] for k in ("cite_key", "title", "issuer", "doc_type", "doc_number", "corpus_key")},
+            "versions": out,
+        }
 
     def kb_related(self, ref: str) -> dict:
         work, v, p, _ = self.resolve(ref)
@@ -284,8 +321,11 @@ class Service:
         ).fetchall()
         rel = []
         for r in rows:
-            other_w, other_p = ((r["to_work_id"], r["to_provision_id"]) if r["direction"] == "outgoing"
-                                else (r["from_work_id"], r["from_provision_id"]))
+            other_w, other_p = (
+                (r["to_work_id"], r["to_provision_id"])
+                if r["direction"] == "outgoing"
+                else (r["from_work_id"], r["from_provision_id"])
+            )
             target = self._describe(other_w, other_p, readable)
             if target:
                 rel.append({"kind": r["kind"], "direction": r["direction"], **target})
@@ -296,9 +336,13 @@ class Service:
                      FROM kb.external_link WHERE provision_id = %s ORDER BY system, object_kind, object_id""",
                 (p["provision_id"],),
             ).fetchall()
-        return {"notice": NOTICE, "as_of": _d(self.s.as_of),
-                "ref": _citation({**work, **v, "path": p["path"]}) if p else work["cite_key"],
-                "relations": rel, "external_links": links}
+        return {
+            "notice": NOTICE,
+            "as_of": _d(self.s.as_of),
+            "ref": _citation({**work, **v, "path": p["path"]}) if p else work["cite_key"],
+            "relations": rel,
+            "external_links": links,
+        }
 
     def _describe(self, work_id, provision_id, readable) -> dict | None:
         if provision_id:
@@ -308,8 +352,9 @@ class Service:
                 (provision_id,),
             ).fetchone()
             return None if r["corpus_key"] not in readable else {"target": _citation(r), "title": r["title"]}
-        r = self.conn.execute("SELECT cite_key, title, corpus_key FROM kb.work WHERE work_id = %s",
-                              (work_id,)).fetchone()
+        r = self.conn.execute(
+            "SELECT cite_key, title, corpus_key FROM kb.work WHERE work_id = %s", (work_id,)
+        ).fetchone()
         return None if r["corpus_key"] not in readable else {"target": r["cite_key"], "title": r["title"]}
 
     def check_quote(self, ref: str, quote: str | None, on: dt.date | None) -> dict:
@@ -319,8 +364,7 @@ class Service:
         except NotFound as e:
             self.log("check", {"ref": ref, "resolves": False})
             return {"resolves": False, "problem": str(e)}
-        out: dict = {"resolves": p is not None,
-                     "citation": _citation({**work, **v, "path": p["path"]}) if p else None}
+        out: dict = {"resolves": p is not None, "citation": _citation({**work, **v, "path": p["path"]}) if p else None}
         if p is not None and quote:
             text = p["body"]
             if pin:
@@ -328,7 +372,8 @@ class Service:
             out["quote_found"] = _squash(quote) in _squash(text)
         if on:
             out["in_force_on"] = _status({**v, "has_effective_dates": work["has_effective_dates"]}, on).startswith(
-                "in force")
+                "in force"
+            )
         self.log("check", {"ref": ref, **{k: out[k] for k in out if k != "citation"}})
         return out
 
