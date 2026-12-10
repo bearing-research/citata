@@ -1,4 +1,4 @@
-"""Turn a Word or PDF original into the plain text a splitter reads: one paragraph per line.
+"""Turn a Word, PDF or HTML original into the plain text a splitter reads: one paragraph per line.
 
 The splitters cut on line starts, so what matters is that every paragraph starts a line and no paragraph is broken
 across lines. Word files carry their paragraphs; PDFs carry only positioned lines, so paragraphs are rebuilt from
@@ -21,12 +21,20 @@ is listed in `warnings` (pages with no text layer need OCR first; Word paragraph
 number, which is not part of the text; Word elements whose text was not read, such as formulas, are named). A
 Word file is read as it now stands: tracked insertions are in the text, tracked deletions are not. Footnotes, and
 text of other documents printed on the same page (a gazette runs one document into the next), stay in the text; a
-splitter's checks catch some of this, not all. Prefer the Word file where an issuer publishes both. Needs the
-`convert` extra (`pdfplumber`, `python-docx`).
+splitter's checks catch some of this, not all. Prefer the Word file where an issuer publishes both.
+
+HTML pages carry their paragraphs as block elements (p, div, headings, list items, table rows); each becomes a line,
+with runs of white space inside it (line ends in the source, non-breaking spaces) collapsed to one space, soft hyphens
+removed, and a <br> kept as a line break; a <pre> keeps its line ends. Table rows become tab-separated lines, as from
+Word. A page's own furniture (script, style, nav, forms, buttons, links styled as buttons, hidden elements, and a
+header or footer outside any article, section or main element) is dropped. Where the text sits inside
+the site's menus and listings, name the element that holds it (`root`, an id or a tag name); otherwise the page's
+<main>, else its <body>, is read. Needs the `convert` extra (`pdfplumber`, `python-docx`, `lxml`).
 """
 
 from __future__ import annotations
 
+import codecs
 import re
 import statistics
 import unicodedata
@@ -35,7 +43,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 
-SUFFIXES = (".docx", ".pdf")
+SUFFIXES = (".docx", ".pdf", ".html", ".htm")
 
 RE_PAGE_NUMBER = re.compile(
     r"^[\s\-—–－·•]*(?:\d+|[ivxlcIVXLC]+|第\s*\d+\s*页(?:\s*[,，/]?\s*共\s*\d+\s*页)?|\d+\s*/\s*\d+)[\s\-—–－·•]*$"
@@ -62,12 +70,17 @@ class Conversion:
     warnings: list[str] = field(default_factory=list)
 
 
-def convert(path: Path) -> Conversion:
+def convert(path: Path, root: str | None = None) -> Conversion:
+    """`root` applies to HTML only: the id or tag name of the element that holds the text."""
     suffix = path.suffix.lower()
+    if root is not None and suffix not in (".html", ".htm"):
+        raise ConversionError(f"{path.name}: a root element applies to HTML files only")
     if suffix == ".docx":
         return docx_to_text(path)
     if suffix == ".pdf":
         return pdf_to_text(path)
+    if suffix in (".html", ".htm"):
+        return html_to_text(path, root)
     raise ConversionError(f"{path.name}: can convert {', '.join(SUFFIXES)} only")
 
 
@@ -190,6 +203,181 @@ def _numbered(p) -> bool:
 def _row(cells) -> str:
     """One table row: cells in order, each on one line, separated by tabs. Empty cells are kept, so columns line up."""
     return "\t".join(" ".join(c.split()) for c in cells)
+
+
+# HTML
+
+HTML_BLOCK = {
+    "address", "article", "aside", "blockquote", "body", "caption", "center", "dd", "details", "dialog", "div", "dl",
+    "dt", "fieldset", "figcaption", "figure", "h1", "h2", "h3", "h4", "h5", "h6", "hr", "li", "main", "ol", "p", "pre",
+    "section", "summary", "table", "tbody", "td", "tfoot", "th", "thead", "tr", "ul",
+}  # fmt: skip
+HTML_DROP = {
+    "button", "footer", "form", "head", "header", "iframe", "input", "nav", "noscript", "object", "script", "select",
+    "style", "svg", "template", "textarea", "title",
+}  # fmt: skip
+RE_SPACE = re.compile(r"[ \t\n\r\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+")  # not U+200B..D
+RE_ZERO_WIDTH = re.compile(r"[\u00ad\u200b\ufeff]")  # soft hyphens too: Word puts them inside words
+HTML_SECTIONING = {"article", "main", "section"}  # a <header> or <footer> inside one belongs to the text
+
+
+RE_META_CHARSET = re.compile(rb"""<meta[^>]+charset\s*=\s*["']?([A-Za-z0-9_.:-]+)""", re.IGNORECASE)
+RE_XML_DECLARATION = re.compile(r"^\s*<\?xml[^>]*\?>")
+# Labels that browsers read as a wider encoding (WHATWG Encoding Standard): pages that say gb2312 or iso-8859-1 are
+# routinely written in GBK or Windows-1252, and the narrower codec would lose their characters.
+CHARSET_ALIASES = {
+    **dict.fromkeys(("gb2312", "gb_2312", "gb_2312-80", "gbk", "x-gbk", "csgb2312", "chinese", "iso-ir-58"), "gb18030"),
+    **dict.fromkeys(("big5", "x-x-big5", "cn-big5", "csbig5", "big5-hkscs"), "big5hkscs"),
+    **dict.fromkeys(("shift_jis", "shift-jis", "sjis", "x-sjis", "ms_kanji", "csshiftjis", "windows-31j"), "cp932"),
+    **dict.fromkeys(("euc-kr", "ks_c_5601-1987", "korean", "cseuckr", "windows-949"), "cp949"),
+    **dict.fromkeys(
+        ("iso-8859-1", "iso8859-1", "iso_8859-1", "latin1", "l1", "cp819", "ibm819", "us-ascii", "ascii",
+         "ansi_x3.4-1968", "windows-1252", "x-cp1252"),
+        "cp1252",
+    ),
+}  # fmt: skip
+
+
+def _decode(data: bytes, encoding: str, warnings: list[str]) -> str:
+    try:
+        return data.decode(encoding)
+    except UnicodeDecodeError:
+        text = data.decode(encoding, errors="replace")
+        warnings.append(f"bytes that are not {encoding} were replaced with U+FFFD; check the page's encoding")
+        return text
+
+
+def _html_decode(data: bytes, warnings: list[str]) -> str:
+    """A page's text: by its byte-order mark, else its <meta charset> (read as browsers read it), else UTF-8 if it
+    decodes, else Windows-1252 (what browsers assume for a page that names no encoding). The server's Content-Type
+    header is not kept with a saved file, so it cannot be consulted. Bytes that do not decode are replaced, and a
+    warning says so."""
+    for bom, enc in ((b"\xef\xbb\xbf", "utf-8"), (b"\xff\xfe", "utf-16-le"), (b"\xfe\xff", "utf-16-be")):
+        if data.startswith(bom):
+            return _decode(data[len(bom) :], enc, warnings)
+    m = RE_META_CHARSET.search(data[:4096])
+    if m:
+        label = m.group(1).decode("ascii").lower()
+        enc = CHARSET_ALIASES.get(label, label)
+        try:
+            codecs.lookup(enc)
+        except LookupError:
+            pass  # an encoding Python does not know: fall back as if none were named
+        else:
+            return _decode(data, enc, warnings)
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        return _decode(data, "cp1252", warnings)
+
+
+def html_to_text(path: Path, root: str | None = None) -> Conversion:
+    import lxml.etree
+    import lxml.html
+
+    data = path.read_bytes()
+    warnings: list[str] = []
+    # lxml refuses a str that still declares an encoding (XHTML's <?xml ... encoding="utf-8"?>); it is decoded already
+    text = RE_XML_DECLARATION.sub("", _html_decode(data, warnings), count=1)
+    try:
+        doc = lxml.html.document_fromstring(text)
+    except (lxml.etree.ParserError, ValueError) as e:
+        raise ConversionError(f"{path.name} is not an HTML file: {e}") from e
+    if root is not None:
+        found = doc.get_element_by_id(root, None)
+        if found is None:
+            hits = list(doc.iter(root)) if re.fullmatch(r"[A-Za-z][A-Za-z0-9]*", root) else []
+            if len(hits) != 1:
+                raise ConversionError(f"{path.name}: no element with id {root!r} and not one <{root}> element")
+            found = hits[0]
+        start = found
+    else:
+        mains = list(doc.iter("main"))
+        body = doc.find("body")
+        start = mains[0] if len(mains) == 1 else body if body is not None else doc
+    skipped: set[str] = set()
+    lines: list[str] = []
+    buf: list[str] = []
+
+    def flush(pre: bool = False) -> None:
+        raw = RE_ZERO_WIDTH.sub("", "".join(buf))
+        buf.clear()
+        for part in raw.split("\n") if pre else (raw,):  # <pre> keeps its line ends
+            text = RE_SPACE.sub(" ", part).strip()
+            if text:
+                lines.append(text)
+
+    def page_furniture(el) -> bool:
+        """A <header> or <footer> of the page, not one inside an article, section or main element."""
+        return not any(a.tag in HTML_SECTIONING for a in el.iterancestors())
+
+    def dropped(el) -> bool:
+        if el.tag in ("header", "footer"):
+            return page_furniture(el)
+        if el.tag in HTML_DROP or el.get("hidden") is not None or el.get("aria-hidden") == "true":
+            return True
+        if el.get("role") == "button" or "btn" in (el.get("class") or "").split():
+            return True
+        style = (el.get("style") or "").replace(" ", "").lower()
+        return "display:none" in style
+
+    def cell_text(el) -> str:
+        """A table cell on one line: its blocks joined by spaces."""
+        nonlocal lines
+        outer, lines = lines, []
+        if el.text:
+            buf.append(el.text)
+        walk(el)
+        flush()
+        inner, lines = lines, outer
+        return " ".join(inner)
+
+    def walk(el) -> None:
+        for child in el:
+            if not isinstance(child.tag, str):  # a comment or processing instruction; its tail is text
+                if child.tail:
+                    buf.append(child.tail)
+                continue
+            if dropped(child):
+                pass
+            elif child.tag == "br":
+                flush()
+            elif child.tag in ("img", "math", "canvas", "video", "audio"):
+                if child.tag != "img" or child.get("alt"):
+                    skipped.add(child.tag)
+            elif child.tag == "tr":
+                flush()
+                cells = [
+                    cell_text(c) for c in child if isinstance(c.tag, str) and c.tag in ("td", "th") and not dropped(c)
+                ]
+                if any(cells):
+                    lines.append(_row(cells))
+            elif child.tag == "pre":
+                flush()
+                if child.text:
+                    buf.append(child.text)
+                walk(child)
+                flush(pre=True)
+            elif child.tag in HTML_BLOCK:
+                flush()
+                if child.text:
+                    buf.append(child.text)
+                walk(child)
+                flush()
+            else:
+                if child.text:
+                    buf.append(child.text)
+                walk(child)
+            if child.tail:
+                buf.append(child.tail)
+
+    if start.text:
+        buf.append(start.text)
+    walk(start)
+    flush()
+    if skipped:
+        warnings.append(f"content that is not text was left out: {', '.join(sorted(skipped))}")
+    return _finish("\n".join(lines) + "\n" if lines else "", warnings)
 
 
 # PDF

@@ -298,3 +298,83 @@ def test_legal_zh_a_note_under_a_heading_is_not_its_title(heading, note):
     r = split(f"第一章　总则\n第一条　甲。\n{heading}\n{note}\n第二条　乙。\n", "legal_zh")
     assert not r.ok and any("text under heading" in p for p in r.problems)
     assert r.provisions[1].heading_path == heading.replace("\u3000", " ")
+
+
+def test_sections_profile(read):
+    text = read("code_chapter.txt")
+    r = split(text, "sections")
+    assert r.ok, r.problems
+    assert "".join(s.raw for s in r.segments) == text
+    assert [p.path for p in r.provisions] == ["9.04.010", "9.04.020", "9.04.105", "9.04.210", "9.04.215"]
+    first = r.provisions[0]
+    assert first.label == "9.04.010" and first.wording == "Purpose.\nThis chapter regulates sheds and fences."
+    assert r.provisions[0].heading_path == "Chapter 9.04 SHEDS AND FENCES / PART 100 General."
+    assert r.provisions[3].heading_path.endswith("/ PART 200 Amendments to the model code.")
+    assert r.segments[0].kind == "front" and r.segments[0].raw == "Title 9 SAMPLE CODE\n"
+    # the list of sections is kept with the chapter's heading, not stored
+    assert any(s.attrs.get("listing") for s in r.segments)
+    # a line of text that starts with a section number is taken for that section: the checks report it
+    broken = text.replace("feet. Section 9.04.010", "feet. Section\n9.04.010")
+    assert "section 9.04.010 occurs twice" in split(broken, "sections").problems
+
+
+def test_sections_profile_reports_order_repeat_and_list():
+    head = "Chapter 9.04 SHEDS\nSections:\n9.04.010 One.\n9.04.020 Two.\n"
+    r = split(head + "9.04.010 One.\nText.\n9.04.030 Three.\nText.\n", "sections")
+    assert any("not listed: 9.04.030" in p for p in r.problems)
+    assert any("listed, not in the text: 9.04.020" in p for p in r.problems)
+    r = split("Chapter 9.04 SHEDS\n9.04.020 Two.\nText.\n9.04.010 One.\nText.\n", "sections")
+    assert r.problems == ["section 9.04.010 follows 9.04.020: sections must rise"]
+    r = split("Chapter 9.04 SHEDS\n9.04.010 One.\nText.\nPART 2 Late.\n", "sections")
+    assert any("heading 'PART 2 Late.' is not followed by a section" in p for p in r.problems)
+    assert any(p.startswith("no chapter line") for p in split("No chapter here.\n", "sections").problems)
+
+
+def test_sections_profile_numbering_schemes():
+    # a dashed rule chapter with numbers read as decimals (0107 comes after 010 and before 0110), section numbers
+    # alone on their line, and an abbreviation before the number
+    text = (
+        "Chapter 51-99 WAC\nSAMPLE RULES\n51-99-001\nAuthority.\nText.\n51-99-0107\nSection 107.\nText.\n"
+        "WAC 51-99-0110\nReserved.\n51-99-480000\nLast.\n107.2 Not a section: a model code number.\n"
+    )
+    r = split(text, "sections")
+    assert r.ok, r.problems
+    assert [p.path for p in r.provisions] == ["51-99-001", "51-99-0107", "51-99-0110", "51-99-480000"]
+    assert r.provisions[0].heading_path == "Chapter 51-99 WAC SAMPLE RULES"
+    # numbers with no leading zero compare as whole numbers, and a letter after the chapter number is part of it
+    r = split("30.52A BUILDING\n30.52A.9 Nine.\nText.\n30.52A.10 Ten.\nText.\n30.52A.10A Ten A.\nText.\n", "sections")
+    assert r.ok, r.problems
+    assert [p.path for p in r.provisions] == ["30.52A.9", "30.52A.10", "30.52A.10A"]
+
+
+def test_sections_pinpoint(read):
+    from citata.split import get_profile
+
+    r = split(read("code_chapter.txt"), "sections")
+    body = r.provisions[3].body
+    prof = get_profile("sections")
+    assert prof.pinpoint(body, ["105.2"]) == (
+        "105.2 Work exempt from permit. The following work is exempt:\n1. Fences not over 7 feet high.\n"
+        "2. Sheds not over 200 square feet."
+    )
+    assert (prof.pinpoint(body, ["105.2.1"]) or "").startswith("105.2.1 Emergency repairs.")
+    assert prof.pinpoint(body, ["105.9"]) is None
+    assert prof.pinpoint(body, ["A"]) is None
+
+
+def test_sections_prose_heading_full_stop_and_prefixed_label():
+    # a wrapped sentence starting "Article 3 of" stays in its section; a number with a full stop is a section
+    text = (
+        "Chapter 9.04\n9.04.010 Purpose.\nThe following amends\nArticle 3 of the model code as shown.\n"
+        "9.04.020. Two.\nText.\nARTICLE II - DEFINITIONS\n9.04.030 Three.\nText.\n"
+    )
+    r = split(text, "sections")
+    assert r.ok, r.problems
+    assert [p.path for p in r.provisions] == ["9.04.010", "9.04.020", "9.04.030"]
+    assert r.provisions[0].body.endswith("Article 3 of the model code as shown.")
+    assert r.provisions[1].label == "9.04.020." and r.provisions[1].wording == "Two.\nText."
+    assert r.provisions[2].heading_path == "Chapter 9.04 / ARTICLE II - DEFINITIONS"
+    # the label carries the prefix, so a renumbered section keeps the same wording
+    old = split("Chapter 51-99 WAC\nWAC 51-99-0110 Reserved.\n", "sections").provisions[0]
+    new = split("Chapter 51-99 WAC\nWAC 51-99-0120 Reserved.\n", "sections").provisions[0]
+    assert old.label == "WAC 51-99-0110" and old.wording_hash == new.wording_hash
