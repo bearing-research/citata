@@ -45,14 +45,18 @@ def _citation(row: dict) -> str:
     return f"{row['cite_key']}@{row['version_date'].isoformat()}#{row['path']}"
 
 
-def _status(v: dict, as_of: dt.date) -> str:
-    if v.get("effective_from") and as_of < v["effective_from"]:
-        return "not yet in force"
+def _status(v: dict, as_of: dt.date, in_force: bool) -> str:
+    """A version's status on a day. `in_force` is whether `kb.versions_on(as_of)` returns it, the one rule for
+    which version is in force (an undated version in a dated corpus counts from its version date; where several
+    are open, the latest)."""
+    if in_force:
+        dated = v.get("has_effective_dates", True)
+        return "in force (no start date)" if dated and not v.get("effective_from") else "in force"
     if v.get("effective_to") and as_of >= v["effective_to"]:
         return "repealed" if v["end_reason"] == "repealed" else "superseded"
-    return (
-        "in force" if v.get("effective_from") or not v.get("has_effective_dates", True) else "in force (no start date)"
-    )
+    if v.get("has_effective_dates", True) and as_of < (v.get("effective_from") or v["version_date"]):
+        return "not yet in force"
+    return "superseded"
 
 
 def _d(x):
@@ -137,6 +141,19 @@ class Service:
                 return work, v, p, c.path[cut:]
         raise NotFound(f"{work['cite_key']}@{v['version_date']} has no provision {c.path_str}")
 
+    def _in_force(self, v: dict, on: dt.date) -> bool:
+        return (
+            self.conn.execute(
+                # The work is named so that only its versions are read, not every work's.
+                "SELECT 1 FROM kb.versions_on(%s) WHERE work_id = %s AND version_id = %s",
+                (on, v["work_id"], v["version_id"]),
+            ).fetchone()
+            is not None
+        )
+
+    def _status(self, work: dict, v: dict, on: dt.date) -> str:
+        return _status({**v, "has_effective_dates": work["has_effective_dates"]}, on, self._in_force(v, on))
+
     def _version_info(self, work: dict, v: dict) -> dict:
         return {
             "version_date": _d(v["version_date"]),
@@ -145,7 +162,7 @@ class Service:
             "effective_to": _d(v["effective_to"]),
             "end_reason": v["end_reason"],
             "confirmed_by": v["confirmed_by"],
-            "status_on_as_of": _status({**v, "has_effective_dates": work["has_effective_dates"]}, self.s.as_of),
+            "status_on_as_of": self._status(work, v, self.s.as_of),
             "source_url": v["source_url"],
             "source_hash": v["source_hash"],
             "source_type": v["source_type"],
@@ -308,35 +325,70 @@ class Service:
         }
 
     def kb_related(self, ref: str) -> dict:
+        """Relations to and from a provision or work, and outside objects that rest on it. A link made on an
+        article carries over to the same article (same path) of the work's other versions where the wording is
+        unchanged (same body hash); such an entry names, in `made_on`, the provision it was made on. Where the
+        wording changed, the link stays with the version it was made on."""
         work, v, p, _ = self.resolve(ref)
         self.log("related", {"ref": ref})
         readable = self._readable()
+        same: list[int] = []  # this provision and its unchanged twins in the work's other versions
+        made_on: dict[int, str] = {}
+        if p:
+            for r in self.conn.execute(
+                """SELECT q.provision_id, q.path, v.version_date, v.cite_key FROM kb.provision q
+                     JOIN kb.v_version_live v USING (version_id)
+                    WHERE v.work_id = %s AND q.path = %s AND q.body_hash = %s""",
+                (work["work_id"], p["path"], p["body_hash"]),
+            ).fetchall():
+                same.append(r["provision_id"])
+                made_on[r["provision_id"]] = _citation(r)
+            if p["provision_id"] not in same:  # a version not yet published, read by its own reference
+                same.append(p["provision_id"])
         rows = self.conn.execute(
             """SELECT r.kind, r.from_work_id, r.from_provision_id, r.to_work_id, r.to_provision_id,
-                      CASE WHEN r.from_work_id = %(w)s OR r.from_provision_id = %(p)s THEN 'outgoing'
+                      CASE WHEN r.from_provision_id = %(p)s THEN 'outgoing'
+                           WHEN r.to_provision_id = %(p)s THEN 'incoming'  -- from an unchanged twin of its own
+                           WHEN r.from_work_id = %(w)s OR r.from_provision_id = ANY(%(ps)s) THEN 'outgoing'
                            ELSE 'incoming' END AS direction
                  FROM kb.relation r
                 WHERE r.from_work_id = %(w)s OR r.to_work_id = %(w)s
-                   OR r.from_provision_id = %(p)s OR r.to_provision_id = %(p)s""",
-            {"w": work["work_id"], "p": p["provision_id"] if p else None},
+                   OR r.from_provision_id = ANY(%(ps)s) OR r.to_provision_id = ANY(%(ps)s)
+                ORDER BY COALESCE(%(p)s IN (r.from_provision_id, r.to_provision_id), false) DESC, r.relation_id""",
+            {"w": work["work_id"], "ps": same, "p": p["provision_id"] if p else None},
         ).fetchall()
-        rel = []
+        rel, seen = [], set()
         for r in rows:
-            other_w, other_p = (
-                (r["to_work_id"], r["to_provision_id"])
+            mine, other_w, other_p = (
+                (r["from_provision_id"], r["to_work_id"], r["to_provision_id"])
                 if r["direction"] == "outgoing"
-                else (r["from_work_id"], r["from_provision_id"])
+                else (r["to_provision_id"], r["from_work_id"], r["from_provision_id"])
             )
             target = self._describe(other_w, other_p, readable)
-            if target:
-                rel.append({"kind": r["kind"], "direction": r["direction"], **target})
+            if not target:
+                continue
+            key = (r["kind"], r["direction"], target["target"])
+            if key in seen:  # made on more than one version: its own is listed first
+                continue
+            seen.add(key)
+            entry = {"kind": r["kind"], "direction": r["direction"], **target}
+            if p and mine and mine != p["provision_id"]:
+                entry["made_on"] = made_on[mine]
+            rel.append(entry)
         links = []
         if p:
-            links = self.conn.execute(
-                """SELECT system, object_kind, object_id, added_by, added_at::date::text AS added_on
-                     FROM kb.external_link WHERE provision_id = %s ORDER BY system, object_kind, object_id""",
-                (p["provision_id"],),
+            rows = self.conn.execute(
+                """SELECT DISTINCT ON (system, object_kind, object_id)
+                          system, object_kind, object_id, added_by, added_at::date::text AS added_on, provision_id
+                     FROM kb.external_link WHERE provision_id = ANY(%s)
+                    ORDER BY system, object_kind, object_id, provision_id = %s DESC, added_at""",
+                (same, p["provision_id"]),
             ).fetchall()
+            for r in rows:
+                pid = r.pop("provision_id")
+                if pid != p["provision_id"]:
+                    r["made_on"] = made_on[pid]
+                links.append(r)
         return {
             "notice": NOTICE,
             "as_of": _d(self.s.as_of),
@@ -358,9 +410,12 @@ class Service:
                 return None
             return {"target": _citation(r), "title": r["title"]}
         r = self.conn.execute(
-            "SELECT cite_key, title, corpus_key FROM kb.work WHERE work_id = %s", (work_id,)
+            """SELECT w.cite_key, w.title, w.corpus_key FROM kb.work w
+                WHERE w.work_id = %s AND EXISTS (SELECT 1 FROM kb.v_version_live v WHERE v.work_id = w.work_id)""",
+            (work_id,),
         ).fetchone()
-        return None if r["corpus_key"] not in readable else {"target": r["cite_key"], "title": r["title"]}
+        # A work with no published version is left out too.
+        return None if r is None or r["corpus_key"] not in readable else {"target": r["cite_key"], "title": r["title"]}
 
     def source(self, ref: str) -> dict:
         """The original file of the version a reference resolves to, checked against its hash. Not an MCP tool:
@@ -395,13 +450,15 @@ class Service:
             problem = f"{_citation({**work, **v, 'path': p['path']})} has no {'/'.join(pin)}"
             self.log("check", {"ref": ref, "resolves": False})
             return {"resolves": False, "problem": problem}
-        out: dict = {"resolves": p is not None, "citation": _citation({**work, **v, "path": p["path"]}) if p else None}
+        if p is None:
+            problem = f"{work['cite_key']}@{v['version_date']} names a work or version, not a provision"
+            self.log("check", {"ref": ref, "resolves": False})
+            return {"resolves": False, "problem": problem}
+        out: dict = {"resolves": True, "citation": _citation({**work, **v, "path": p["path"]})}
         if text is not None and quote:
             out["quote_found"] = _squash(quote) in _squash(text)
         if on:
-            out["in_force_on"] = _status({**v, "has_effective_dates": work["has_effective_dates"]}, on).startswith(
-                "in force"
-            )
+            out["in_force_on"] = self._in_force(v, on)
         self.log("check", {"ref": ref, **{k: out[k] for k in out if k != "citation"}})
         return out
 

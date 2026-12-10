@@ -155,6 +155,9 @@ def test_check_quote(svc):
     assert s.check_quote("DAM@2024-12-01#第四条", "三十日", dt.date(2026, 8, 1))["in_force_on"] is False
     assert s.check_quote("DAM#第三条", "不存在", None)["quote_found"] is False
     assert s.check_quote("DAM#第九十条", None, None)["resolves"] is False
+    # A reference to a work or version, not a provision, says so.
+    r = s.check_quote("DAM@2024-12-01", "档案", None)
+    assert r["resolves"] is False and "not a provision" in r["problem"]
     # An article that exists with a paragraph that does not is not a citation that resolves.
     r = s.check_quote("DAM@2024-12-01#第三条第九款", None, None)
     assert r["resolves"] is False and "第九款" in r["problem"]
@@ -243,6 +246,16 @@ def test_a_dated_version_without_a_start_date_counts_from_its_version_date(conn,
     assert service(conn, dt.date(2025, 7, 1)).kb_get(f"G1#{path}")["citation"] == f"G1@2025-06-01#{path}"
     with pytest.raises(NotFound):
         service(conn, dt.date(2024, 12, 1)).kb_get(f"G1#{path}")
+    # Status follows the same rule: the older version is superseded, not "in force", and neither was in force
+    # before it was issued.
+    statuses = {
+        v["version_date"]: v["status_on_as_of"]
+        for v in service(conn, dt.date(2026, 1, 1)).kb_versions("G1")["versions"]
+    }
+    assert statuses == {"2025-01-01": "superseded", "2025-06-01": "in force (no start date)"}
+    s = service(conn, dt.date(2026, 1, 1))
+    assert s.check_quote(f"G1@2025-01-01#{path}", None, dt.date(2024, 12, 1))["in_force_on"] is False
+    assert s.check_quote(f"G1@2025-01-01#{path}", None, dt.date(2025, 3, 1))["in_force_on"] is True
 
 
 def test_related_leaves_out_unpublished_versions(law_conn, load_dam, texts, service):
@@ -251,10 +264,13 @@ def test_related_leaves_out_unpublished_versions(law_conn, load_dam, texts, serv
     load.confirm(law_conn, "WH1", dt.date(2025, 3, 1), "librarian", effective_from=dt.date(2025, 6, 1))
     load_dam(law_conn)
     load.add_relation(law_conn, "interprets", "WH1@2025-03-01#3.1.2", "DAM@2024-12-01#第六条")  # DAM unconfirmed
+    load.add_relation(law_conn, "cites", "WH1", "DAM")  # work to work: DAM has no published version yet
     s = service(law_conn, dt.date(2025, 7, 1))
     assert s.kb_related("WH1#3.1.2")["relations"] == []
+    assert s.kb_related("WH1")["relations"] == []
     load.confirm(law_conn, "DAM", dt.date(2024, 12, 1), "librarian", effective_from=dt.date(2025, 1, 1))
     assert s.kb_related("WH1#3.1.2")["relations"][0]["target"] == "DAM@2024-12-01#第六条"
+    assert s.kb_related("WH1")["relations"][0]["target"] == "DAM"
 
 
 def test_a_long_provision_warns_that_phrases_will_be_missed(conn, texts, service, tmp_path):
@@ -267,3 +283,50 @@ def test_a_long_provision_warns_that_phrases_will_be_missed(conn, texts, service
     assert service(conn, dt.date(2025, 6, 1)).kb_search("土强度")["hits"] == []
     _, r = load.load_version(conn, "law", "SHORT", "短条文", texts / "law_v1.txt", dt.date(2025, 1, 1))
     assert r.warnings == []
+
+
+def test_links_follow_an_unchanged_article_into_newer_versions(law_conn, load_dam, service):
+    load_dam(law_conn, effective_from=dt.date(2025, 1, 1))
+    load.confirm(law_conn, "DAM", dt.date(2024, 12, 1), "librarian")
+    load.add_relation(law_conn, "cites", "DAM@2024-12-01#第六条", "DAM@2024-12-01#第一条")  # 第六条 is unchanged
+    load.add_relation(law_conn, "cites", "DAM@2024-12-01#第四条", "DAM@2024-12-01#第一条")  # 第四条 changes
+    law_conn.execute(
+        """INSERT INTO kb.external_link (system, object_kind, object_id, provision_id, added_by)
+           SELECT 'checker', 'rule', 'R-' || p.path, p.provision_id, 'librarian'
+             FROM kb.provision p JOIN kb.version v USING (version_id)
+            WHERE v.version_date = '2024-12-01' AND p.path IN ('第四条', '第六条')"""
+    )
+    load_dam(law_conn, "law_v2.txt", dt.date(2026, 5, 1))
+    load.confirm(law_conn, "DAM", dt.date(2026, 5, 1), "librarian", effective_from=dt.date(2026, 7, 1))
+    s = service(law_conn, dt.date(2026, 8, 1))
+
+    six = s.kb_related("DAM#第六条")
+    assert [(r["direction"], r["target"], r["made_on"]) for r in six["relations"]] == [
+        ("outgoing", "DAM@2024-12-01#第一条", "DAM@2024-12-01#第六条")  # the target stays as it was made
+    ]
+    assert [(x["object_id"], x["made_on"]) for x in six["external_links"]] == [("R-第六条", "DAM@2024-12-01#第六条")]
+    # The wording of 第四条 changed: its links stay with the version they were made on.
+    four = s.kb_related("DAM#第四条")
+    assert four["relations"] == [] and four["external_links"] == []
+    old = s.kb_related("DAM@2024-12-01#第四条")
+    assert [x["object_id"] for x in old["external_links"]] == ["R-第四条"]
+    assert "made_on" not in old["external_links"][0] and "made_on" not in old["relations"][0]
+
+    # Made again on the newer version: listed once, as its own.
+    load.add_relation(law_conn, "cites", "DAM@2026-05-01#第六条", "DAM@2024-12-01#第一条")
+    six = s.kb_related("DAM#第六条")
+    assert len(six["relations"]) == 1 and "made_on" not in six["relations"][0]
+
+
+def test_a_relation_between_two_versions_of_an_article_keeps_its_direction(law_conn, load_dam, service):
+    load_dam(law_conn, effective_from=dt.date(2025, 1, 1))
+    load.confirm(law_conn, "DAM", dt.date(2024, 12, 1), "librarian")
+    load_dam(law_conn, "law_v2.txt", dt.date(2026, 5, 1))
+    load.confirm(law_conn, "DAM", dt.date(2026, 5, 1), "librarian", effective_from=dt.date(2026, 7, 1))
+    load.add_relation(law_conn, "amends", "DAM@2026-05-01#第六条", "DAM@2024-12-01#第六条")  # same words in both
+    s = service(law_conn, dt.date(2026, 8, 1))
+    old = s.kb_related("DAM@2024-12-01#第六条")["relations"]
+    assert [(r["direction"], r["target"]) for r in old] == [("incoming", "DAM@2026-05-01#第六条")]
+    new = s.kb_related("DAM@2026-05-01#第六条")["relations"]
+    assert [(r["direction"], r["target"]) for r in new] == [("outgoing", "DAM@2024-12-01#第六条")]
+    assert "made_on" not in old[0] and "made_on" not in new[0]

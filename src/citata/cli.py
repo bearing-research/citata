@@ -19,7 +19,7 @@ import typer
 
 from citata import load, objstore
 from citata.db import connect, install_schema
-from citata.split import split
+from citata.split import UnknownProfile, split
 
 app = typer.Typer(
     name="citata",
@@ -71,7 +71,7 @@ def _refusals() -> Generator[None, None, None]:
         if e.diag.message_detail:
             typer.echo(f"  {e.diag.message_detail}", err=True)
         raise typer.Exit(2) from None
-    except KeyError as e:  # an unknown splitter profile
+    except UnknownProfile as e:
         typer.echo(f"refused: {e.args[0]}", err=True)
         raise typer.Exit(2) from None
     except (objstore.ObjectError, OSError) as e:  # the object store: a damaged copy, no space, no permission
@@ -125,6 +125,47 @@ def check(
         typer.echo(f"  - {p}")
     if not r.ok:
         raise typer.Exit(1)
+
+
+@app.command()
+def convert(
+    file: ExistingFile,
+    output: Annotated[
+        Path | None, typer.Option("--output", "-o", help="Where to write the text; default: FILE with .txt.")
+    ] = None,
+) -> None:
+    """Convert a Word (.docx) or PDF file to text, one paragraph per line, for a person to proofread and load.
+
+    Needs the convert extra (pip install 'citata[convert]'). Lists what the conversion could not do (pages with no
+    text layer, Word's automatic numbering). Never overwrites a file."""
+    from citata import convert as conversion
+
+    out = output or file.with_suffix(".txt")
+    if out.exists():
+        typer.echo(f"refused: {out} exists", err=True)
+        raise typer.Exit(2)
+    try:
+        c = conversion.convert(file)
+    except ImportError as e:
+        typer.echo(f"refused: conversion needs the convert extra (pip install 'citata[convert]'): {e}", err=True)
+        raise typer.Exit(2) from None
+    except conversion.ConversionError as e:  # not a format it converts, or a damaged file
+        typer.echo(f"refused: {e}", err=True)
+        raise typer.Exit(2) from None
+    if not c.text.strip():  # a scan: nothing to proofread, and an empty file would stand in the way of the next try
+        for w in c.warnings:
+            typer.echo(f"warning: {w}", err=True)
+        typer.echo(f"refused: no text in {file.name}; nothing written", err=True)
+        raise typer.Exit(2)
+    try:
+        with open(out, "x", encoding="utf-8") as f:
+            f.write(c.text)
+    except OSError as e:  # created meanwhile, no permission, no space
+        typer.echo(f"refused: cannot write {out}: {e}", err=True)
+        raise typer.Exit(2) from None
+    for w in c.warnings:
+        typer.echo(f"warning: {w}", err=True)
+    typer.echo(f"wrote {out}: {c.text.count(chr(10))} lines")
 
 
 @app.command("load")

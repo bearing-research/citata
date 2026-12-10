@@ -91,6 +91,10 @@ def general_checks(text: str, segments: list[Segment]) -> list[str]:
     return problems
 
 
+class UnknownProfile(KeyError):
+    """No splitter profile has this name."""
+
+
 def get_profile(name: str) -> Profile:
     from citata.split.decimal import DecimalProfile
     from citata.split.headings import HeadingsProfile
@@ -98,7 +102,7 @@ def get_profile(name: str) -> Profile:
 
     profiles: dict[str, Profile] = {p.name: p for p in (LegalZhProfile(), DecimalProfile(), HeadingsProfile())}
     if name not in profiles:
-        raise KeyError(f"unknown splitter profile {name!r}; known: {', '.join(sorted(profiles))}")
+        raise UnknownProfile(f"unknown splitter profile {name!r}; known: {', '.join(sorted(profiles))}")
     return profiles[name]
 
 

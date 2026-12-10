@@ -73,6 +73,15 @@ def test_pages(client):
     assert "三十日内" in page and "2026-05-01" in page
 
 
+def test_page_says_which_version_a_carried_link_was_made_on(client):
+    # 第六条 reads the same in both versions; the relation was made on the first.
+    made_on = "made on DAM@2024-12-01#第六条"
+    assert made_on in client.get("/p", params={"ref": "DAM#第六条", "as_of": "2026-08-01"}, headers=H).text
+    assert made_on not in client.get("/p", params={"ref": "DAM#第六条", "as_of": "2025-06-30"}, headers=H).text
+    r = client.get("/api/related", params={"ref": "DAM#第六条", "as_of": "2025-06-30"}, headers=H).json()
+    assert r["relations"] and "made_on" not in r["relations"][0]
+
+
 def test_page_escapes_the_query(client):
     page = client.get("/", params={"q": "<script>alert(1)</script>"}, headers=H).text
     assert "<script>alert" not in page

@@ -53,7 +53,7 @@ def test_legal_profile_passes_and_rejoins(read):
     assert "".join(s.raw for s in r.segments) == text
     p4 = r.provisions[3]
     assert p4.heading_path == "第二章 档案的收集 / 第一节 一般规定"
-    assert r.provisions[0].heading_path == "第一章 总 则"
+    assert r.provisions[0].heading_path == "第一章 总则"  # spaces between the characters of a title are dropped
 
 
 def test_legal_profile_without_toc(read):
@@ -184,3 +184,117 @@ def test_pinpoints_that_are_not_numerals_find_nothing():
     assert get_profile("legal_zh").pinpoint(body, ["第二款"]) == "乙。"
     r = split("第0条　零。\n第1条　一。\n", "legal_zh")
     assert [p.path for p in r.provisions] == ["第一条"] and r.provisions[0].number == "第1条"
+
+
+def test_legal_zh_chapters_may_run_on_through_a_book():
+    # The Civil Code numbers chapters through each book; the Civil Procedure Law through the whole law.
+    text = (
+        "第一编　总则\n第一章　基本规定\n第一条　甲。\n第二章　自然人\n第二条　乙。\n"
+        "第二编　分则\n第三章　一般规定\n第三条　丙。\n"
+        "第三编　附编\n第一章　一般规定\n第四条　丁。\n"
+    )
+    r = split(text, "legal_zh")
+    assert r.ok, r.problems
+    assert r.provisions[2].heading_path == "第二编 分则 / 第三章 一般规定"
+    # Still a gap: neither from 1 nor on from the last chapter.
+    r = split(text.replace("第三章　一般规定", "第五章　一般规定"), "legal_zh")
+    assert any("heading 第五章" in p for p in r.problems)
+
+
+def test_legal_zh_supplementary_heading_is_not_part_of_the_last_article():
+    text = (
+        "目录\n第一章　总则\n第二章　罚则\n附　　则\n\n"
+        "第一章　总则\n第一条　甲。\n第二章　罚则\n第二条　乙。\n附　　则\n第三条　本法自公布之日起施行。\n"
+    )
+    r = split(text, "legal_zh")
+    assert r.ok, r.problems
+    assert r.provisions[1].body == "第二条　乙。"
+    assert r.provisions[2].heading_path == "附则"
+
+
+def test_legal_zh_wrapped_heading_title():
+    text = (
+        "目录\n第一章　总则\n第二章　犯罪嫌疑人、被告人逃匿、死亡案件\n违法所得的没收程序\n\n"
+        "第一章　总　　则\n第一条　甲。\n"
+        "第二章　犯罪嫌疑人、被告人逃匿、死亡案件\n违法所得的没收程序\n第二条　乙。\n"
+    )
+    r = split(text, "legal_zh")
+    assert r.ok, r.problems
+    assert r.provisions[0].heading_path == "第一章 总则"
+    assert r.provisions[1].heading_path == "第二章 犯罪嫌疑人、被告人逃匿、死亡案件违法所得的没收程序"
+    assert "".join(s.raw for s in r.segments) == text
+    # A sentence under a heading is still text in no provision, however short.
+    r = split("第一章　总则\n第一条　甲。\n第二章　附则\n本章适用于乙。\n第二条　乙。\n", "legal_zh")
+    assert any("text under heading" in p for p in r.problems)
+
+
+def test_legal_zh_annexes_after_the_last_article():
+    text = (
+        "第一条　甲。\n第二条　本法自公布之日起施行。列于附件一的决定予以废止。\n\n"
+        "附件一\n下列决定予以废止：\n1.关于甲的决定\n"
+        "附件二\n下列决定予以保留：\n1.关于乙的决定\n"
+    )
+    r = split(text, "legal_zh")
+    assert r.ok, r.problems
+    assert [p.path for p in r.provisions] == ["第一条", "第二条", "附件一", "附件二"]
+    assert r.provisions[1].body.endswith("予以废止。")
+    # A rate table printed after the last article with a title and no 附件 line.
+    text = (
+        "第一条　税率见本法所附税率表。\n第二条　本法自公布之日起施行。\n\n\n"
+        "税率表一（综合所得适用）\n级数\t全年应纳税所得额\t税率（%）\n1\t不超过36000元的\t3\n"
+    )
+    r = split(text, "legal_zh")
+    assert r.ok, r.problems
+    assert [p.path for p in r.provisions] == ["第一条", "第二条", "税率表一（综合所得适用）"]
+    # An appendix with a note in brackets, as auditing standards print them.
+    r = split("第一条　甲。\n第二条　乙。\n附录（参见本准则第一条）\n示例\n", "legal_zh")
+    assert [p.path for p in r.provisions] == ["第一条", "第二条", "附录"]
+    # Before the last article such a line is the article's own text.
+    r = split("第一条　甲：\n附件一\n第二条　乙。\n", "legal_zh")
+    assert [p.path for p in r.provisions] == ["第一条", "第二条"]
+
+
+def test_legal_zh_zero_width_lines_are_blank():
+    # Word files from the national database put a zero-width space on otherwise empty lines.
+    text = "目录\n第一章　总则\n第二章　附则\n\u200b\n第一章　总则\n\u200b\n第一条　甲。\n第二章　附则\n\u200b\n第二条　乙。\n"
+    r = split(text, "legal_zh")
+    assert r.ok, r.problems
+    assert r.provisions[0].heading_path == "第一章 总则"
+
+
+def test_legal_zh_title_repeated_after_the_table_of_contents():
+    text = "某某法\n目录\n第一章　总则\n第二章　附则\n某某法\n第一章　总则\n第一条　一。\n第二章　附则\n第二条　二。\n"
+    r = split(text, "legal_zh")
+    assert r.ok, r.problems
+
+
+def test_legal_zh_table_introduced_by_the_last_article_stays_in_it():
+    text = "第一条　甲。\n第二条　标准如下：\n下表所列标准\n档次\t标准\n一\t100\n"
+    r = split(text, "legal_zh")
+    assert [p.path for p in r.provisions] == ["第一条", "第二条"]
+    assert r.provisions[1].body.endswith("一\t100")
+
+
+def test_legal_zh_first_heading_with_a_wrapped_title():
+    text = (
+        "某某法\n\n第一章　犯罪嫌疑人、被告人逃匿、死亡案件\n违法所得的没收程序\n第一条　甲。\n"
+        "第二章　附则\n第二条　乙。\n"
+    )
+    r = split(text, "legal_zh")
+    assert r.ok, r.problems
+    assert r.provisions[0].heading_path == "第一章 犯罪嫌疑人、被告人逃匿、死亡案件违法所得的没收程序"
+    assert [s.raw for s in r.segments if s.kind == "front"] == ["某某法\n\n"]
+
+
+@pytest.mark.parametrize(
+    "heading,note",
+    [
+        ("第二章　附则", "（本章自2020年起适用）"),  # a short heading has not wrapped
+        ("第二章　附则", "本章另有说明"),
+        ("第二章　监督管理和法律责任", "（本章自2020年起适用）"),  # a title does not go on in brackets
+    ],
+)
+def test_legal_zh_a_note_under_a_heading_is_not_its_title(heading, note):
+    r = split(f"第一章　总则\n第一条　甲。\n{heading}\n{note}\n第二条　乙。\n", "legal_zh")
+    assert not r.ok and any("text under heading" in p for p in r.problems)
+    assert r.provisions[1].heading_path == heading.replace("\u3000", " ")

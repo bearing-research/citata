@@ -4,7 +4,7 @@ A knowledge base service for text that is cited precisely: laws, standards, code
 
 Each document is a work with versions. Every version is split into addressable provisions, so a citation such as `CSA1101@2022-01-05#第十八条` resolves to the same words forever. The service offers fetch by citation, full-text search, version history and related provisions, as agent tools (MCP), a read API and a search page. It makes no model calls when queried.
 
-**Status: phase 1 built, tried on texts written for the tests only.** Splitter profiles with their checks, the citation parser, built-in full-text search, the four tools, the read API and the search page exist and pass their tests. Nothing has run on real documents yet, and how accurately real documents split has not been measured.
+**Status: phase 1 built; the Chinese legal splitter tried on 84 real documents.** Splitter profiles with their checks, conversion of Word and PDF files to text, the citation parser, built-in full-text search, the four tools, the read API and the search page exist and pass their tests. The `legal_zh` profile has split 36 Chinese laws, regulations, judicial interpretations and local regulations (Word files from the national law database) and 48 auditing standards (PDFs) so that every file passes its checks, and the splits were checked against a second source where one exists (see AGENTS.md). The `decimal` and `headings` profiles have not been tried on real documents, nothing real has been loaded into a database, and search quality is unmeasured.
 
 - Notes for coding agents, including the owner's rules: [`AGENTS.md`](AGENTS.md)
 - Schema: [`src/citata/schema/`](src/citata/schema/)
@@ -28,6 +28,15 @@ uv run citata mcp --person dev --as-of 2025-06-30  # MCP tools on stdio
 ```
 
 `uv run citata --help` lists every command; each command has its own `--help`.
+
+Word and PDF files are converted to text first, and a person proofreads the text before it is loaded. Conversion needs the `convert` extra (`pip install 'citata[convert]'`; `uv sync` installs it for development):
+
+```
+uv run citata convert 某某法.docx              # writes 某某法.txt, one paragraph per line
+uv run citata check 某某法.txt --profile legal_zh
+```
+
+Prefer the Word file where an issuer publishes both: a PDF has no paragraphs, only positioned lines, and conversion rebuilds them from the layout. A scanned PDF has no text layer and needs OCR first.
 
 Each loaded file is kept as it was, by SHA-256, in an object store (a directory, `CITATA_OBJECTS`, one per database). `GET /api/source?ref=DAM@2024-12-01` returns it, and `uv run citata verify` checks every stored file against its hash and against the database (`--remove-orphans` deletes files no version names, once they are an hour old).
 
