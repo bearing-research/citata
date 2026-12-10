@@ -1,15 +1,13 @@
-from pathlib import Path
-
 import pytest
 
 from citata.numerals import cn2int, int2cn
 from citata.split import get_profile, split
 
-TEXTS = Path(__file__).parent / "texts"
 
-
-def read(name):
-    return (TEXTS / name).read_text()
+@pytest.fixture
+def read(texts):
+    """Read one of the test texts by name."""
+    return lambda name: (texts / name).read_text()
 
 
 @pytest.mark.parametrize(
@@ -38,7 +36,7 @@ def test_numeral_variants():
         cn2int("十x")
 
 
-def test_legal_profile_passes_and_rejoins():
+def test_legal_profile_passes_and_rejoins(read):
     text = read("law_v1.txt")
     r = split(text, "legal_zh")
     assert r.ok, r.problems
@@ -58,11 +56,11 @@ def test_legal_profile_passes_and_rejoins():
     assert r.provisions[0].heading_path == "第一章 总 则"
 
 
-def test_legal_profile_without_toc():
+def test_legal_profile_without_toc(read):
     assert split(read("law_v2.txt"), "legal_zh").ok
 
 
-def test_legal_profile_reports_gaps_repeats_and_toc():
+def test_legal_profile_reports_gaps_repeats_and_toc(read):
     r = split(read("law_broken.txt"), "legal_zh")
     joined = "\n".join(r.problems)
     assert "expected 2" in joined
@@ -88,7 +86,7 @@ def test_windows_line_ends_and_bom():
     assert r.ok and len(r.provisions) == 2
 
 
-def test_legal_pinpoint():
+def test_legal_pinpoint(read):
     body = split(read("law_v1.txt"), "legal_zh").provisions[2].body
     pp = get_profile("legal_zh").pinpoint
     assert pp(body, ["第一款"]) == "档案工作实行统一管理、分级负责的原则。"
@@ -99,7 +97,7 @@ def test_legal_pinpoint():
     assert pp(body, ["第四款"]) is None
 
 
-def test_decimal_profile():
+def test_decimal_profile(read):
     r = split(read("standard.txt"), "decimal")
     assert r.ok, r.problems
     assert [p.path for p in r.provisions] == ["1.0.1", "1.0.2", "2.0.1", "3.1.1", "3.1.2", "3.2.1", "A.0.1"]
@@ -114,7 +112,7 @@ def test_decimal_profile_reports_gap():
     assert any("expected 1..2" in p for p in split(text, "decimal").problems)
 
 
-def test_headings_profile():
+def test_headings_profile(read):
     text = read("paper.md")
     r = split(text, "headings")
     assert r.ok, r.problems

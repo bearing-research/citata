@@ -1,25 +1,17 @@
-"""The pg_search backend (ParadeDB, BM25): pdb:jieba, pdb:icu and pdb:english. Runs only where the server has pg_search; CI runs it on
-ParadeDB's image. Elsewhere every test here is skipped."""
+"""The pg_search backend (ParadeDB, BM25): pdb:jieba, pdb:icu and pdb:english. Runs only where the server has
+pg_search (a ParadeDB container, or CITATA_TEST_PG_SEARCH=1); elsewhere every test here is skipped."""
 
 import datetime as dt
 
 import pytest
 
 from citata.db import connect
-from citata.service import Service, Session
 
 
 @pytest.fixture
-def svc(kb_bm25):
-    conns = []
-
-    def make(as_of=dt.date(2025, 6, 30)):
-        conns.append(connect(kb_bm25))
-        return Service(conns[-1], Session(person="tester", as_of=as_of))
-
-    yield make
-    for c in conns:
-        c.close()
+def svc(kb_bm25, service):
+    """A Service on the pg_search knowledge base: `svc(as_of)`."""
+    return lambda as_of=dt.date(2025, 6, 30): service(kb_bm25, as_of)
 
 
 def test_rows_go_to_the_bm25_table(kb_bm25):

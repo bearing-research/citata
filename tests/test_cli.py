@@ -10,7 +10,6 @@ from citata import objstore
 from citata.cli import app
 from citata.db import connect
 
-TEXTS = Path(__file__).parent / "texts"
 runner = CliRunner()
 
 
@@ -34,19 +33,19 @@ def test_help_lists_commands():
     assert "add" in run("corpus", "--help").output
 
 
-def test_check_passes_and_fails():
-    r = run("check", TEXTS / "law_v1.txt", "--profile", "legal_zh", "--show")
+def test_check_passes_and_fails(texts):
+    r = run("check", texts / "law_v1.txt", "--profile", "legal_zh", "--show")
     assert "passed every check" in r.output
     assert "第一条" in r.output
-    r = run("check", TEXTS / "law_broken.txt", "--profile", "legal_zh", code=1)
+    r = run("check", texts / "law_broken.txt", "--profile", "legal_zh", code=1)
     assert "problems" in r.output
 
 
-def test_check_missing_file_is_a_usage_error():
-    run("check", TEXTS / "no_such_file.txt", "--profile", "legal_zh", code=2)
+def test_check_missing_file_is_a_usage_error(texts):
+    run("check", texts / "no_such_file.txt", "--profile", "legal_zh", code=2)
 
 
-def test_workflow(dsn):
+def test_workflow(dsn, texts):
     run("init")
     run("corpus", "add", "law", "--title", "Test regulations", "--language", "zh", code=2)  # missing options
     run("corpus", "add", "law", "--title", "Test regulations", "--language", "zh", "--tokenizer", "cjk_bigram", code=2)
@@ -80,7 +79,7 @@ def test_workflow(dsn):
     )
     r = run(
         "load",
-        TEXTS / "law_v1.txt",
+        texts / "law_v1.txt",
         "--corpus",
         "law",
         "--work",
@@ -98,7 +97,7 @@ def test_workflow(dsn):
     run("confirm", "DAM", "2024-12-01", "--by", "librarian")
     run(
         "load",
-        TEXTS / "paper.md",
+        texts / "paper.md",
         "--corpus",
         "paper",
         "--work",
@@ -129,7 +128,7 @@ def test_workflow(dsn):
         assert str(row["effective_to"]) == "2027-01-01"
 
 
-def test_refusals_exit_2(dsn):
+def test_refusals_exit_2(dsn, texts):
     run("init")
     run(
         "corpus",
@@ -145,11 +144,11 @@ def test_refusals_exit_2(dsn):
         "legal_zh",
     )
     base = ("--corpus", "law", "--work", "DAM", "--title", "T", "--version-date", "2024-12-01")
-    r = run("load", TEXTS / "law_broken.txt", *base, code=2)
+    r = run("load", texts / "law_broken.txt", *base, code=2)
     assert "refused" in r.output
     run("confirm", "DAM", "2024-12-01", "--by", "librarian", code=2)  # no such version
-    run("load", TEXTS / "law_v1.txt", *base)
-    r = run("load", TEXTS / "law_v1.txt", *base, code=2)  # the same version twice: a unique constraint
+    run("load", texts / "law_v1.txt", *base)
+    r = run("load", texts / "law_v1.txt", *base, code=2)  # the same version twice: a unique constraint
     assert "refused by the database" in r.output and "Traceback" not in r.output
     run("confirm", "DAM", "2024-12-01", "--by", "librarian", code=2)  # no effective date: the schema's trigger
     run("relate", "cites", "DAM@2024-13-01#第一条", "DAM", code=2)
@@ -167,7 +166,7 @@ def test_refusals_exit_2(dsn):
         "nope",
         code=2,
     )
-    run("check", TEXTS / "law_v1.txt", "--profile", "nope", code=2)
+    run("check", texts / "law_v1.txt", "--profile", "nope", code=2)
     run(
         "corpus", "add", "x", "--title", "T", "--language", "zh", "--tokenizer", "nope", "--profile", "legal_zh", code=2
     )
@@ -186,14 +185,13 @@ def test_bad_arguments_exit_2(args):
     run(*args, code=2)
 
 
-def test_verify_reports_a_missing_file(dsn, tmp_path, monkeypatch):
-    monkeypatch.setenv("CITATA_OBJECTS", str(tmp_path / "objects"))
+def test_verify_reports_a_missing_file(dsn, texts, store):
     run("init")
     run(
         "corpus", "add", "law", "--title", "T", "--language", "zh", "--tokenizer", "cjk_bigram", "--profile", "legal_zh"
     )
     base = ("--corpus", "law", "--work", "DAM", "--title", "T", "--version-date", "2024-12-01")
-    run("load", TEXTS / "law_v1.txt", *base)
+    run("load", texts / "law_v1.txt", *base)
     orphan = objstore.put(b"orphan")
     r = run("verify", "--remove-orphans", "--grace-minutes", "0")
     assert f"orphan: {orphan} (removed)" in r.output
@@ -203,16 +201,15 @@ def test_verify_reports_a_missing_file(dsn, tmp_path, monkeypatch):
     assert "missing:" in r.output and "(DAM@2024-12-01)" in r.output
 
 
-def test_a_damaged_stored_copy_refuses_the_load(dsn, tmp_path, monkeypatch):
-    monkeypatch.setenv("CITATA_OBJECTS", str(tmp_path / "objects"))
+def test_a_damaged_stored_copy_refuses_the_load(dsn, texts, store):
     run("init")
     run(
         "corpus", "add", "law", "--title", "T", "--language", "zh", "--tokenizer", "cjk_bigram", "--profile", "legal_zh"
     )
-    h = objstore.put((TEXTS / "law_v1.txt").read_bytes())
+    h = objstore.put((texts / "law_v1.txt").read_bytes())
     p = objstore.path_of(h)
     p.chmod(0o644)
     p.write_bytes(b"damaged")
     base = ("--corpus", "law", "--work", "DAM", "--title", "T", "--version-date", "2024-12-01")
-    r = run("load", TEXTS / "law_v1.txt", *base, code=2)
+    r = run("load", texts / "law_v1.txt", *base, code=2)
     assert "refused by the object store" in r.output and "Traceback" not in r.output

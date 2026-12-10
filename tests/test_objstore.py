@@ -5,19 +5,12 @@ import os
 import threading
 from pathlib import Path
 
+import psycopg
 import pytest
 
 from citata import load, objstore
 from citata.db import connect
-from citata.verify import verify
-
-TEXTS = Path(__file__).parent / "texts"
-
-
-@pytest.fixture
-def store(tmp_path, monkeypatch):
-    monkeypatch.setenv("CITATA_OBJECTS", str(tmp_path / "objects"))
-    return tmp_path / "objects"
+from citata.verify import _remove_if_unnamed, verify
 
 
 def test_put_and_get(store):
@@ -83,109 +76,85 @@ def test_a_writer_that_loses_the_race_checks_the_winner(store, monkeypatch):
     assert list(objstore.leftovers()) == []
 
 
-def _add_law(conn):
-    load.add_corpus(conn, "law", "Test regulations", "zh", "cjk_bigram", "legal_zh")
-
-
-def _load(conn, date="2024-12-01", text="law_v1.txt"):
-    return load.load_version(conn, "law", "DAM", "示例档案管理办法", TEXTS / text, dt.date.fromisoformat(date))
-
-
-def test_a_load_stores_its_file_last(empty_db, store, monkeypatch):
+def test_a_load_stores_its_file_last(law_conn, load_dam, texts, store, monkeypatch):
     def fail(data):
         raise OSError("disk full")
 
-    with connect(empty_db) as conn:
-        _add_law(conn)
-        monkeypatch.setattr(objstore, "put", fail)
+    with monkeypatch.context() as m:
+        m.setattr(objstore, "put", fail)
         with pytest.raises(OSError, match="disk full"):
-            _load(conn)
-        assert conn.execute("SELECT count(*) AS n FROM kb.version").fetchone() == {"n": 0}
-        assert conn.execute("SELECT count(*) AS n FROM kb.work").fetchone() == {"n": 0}
-        monkeypatch.undo()
-        monkeypatch.setenv("CITATA_OBJECTS", str(store))
-        _load(conn)
-        v = conn.execute("SELECT source_hash, source_type FROM kb.version").fetchone()
+            load_dam(law_conn)
+    assert law_conn.execute("SELECT count(*) AS n FROM kb.version").fetchone() == {"n": 0}
+    assert law_conn.execute("SELECT count(*) AS n FROM kb.work").fetchone() == {"n": 0}
+    load_dam(law_conn)
+    v = law_conn.execute("SELECT source_hash, source_type FROM kb.version").fetchone()
     assert v is not None
-    assert objstore.get(v["source_hash"]) == (TEXTS / "law_v1.txt").read_bytes()
+    assert objstore.get(v["source_hash"]) == (texts / "law_v1.txt").read_bytes()
     assert v["source_type"] == "text/plain"
 
 
-def test_a_refused_load_stores_nothing(empty_db, store):
-    with connect(empty_db) as conn:
-        _add_law(conn)
-        with pytest.raises(load.LoadRefused):
-            _load(conn, text="law_broken.txt")
-        _load(conn)
-        with pytest.raises(Exception, match="duplicate key"):
-            # Same version again with other bytes: the insert fails before the file is stored.
-            load.load_version(conn, "law", "DAM", "x", TEXTS / "law_v2.txt", dt.date(2024, 12, 1))
-    assert [h for h, _ in objstore.objects()] == [objstore.hash_of((TEXTS / "law_v1.txt").read_bytes())]
+def test_a_refused_load_stores_nothing(law_conn, load_dam, texts, store):
+    with pytest.raises(load.LoadRefused):
+        load_dam(law_conn, "law_broken.txt")
+    load_dam(law_conn)
+    with pytest.raises(psycopg.errors.UniqueViolation):
+        load_dam(law_conn, "law_v2.txt")  # the same version date with other bytes: refused before storing
+    assert [h for h, _ in objstore.objects()] == [objstore.hash_of((texts / "law_v1.txt").read_bytes())]
 
 
-def test_verify(empty_db, store):
-    with connect(empty_db) as conn:
-        _add_law(conn)
-        _load(conn)
-        _load(conn, "2026-05-01", "law_v2.txt")
-        r = verify(conn)
-        assert r.ok and r.objects == 2 and r.references == 2 and not r.orphans
+def test_verify(law_conn, load_dam, store):
+    load_dam(law_conn)
+    load_dam(law_conn, "law_v2.txt", dt.date(2026, 5, 1))
+    r = verify(law_conn)
+    assert r.ok and r.objects == 2 and r.references == 2 and not r.orphans
 
-        orphan = objstore.put(b"left by a load that failed at commit")
-        leftover = store / orphan[:2] / f".{orphan[2:10]}.abc.tmp"
-        leftover.write_bytes(b"half")
-        r = verify(conn)
-        assert r.ok and r.orphans == [orphan] and r.leftovers == [leftover]
-        r = verify(conn, remove_orphans=True)  # younger than the grace period: kept
-        assert r.removed == [] and objstore.has(orphan)
-        r = verify(conn, remove_orphans=True, grace=dt.timedelta(0))
-        assert set(r.removed) == {orphan, str(leftover)}
-        assert not objstore.has(orphan) and not leftover.exists()
+    orphan = objstore.put(b"left by a load that failed at commit")
+    leftover = store / orphan[:2] / f".{orphan[2:10]}.abc.tmp"
+    leftover.write_bytes(b"half")
+    r = verify(law_conn)
+    assert r.ok and r.orphans == [orphan] and r.leftovers == [leftover]
+    r = verify(law_conn, remove_orphans=True)  # younger than the grace period: kept
+    assert r.removed == [] and objstore.has(orphan)
+    r = verify(law_conn, remove_orphans=True, grace=dt.timedelta(0))
+    assert set(r.removed) == {orphan, str(leftover)}
+    assert not objstore.has(orphan) and not leftover.exists()
 
-        v1, v2 = (row["source_hash"] for row in conn.execute("SELECT source_hash FROM kb.version ORDER BY 1"))
-        objstore.path_of(v1).unlink()
-        p = objstore.path_of(v2)
-        p.chmod(0o644)
-        p.write_bytes(b"tampered")
-        r = verify(conn, remove_orphans=True, grace=dt.timedelta(0))
-        assert not r.ok
-        assert [h for h, _ in r.missing] == [v1] and r.missing[0][1].startswith("DAM@")
-        assert r.damaged == [v2] and r.removed == []  # a damaged file is never removed
+    v1, v2 = (row["source_hash"] for row in law_conn.execute("SELECT source_hash FROM kb.version ORDER BY 1"))
+    objstore.path_of(v1).unlink()
+    p = objstore.path_of(v2)
+    p.chmod(0o644)
+    p.write_bytes(b"tampered")
+    r = verify(law_conn, remove_orphans=True, grace=dt.timedelta(0))
+    assert not r.ok
+    assert [h for h, _ in r.missing] == [v1] and r.missing[0][1].startswith("DAM@")
+    assert r.damaged == [v2] and r.removed == []  # a damaged file is never removed
 
 
-def test_verify_checks_asset_files(empty_db, store):
-    with connect(empty_db) as conn:
-        _add_law(conn)
-        _load(conn)
-        img = objstore.put(b"an image")
-        conn.execute(
-            """INSERT INTO kb.asset (provision_id, kind, ordinal, caption, object_hash)
-               SELECT provision_id, 'figure', 1, 'Figure 1', %s FROM kb.provision WHERE path = '第一条'""",
-            (img,),
-        )
-        assert verify(conn).ok and verify(conn).orphans == []
-        objstore.path_of(img).unlink()
-        r = verify(conn)
-        assert r.missing == [(img, "DAM@2024-12-01#第一条 asset 1")]
+def test_verify_checks_asset_files(law_conn, load_dam, store):
+    load_dam(law_conn)
+    img = objstore.put(b"an image")
+    law_conn.execute(
+        """INSERT INTO kb.asset (provision_id, kind, ordinal, caption, object_hash)
+           SELECT provision_id, 'figure', 1, 'Figure 1', %s FROM kb.provision WHERE path = '第一条'""",
+        (img,),
+    )
+    assert verify(law_conn).ok and verify(law_conn).orphans == []
+    objstore.path_of(img).unlink()
+    assert verify(law_conn).missing == [(img, "DAM@2024-12-01#第一条 asset 1")]
 
 
-def test_an_orphan_a_load_is_about_to_name_is_not_removed(empty_db, store):
-    data = (TEXTS / "law_v1.txt").read_bytes()
-    h = objstore.put(data)  # left by a load that failed at commit
-    with connect(empty_db) as conn, connect(empty_db) as loading:
-        _add_law(conn)
-        with loading.transaction():  # a load of the same file, stored again, not yet committed
-            loading.execute("SELECT pg_advisory_xact_lock_shared(%s)", (objstore.lock_key(h),))
-            r = verify(conn, remove_orphans=True, grace=dt.timedelta(0))
-            assert r.orphans == [h] and r.removed == [] and objstore.has(h)
-        # Something names it after the references were read: the second look keeps it.
-        _load(conn)
-        from citata.verify import _remove_if_unnamed
-
-        assert not _remove_if_unnamed(conn, h) and objstore.has(h)
+def test_an_orphan_a_load_is_about_to_name_is_not_removed(law_conn, load_dam, texts, empty_db, store):
+    h = objstore.put((texts / "law_v1.txt").read_bytes())  # left by a load that failed at commit
+    with connect(empty_db) as loading, loading.transaction():  # a load of the same file, not yet committed
+        loading.execute("SELECT pg_advisory_xact_lock_shared(%s)", (objstore.lock_key(h),))
+        r = verify(law_conn, remove_orphans=True, grace=dt.timedelta(0))
+        assert r.orphans == [h] and r.removed == [] and objstore.has(h)
+    # Something names it after the references were read: the second look keeps it.
+    load_dam(law_conn)
+    assert not _remove_if_unnamed(law_conn, h) and objstore.has(h)
 
 
-def test_a_load_takes_the_objects_lock(empty_db, store, monkeypatch):
+def test_a_load_takes_the_objects_lock(law_conn, load_dam, empty_db, store, monkeypatch):
     seen = []
     real_put = objstore.put
 
@@ -197,8 +166,6 @@ def test_a_load_takes_the_objects_lock(empty_db, store, monkeypatch):
             seen.append(row["got"] if row else None)
         return real_put(data)
 
-    with connect(empty_db) as conn:
-        _add_law(conn)
-        monkeypatch.setattr(objstore, "put", put)
-        _load(conn)
+    monkeypatch.setattr(objstore, "put", put)
+    load_dam(law_conn)
     assert seen == [False]

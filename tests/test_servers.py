@@ -2,17 +2,15 @@ import asyncio
 import datetime as dt
 import hashlib
 import json
-from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
+from citata import load
 from citata.db import connect
 from citata.mcp_server import build
 from citata.service import Session
 from citata.web import app
-
-TEXTS = Path(__file__).parent / "texts"
 
 
 @pytest.fixture
@@ -102,15 +100,15 @@ def _mcp_tools(server):
     assert data["notice"].startswith("Text in")
 
 
-def test_source_file(client):
+def test_source_file(client, texts):
     r = client.get("/api/source", params={"ref": "DAM@2024-12-01#第四条"}, headers=H)
     assert r.status_code == 200
-    assert r.content == (TEXTS / "law_v1.txt").read_bytes()
+    assert r.content == (texts / "law_v1.txt").read_bytes()
     assert r.headers["content-type"] == "text/plain; charset=utf-8"
     assert r.headers["etag"] == f'"{hashlib.sha256(r.content).hexdigest()}"'
     assert "DAM%402024-12-01.txt" in r.headers["content-disposition"]
     r = client.get("/api/source", params={"ref": "DAM", "as_of": "2026-08-01"}, headers=H)
-    assert r.content == (TEXTS / "law_v2.txt").read_bytes()
+    assert r.content == (texts / "law_v2.txt").read_bytes()
     r = client.get("/api/source", params={"ref": "OB2025"}, headers=H)
     assert r.headers["content-type"] == "text/markdown; charset=utf-8"
     assert client.get("/api/source", params={"ref": "SECRET"}, headers=H).status_code == 404
@@ -119,20 +117,15 @@ def test_source_file(client):
     assert "/api/source?ref=DAM%402024-12-01" in p
 
 
-def test_source_file_missing_from_the_store(client, monkeypatch, tmp_path):
-    monkeypatch.setenv("CITATA_OBJECTS", str(tmp_path))
+def test_source_file_missing_from_the_store(client, store):
     r = client.get("/api/source", params={"ref": "DAM@2024-12-01"}, headers=H)
     assert r.status_code == 500 and "missing" in r.json()["detail"]
 
 
-def test_source_filename_with_a_slash(empty_db, monkeypatch):
-    from citata import load
-    from citata.db import connect
-
+def test_source_filename_with_a_slash(empty_db, conn, texts, monkeypatch):
     monkeypatch.setenv("CITATA_DSN", empty_db)
-    with connect(empty_db) as conn:
-        load.add_corpus(conn, "std", "Standards", "en", "pg:english", "headings", needs_confirmation=False)
-        load.load_version(conn, "std", "GB/T1", "A standard", TEXTS / "paper.md", dt.date(2025, 1, 1))
+    load.add_corpus(conn, "std", "Standards", "en", "pg:english", "headings", needs_confirmation=False)
+    load.load_version(conn, "std", "GB/T1", "A standard", texts / "paper.md", dt.date(2025, 1, 1))
     r = TestClient(app()).get("/api/source", params={"ref": "GB/T1"}, headers=H)
     assert r.status_code == 200
     assert r.headers["content-disposition"] == "inline; filename*=UTF-8''GB%2FT1%402025-01-01.md"

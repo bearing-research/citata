@@ -1,29 +1,21 @@
+"""The four tools, the quote check and loading, against the shared knowledge base (`svc`) or a fresh database."""
+
 import datetime as dt
 import shutil
 import subprocess
-from pathlib import Path
 
 import psycopg
 import pytest
 
 from citata import load
 from citata.db import SCHEMA_DIR, connect
-from citata.service import NotFound, Service, Session
-
-TEXTS = Path(__file__).parent / "texts"
+from citata.service import NotFound
 
 
 @pytest.fixture
-def svc(kb):
-    conns = []
-
-    def make(as_of=dt.date(2025, 6, 30), groups=()):
-        conns.append(connect(kb))
-        return Service(conns[-1], Session(person="tester", as_of=as_of, groups=groups, session_id="s1"))
-
-    yield make
-    for c in conns:
-        c.close()
+def svc(kb, service):
+    """A Service on the shared knowledge base: `svc(as_of, groups)`."""
+    return lambda as_of=dt.date(2025, 6, 30), groups=(): service(kb, as_of, groups)
 
 
 @pytest.mark.skipif(shutil.which("psql") is None, reason="needs psql")
@@ -175,31 +167,19 @@ def test_access_log(svc):
     assert row["person"] == "tester" and row["session_id"] == "s1" and row["detail"]["query"] == "档案 保存"
 
 
-def test_unconfirmed_version_is_not_visible(empty_db):
-    with connect(empty_db) as conn:
-        load.add_corpus(conn, "law", "Laws", "zh", "cjk_bigram", "legal_zh")
-        load.load_version(
-            conn,
-            "law",
-            "DAM",
-            "示例档案管理办法",
-            TEXTS / "law_v1.txt",
-            dt.date(2024, 12, 1),
-            effective_from=dt.date(2025, 1, 1),
-        )
-        s = Service(conn, Session(person="t", as_of=dt.date(2025, 6, 1)))
-        assert s.kb_search("档案")["hits"] == []
-        load.confirm(conn, "DAM", dt.date(2024, 12, 1), "librarian")
-        assert s.kb_search("档案")["hits"]
+def test_unconfirmed_version_is_not_visible(law_conn, load_dam, service):
+    load_dam(law_conn, effective_from=dt.date(2025, 1, 1))
+    s = service(law_conn, dt.date(2025, 6, 1))
+    assert s.kb_search("档案")["hits"] == []
+    load.confirm(law_conn, "DAM", dt.date(2024, 12, 1), "librarian")
+    assert s.kb_search("档案")["hits"]
 
 
-def test_a_file_that_fails_its_checks_is_not_loaded(empty_db):
-    with connect(empty_db) as conn:
-        load.add_corpus(conn, "law", "Laws", "zh", "cjk_bigram", "legal_zh")
-        with pytest.raises(load.LoadRefused) as e:
-            load.load_version(conn, "law", "BAD", "示例规则", TEXTS / "law_broken.txt", dt.date(2024, 1, 1))
-        assert e.value.problems
-        assert conn.execute("SELECT count(*) AS n FROM kb.work").fetchone() == {"n": 0}
+def test_a_file_that_fails_its_checks_is_not_loaded(law_conn, load_dam):
+    with pytest.raises(load.LoadRefused) as e:
+        load_dam(law_conn, "law_broken.txt")
+    assert e.value.problems
+    assert law_conn.execute("SELECT count(*) AS n FROM kb.work").fetchone() == {"n": 0}
 
 
 def test_confirmed_text_cannot_change(kb):
@@ -208,9 +188,9 @@ def test_confirmed_text_cannot_change(kb):
 
 
 @pytest.mark.parametrize("tok", ["pdb:jieba", "pg:no_such_config", "jieba", "simple"])
-def test_unavailable_tokenizer_refused(empty_db, tok):
+def test_unavailable_tokenizer_refused(conn, tok):
     # pdb:* needs the ParadeDB index, which this database does not have.
-    with connect(empty_db) as conn, pytest.raises(load.LoadRefused):
+    with pytest.raises(load.LoadRefused):
         load.add_corpus(conn, "x", "X", "zh", tok, "legal_zh")
 
 
@@ -219,66 +199,55 @@ def test_reindex(kb):
         assert load.reindex(conn, "std") == 7
 
 
-def test_confirm_skips_a_draft_left_unconfirmed(empty_db):
-    with connect(empty_db) as conn:
-        load.add_corpus(conn, "law", "Laws", "zh", "cjk_bigram", "legal_zh")
-        start = dt.date(2025, 1, 1)
-        load.load_version(
-            conn, "law", "DAM", "示例档案管理办法", TEXTS / "law_v1.txt", dt.date(2024, 12, 1), effective_from=start
-        )
-        load.confirm(conn, "DAM", dt.date(2024, 12, 1), "librarian")
-        load.load_version(conn, "law", "DAM", "示例档案管理办法", TEXTS / "law_v2.txt", dt.date(2025, 6, 1))  # a draft
-        load.load_version(conn, "law", "DAM", "示例档案管理办法", TEXTS / "law_v2.txt", dt.date(2026, 5, 1))
-        load.confirm(conn, "DAM", dt.date(2026, 5, 1), "librarian", effective_from=dt.date(2026, 7, 1))
-        rows = conn.execute(
-            "SELECT version_date, effective_to, replaces_version_id IS NOT NULL AS r FROM kb.version ORDER BY 1"
-        ).fetchall()
-        assert [(str(r["version_date"]), str(r["effective_to"]), r["r"]) for r in rows] == [
-            ("2024-12-01", "2026-07-01", False),
-            ("2025-06-01", "None", True),
-            ("2026-05-01", "None", True),
-        ]
-        s = Service(conn, Session(person="t", as_of=dt.date(2026, 8, 1)))
-        assert s.kb_get("DAM#第一条")["citation"] == "DAM@2026-05-01#第一条"
+def test_confirm_skips_a_draft_left_unconfirmed(law_conn, load_dam, service):
+    load_dam(law_conn, effective_from=dt.date(2025, 1, 1))
+    load.confirm(law_conn, "DAM", dt.date(2024, 12, 1), "librarian")
+    load_dam(law_conn, "law_v2.txt", dt.date(2025, 6, 1))  # a draft, never confirmed
+    load_dam(law_conn, "law_v2.txt", dt.date(2026, 5, 1))
+    load.confirm(law_conn, "DAM", dt.date(2026, 5, 1), "librarian", effective_from=dt.date(2026, 7, 1))
+    rows = law_conn.execute(
+        "SELECT version_date, effective_to, replaces_version_id IS NOT NULL AS r FROM kb.version ORDER BY 1"
+    ).fetchall()
+    assert [(str(r["version_date"]), str(r["effective_to"]), r["r"]) for r in rows] == [
+        ("2024-12-01", "2026-07-01", False),
+        ("2025-06-01", "None", True),
+        ("2026-05-01", "None", True),
+    ]
+    assert service(law_conn, dt.date(2026, 8, 1)).kb_get("DAM#第一条")["citation"] == "DAM@2026-05-01#第一条"
 
 
-def test_only_the_latest_version_of_an_undated_work_is_current(empty_db):
-    with connect(empty_db) as conn:
-        load.add_corpus(
-            conn, "paper", "Papers", "en", "pg:english", "headings", needs_confirmation=False, has_effective_dates=False
-        )
-        for d in (dt.date(2025, 1, 1), dt.date(2025, 6, 1)):
-            load.load_version(conn, "paper", "OB2025", "A paper", TEXTS / "paper.md", d)
-        s = Service(conn, Session(person="t", as_of=dt.date(2026, 1, 1)))
-        hits = s.kb_search("spread")["hits"]
-        assert hits and {h["citation"].split("#")[0] for h in hits} == {"OB2025@2025-06-01"}
-        path = hits[0]["citation"].split("#")[1]
-        assert s.kb_get(f"OB2025#{path}")["citation"] == f"OB2025@2025-06-01#{path}"
+def test_only_the_latest_version_of_an_undated_work_is_current(conn, texts, service):
+    load.add_corpus(
+        conn, "paper", "Papers", "en", "pg:english", "headings", needs_confirmation=False, has_effective_dates=False
+    )
+    for d in (dt.date(2025, 1, 1), dt.date(2025, 6, 1)):
+        load.load_version(conn, "paper", "OB2025", "A paper", texts / "paper.md", d)
+    s = service(conn, dt.date(2026, 1, 1))
+    hits = s.kb_search("spread")["hits"]
+    assert hits and {h["citation"].split("#")[0] for h in hits} == {"OB2025@2025-06-01"}
+    path = hits[0]["citation"].split("#")[1]
+    assert s.kb_get(f"OB2025#{path}")["citation"] == f"OB2025@2025-06-01#{path}"
 
 
-def test_related_leaves_out_unpublished_versions(empty_db):
-    with connect(empty_db) as conn:
-        load.add_corpus(conn, "law", "Laws", "zh", "cjk_bigram", "legal_zh")
-        load.add_corpus(conn, "std", "Standards", "zh", "cjk_bigram", "decimal")
-        load.load_version(conn, "std", "WH1", "示例标准", TEXTS / "standard.txt", dt.date(2025, 3, 1))
-        load.confirm(conn, "WH1", dt.date(2025, 3, 1), "librarian", effective_from=dt.date(2025, 6, 1))
-        load.load_version(conn, "law", "DAM", "示例档案管理办法", TEXTS / "law_v1.txt", dt.date(2024, 12, 1))
-        load.add_relation(conn, "interprets", "WH1@2025-03-01#3.1.2", "DAM@2024-12-01#第六条")  # DAM unconfirmed
-        s = Service(conn, Session(person="t", as_of=dt.date(2025, 7, 1)))
-        assert s.kb_related("WH1#3.1.2")["relations"] == []
-        load.confirm(conn, "DAM", dt.date(2024, 12, 1), "librarian", effective_from=dt.date(2025, 1, 1))
-        assert s.kb_related("WH1#3.1.2")["relations"][0]["target"] == "DAM@2024-12-01#第六条"
+def test_related_leaves_out_unpublished_versions(law_conn, load_dam, texts, service):
+    load.add_corpus(law_conn, "std", "Standards", "zh", "cjk_bigram", "decimal")
+    load.load_version(law_conn, "std", "WH1", "示例标准", texts / "standard.txt", dt.date(2025, 3, 1))
+    load.confirm(law_conn, "WH1", dt.date(2025, 3, 1), "librarian", effective_from=dt.date(2025, 6, 1))
+    load_dam(law_conn)
+    load.add_relation(law_conn, "interprets", "WH1@2025-03-01#3.1.2", "DAM@2024-12-01#第六条")  # DAM unconfirmed
+    s = service(law_conn, dt.date(2025, 7, 1))
+    assert s.kb_related("WH1#3.1.2")["relations"] == []
+    load.confirm(law_conn, "DAM", dt.date(2024, 12, 1), "librarian", effective_from=dt.date(2025, 1, 1))
+    assert s.kb_related("WH1#3.1.2")["relations"][0]["target"] == "DAM@2024-12-01#第六条"
 
 
-def test_a_long_provision_warns_that_phrases_will_be_missed(empty_db, tmp_path):
+def test_a_long_provision_warns_that_phrases_will_be_missed(conn, texts, service, tmp_path):
     long_text = tmp_path / "long.txt"
     long_text.write_text("第一条　" + "混凝土" * 6000 + "强度。\n第二条　本办法自公布之日起施行。\n", encoding="utf-8")
-    with connect(empty_db) as conn:
-        load.add_corpus(conn, "law", "Laws", "zh", "cjk_bigram", "legal_zh", needs_confirmation=False)
-        _, r = load.load_version(conn, "law", "LONG", "长条文", long_text, dt.date(2025, 1, 1))
-        assert len(r.warnings) == 1 and r.warnings[0].startswith("第一条: search will miss some phrases")
-        # The limit is real: the phrase at the end of the article is not found.
-        s = Service(conn, Session(person="t", as_of=dt.date(2025, 6, 1)))
-        assert s.kb_search("土强度")["hits"] == []
-        _, r = load.load_version(conn, "law", "SHORT", "短条文", TEXTS / "law_v1.txt", dt.date(2025, 1, 1))
-        assert r.warnings == []
+    load.add_corpus(conn, "law", "Laws", "zh", "cjk_bigram", "legal_zh", needs_confirmation=False)
+    _, r = load.load_version(conn, "law", "LONG", "长条文", long_text, dt.date(2025, 1, 1))
+    assert len(r.warnings) == 1 and r.warnings[0].startswith("第一条: search will miss some phrases")
+    # The limit is real: the phrase at the end of the article is not found.
+    assert service(conn, dt.date(2025, 6, 1)).kb_search("土强度")["hits"] == []
+    _, r = load.load_version(conn, "law", "SHORT", "短条文", texts / "law_v1.txt", dt.date(2025, 1, 1))
+    assert r.warnings == []

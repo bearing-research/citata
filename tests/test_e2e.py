@@ -22,7 +22,6 @@ from citata.db import connect
 
 pytestmark = pytest.mark.e2e
 
-TEXTS = Path(__file__).parent / "texts"
 CITATA = Path(sys.executable).with_name("citata")
 
 
@@ -33,7 +32,7 @@ def cli(env: dict[str, str], *args: str | Path) -> str:
 
 
 @pytest.fixture(scope="module")
-def env(make_db, tmp_path_factory) -> dict[str, str]:
+def env(make_db, texts, tmp_path_factory) -> dict[str, str]:
     """A database loaded through the command line: the test regulation in two versions and the test paper."""
     e = {k: v for k, v in os.environ.items() if not k.startswith("CITATA_DEV_")}
     e |= {"CITATA_DSN": make_db(), "CITATA_OBJECTS": str(tmp_path_factory.mktemp("e2e-objects"))}
@@ -45,14 +44,14 @@ def env(make_db, tmp_path_factory) -> dict[str, str]:
     paper = ("--language", "en", "--tokenizer", "pg:english", "--profile", "headings")
     cli(e, "corpus", "add", "paper", "--title", "Test papers", *paper, "--no-confirmation", "--no-effective-dates")
     work = ("--corpus", "law", "--work", "DAM", "--title", "示例档案管理办法")
-    cli(e, "load", TEXTS / "law_v1.txt", *work, "--version-date", "2024-12-01", "--effective-from", "2025-01-01")
+    cli(e, "load", texts / "law_v1.txt", *work, "--version-date", "2024-12-01", "--effective-from", "2025-01-01")
     cli(e, "confirm", "DAM", "2024-12-01", "--by", "librarian")
-    cli(e, "load", TEXTS / "law_v2.txt", *work, "--version-date", "2026-05-01")
+    cli(e, "load", texts / "law_v2.txt", *work, "--version-date", "2026-05-01")
     cli(e, "confirm", "DAM", "2026-05-01", "--by", "librarian", "--effective-from", "2026-07-01")
     cli(
         e,
         "load",
-        TEXTS / "paper.md",
+        texts / "paper.md",
         "--corpus",
         "paper",
         "--work",
@@ -99,7 +98,7 @@ def server(env):
         proc.communicate(timeout=10)  # waits, and closes the pipe
 
 
-def test_http(server):
+def test_http(server, texts):
     assert httpx2.get(f"{server.base_url}/api/corpora").status_code == 401  # no signed-in person
     corpora = server.get("/api/corpora").json()["corpora"]
     assert {c["corpus_key"] for c in corpora} == {"law", "paper"}
@@ -112,7 +111,7 @@ def test_http(server):
     p = server.get("/api/provision", params={"ref": "DAM@2024-12-01#第四条"}).json()
     assert "三十日内" in p["text"] and p["version"]["source_type"] == "text/plain"
     src = server.get("/api/source", params={"ref": "DAM@2024-12-01"})
-    assert src.content == (TEXTS / "law_v1.txt").read_bytes()
+    assert src.content == (texts / "law_v1.txt").read_bytes()
     assert src.headers["etag"] == f'"{p["version"]["source_hash"]}"'
 
     page = server.get("/p", params={"ref": "DAM@2024-12-01#第四条"}).text
