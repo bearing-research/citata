@@ -3,7 +3,7 @@ import datetime as dt
 import json
 
 import pytest
-from starlette.testclient import TestClient
+from fastapi.testclient import TestClient
 
 from citata.mcp_server import build
 from citata.service import Session
@@ -37,7 +37,23 @@ def test_api(client):
                    headers=H).json()
     assert r["quote_found"] and r["in_force_on"]
     assert client.get("/api/provision", params={"ref": "DAM#第九十条"}, headers=H).status_code == 404
-    assert client.get("/api/search", headers=H).status_code == 400
+    assert client.get("/api/search", headers=H).status_code == 422
+    assert client.get("/api/search", params={"q": "x", "limit": 500}, headers=H).status_code == 422
+
+
+def test_optional_parts_are_left_out(client):
+    r = client.get("/api/provision", params={"ref": "DAM#第一条", "as_of": "2027-01-01"}, headers=H).json()
+    assert "pinpoint" not in r and "context" not in r and r["version"]["effective_to"] is None
+    r = client.get("/api/check", params={"ref": "DAM#第一条"}, headers=H).json()
+    assert r == {"resolves": True, "citation": "DAM@2026-05-01#第一条"}
+
+
+def test_openapi(client):
+    spec = client.get("/openapi.json").json()
+    assert {"/api/search", "/api/provision", "/api/versions", "/api/related", "/api/check", "/api/corpora"} <= set(
+        spec["paths"])
+    assert "/p" not in spec["paths"]
+    assert client.get("/docs").status_code == 404           # would load scripts from a CDN
 
 
 def test_groups_header(client):

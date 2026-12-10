@@ -37,7 +37,7 @@ These come from the owner (9 December 2026). Do not relax them.
 | `src/citata/tokenize.py`, `search.py` | Built-in search: tokenisers (`cjk_bigram`, `simple`) run in Python for index and query alike, tsvector/tsquery literals, ranking with `ts_rank_cd`. The only modules that know how search is stored |
 | `src/citata/load.py` | Corpus, load (refused unless the file passes its profile's checks), confirm (ends the replaced version), end, relations, synonyms, reindex |
 | `src/citata/service.py` | The four tools (`kb_search`, `kb_get`, `kb_versions`, `kb_related`) and the quote check, over a `Session` (person, groups, session id, `as_of`); read rules and the access log |
-| `src/citata/mcp_server.py`, `web.py`, `cli.py` | MCP server (stdio, MCP Python SDK 2.x), read API and search page (Starlette), command line |
+| `src/citata/mcp_server.py`, `web.py`, `schemas.py`, `cli.py` | MCP server (stdio, MCP Python SDK 2.x), read API and search page (FastAPI; response models in `schemas.py`, OpenAPI at `/openapi.json`, `/docs` off because it loads from a CDN), command line |
 | `src/citata/objstore.py` | Original files by SHA-256 in a directory, written once |
 | `tests/` | Tests; `tests/texts/` holds the texts written for them |
 
@@ -58,6 +58,7 @@ The command line is `uv run citata --help`; the README has a walk-through. Every
 
 - Python is managed with uv; dependencies in `pyproject.toml`, pinned in `uv.lock`. The build backend is `uv_build`. Development tools (pytest, ruff, ty, httpx) are in the `dev` group. `.python-version` is 3.14; the code supports 3.10+.
 - `ruff check .` and `ty check` must pass. Absolute imports only.
+- The read API is FastAPI. Every route calls the same `Service` method as an MCP tool; do not put logic in a route. Nothing may load from a CDN.
 - The MCP SDK is 2.x (`mcp.server.mcpserver.MCPServer`; `FastMCP` is gone).
 - A new splitter profile goes in `src/citata/split/`, is registered in `get_profile`, has checks that fail on gaps and repeats, and has tests with a passing text and a failing one.
 - Connections are autocommit; writes that belong together use `conn.transaction()`.

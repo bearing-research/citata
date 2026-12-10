@@ -23,7 +23,7 @@ uv run citata check tests/texts/law_v1.txt --profile legal_zh --show
 uv run citata load tests/texts/law_v1.txt --corpus law --work DAM --title 示例档案管理办法 \
     --version-date 2024-12-01 --effective-from 2025-01-01
 uv run citata confirm DAM 2024-12-01 --by librarian
-CITATA_DEV_PERSON=dev uv run citata serve          # search page on http://127.0.0.1:8000
+CITATA_DEV_PERSON=dev uv run citata serve          # search page on http://127.0.0.1:8000, API schema at /openapi.json
 uv run citata mcp --person dev --as-of 2025-06-30  # MCP tools on stdio
 ```
 

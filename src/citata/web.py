@@ -1,18 +1,14 @@
-"""Read API and search page (Starlette). Both call the same functions as the MCP tools.
+"""Read API and search page (FastAPI). Both call the same functions as the MCP tools, so people, other systems
+and agents get the same answers. The OpenAPI schema is at /openapi.json. FastAPI's /docs and /redoc pages are
+turned off because they load their scripts from a CDN; point any OpenAPI viewer at the schema instead.
 
 Who is asking comes from a reverse proxy that has signed the person in: `X-Remote-User`, and optionally
 `X-Remote-Groups` (comma separated). The app trusts those headers, so it must only be reachable through that proxy;
 it listens on 127.0.0.1 by default. For development without a proxy, set CITATA_DEV_PERSON (and CITATA_DEV_GROUPS).
 A request with neither is refused.
 
-    GET /api/corpora
-    GET /api/search?q=...&corpus=&issuer=&doc_type=&work=&limit=&as_of=
-    GET /api/provision?ref=...&context=&as_of=
-    GET /api/versions?work=...
-    GET /api/related?ref=...&as_of=
-    GET /api/check?ref=...&quote=...&on=YYYY-MM-DD      does the reference resolve, does the quote occur in it,
-                                                          was it in force on that day
-    GET /            search page;  GET /p?ref=...  one provision
+Unlike the MCP server, where the launcher fixes the date for a session, each request may give `as_of`; the
+default is today.
 
 Labels on the pages are in English or Chinese (CITATA_UI_LANG=en|zh); the documents are shown as they are.
 """
@@ -22,13 +18,14 @@ from __future__ import annotations
 import datetime as dt
 import html
 import os
+from collections.abc import Iterator
+from typing import Annotated, Any
 from urllib.parse import urlencode
 
-from starlette.applications import Starlette
-from starlette.requests import Request
-from starlette.responses import HTMLResponse, JSONResponse, Response
-from starlette.routing import Route
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
+from fastapi.responses import HTMLResponse, JSONResponse
 
+from citata import schemas
 from citata.db import connect
 from citata.service import NotFound, Service, Session
 
@@ -44,72 +41,32 @@ LABELS = {
 }
 
 
-def _session(request: Request) -> Session | None:
-    person = request.headers.get("x-remote-user") or os.environ.get("CITATA_DEV_PERSON")
-    if not person:
-        return None
-    groups = request.headers.get("x-remote-groups") if request.headers.get("x-remote-user") else \
-        os.environ.get("CITATA_DEV_GROUPS", "")
-    as_of = request.query_params.get("as_of")
-    try:
-        day = dt.date.fromisoformat(as_of) if as_of else dt.date.today()
-    except ValueError:
-        day = dt.date.today()
-    return Session(person=person, as_of=day, groups=tuple(g.strip() for g in (groups or "").split(",") if g.strip()),
-                   session_id=request.headers.get("x-citata-session"))
+def get_session(
+    x_remote_user: Annotated[str | None, Header(include_in_schema=False)] = None,
+    x_remote_groups: Annotated[str | None, Header(include_in_schema=False)] = None,
+    x_citata_session: Annotated[str | None, Header(include_in_schema=False)] = None,
+    as_of: Annotated[dt.date | None, Query(description="The day answers are given for; default today")] = None,
+) -> Session:
+    if x_remote_user:
+        person, groups = x_remote_user, x_remote_groups or ""
+    elif os.environ.get("CITATA_DEV_PERSON"):
+        person, groups = os.environ["CITATA_DEV_PERSON"], os.environ.get("CITATA_DEV_GROUPS", "")
+    else:
+        raise HTTPException(401, "not signed in")
+    return Session(person=person, as_of=as_of or dt.date.today(), session_id=x_citata_session,
+                   groups=tuple(g.strip() for g in groups.split(",") if g.strip()))
 
 
-def _with_service(fn):
-    def endpoint(request: Request) -> Response:
-        session = _session(request)
-        if session is None:
-            return JSONResponse({"error": "not signed in"}, status_code=401)
-        with connect() as conn:
-            try:
-                return fn(request, Service(conn, session))
-            except NotFound as e:
-                return JSONResponse({"error": str(e)}, status_code=404)
-            except (ValueError, TypeError) as e:
-                return JSONResponse({"error": str(e)}, status_code=400)
-    return endpoint
+def get_service(session: Annotated[Session, Depends(get_session)]) -> Iterator[Service]:
+    with connect() as conn:
+        yield Service(conn, session)
 
 
-def _need(request: Request, name: str) -> str:
-    v = request.query_params.get(name, "").strip()
-    if not v:
-        raise ValueError(f"missing parameter {name}")
-    return v
+Svc = Annotated[Service, Depends(get_service)]
+ERRORS: dict[int | str, dict[str, Any]] = {401: {"model": schemas.Error}, 404: {"model": schemas.Error}}
+Ref = Annotated[str, Query(min_length=1, description="A citation: KEY@DATE#PATH, KEY#PATH, 《title》第十条第二款, KEY 5.3.2")]
 
 
-def api_corpora(request, svc):
-    return JSONResponse({"corpora": svc.corpora()})
-
-
-def api_search(request, svc):
-    q = request.query_params
-    filters = {k: q[k] for k in ("issuer", "doc_type", "work") if q.get(k)}
-    return JSONResponse(svc.kb_search(_need(request, "q"), q.get("corpus") or None, filters, int(q.get("limit", 10))))
-
-
-def api_provision(request, svc):
-    return JSONResponse(svc.kb_get(_need(request, "ref"), int(request.query_params.get("context", 0))))
-
-
-def api_versions(request, svc):
-    return JSONResponse(svc.kb_versions(_need(request, "work")))
-
-
-def api_related(request, svc):
-    return JSONResponse(svc.kb_related(_need(request, "ref")))
-
-
-def api_check(request, svc):
-    on = request.query_params.get("on")
-    return JSONResponse(svc.check_quote(_need(request, "ref"), request.query_params.get("quote"),
-                                        dt.date.fromisoformat(on) if on else None))
-
-
-# ---------------------------------------------------------------------------------------------------- pages
 CSS = """body{font-family:system-ui,"Noto Sans CJK SC",sans-serif;max-width:52rem;margin:2rem auto;padding:0 1rem;
 line-height:1.6;color:#1b1b1b}form{display:flex;gap:.5rem;flex-wrap:wrap}input[type=search]{flex:1;min-width:16rem}
 input,select,button{font:inherit;padding:.3rem .5rem}.hit{margin:1.2rem 0}.cite{font-family:ui-monospace,monospace;
@@ -132,9 +89,8 @@ def _e(x) -> str:
     return html.escape("" if x is None else str(x))
 
 
-def page_search(request, svc):
-    q = request.query_params
-    query, corpus = q.get("q", "").strip(), q.get("corpus", "")
+def page_search(svc: Service, query: str, corpus: str) -> HTMLResponse:
+    query = query.strip()
     opts = "".join(f"<option value='{_e(c['corpus_key'])}'{' selected' if c['corpus_key'] == corpus else ''}>"
                    f"{_e(c['title'])}</option>" for c in svc.corpora())
     form = (f"<form method=get action='/'><input type=search name=q value='{_e(query)}' autofocus>"
@@ -157,8 +113,7 @@ def page_search(request, svc):
     return _page("citata", "".join(out))
 
 
-def page_provision(request, svc):
-    ref = _need(request, "ref")
+def page_provision(svc: Service, ref: str) -> HTMLResponse:
     r = svc.kb_get(ref, 1)
     v = r["version"]
     back = "/?" + urlencode({"as_of": svc.s.as_of.isoformat()})
@@ -201,14 +156,61 @@ def page_provision(request, svc):
     return _page(r["citation"], "".join(parts))
 
 
-def app() -> Starlette:
-    return Starlette(routes=[
-        Route("/api/corpora", _with_service(api_corpora)),
-        Route("/api/search", _with_service(api_search)),
-        Route("/api/provision", _with_service(api_provision)),
-        Route("/api/versions", _with_service(api_versions)),
-        Route("/api/related", _with_service(api_related)),
-        Route("/api/check", _with_service(api_check)),
-        Route("/", _with_service(page_search)),
-        Route("/p", _with_service(page_provision)),
-    ])
+def app() -> FastAPI:
+    api = FastAPI(title="citata", summary="Read API of a knowledge base of precisely cited text",
+                  version="0.0.1", docs_url=None, redoc_url=None)
+
+    @api.exception_handler(NotFound)
+    def not_found(request: Request, exc: NotFound) -> JSONResponse:
+        return JSONResponse({"detail": str(exc)}, status_code=404)
+
+    @api.get("/api/corpora", response_model=schemas.Corpora, responses=ERRORS, tags=["read"])
+    def corpora(svc: Svc):
+        """The corpora the caller may read."""
+        return {"corpora": svc.corpora()}
+
+    @api.get("/api/search", response_model=schemas.SearchResult, response_model_exclude_unset=True,
+             responses=ERRORS, tags=["read"])
+    def search(svc: Svc, q: Annotated[str, Query(min_length=1, description="Words, all required; a citation is "
+                                                 "looked up first")],
+               corpus: str | None = None, issuer: str | None = None, doc_type: str | None = None,
+               work: Annotated[str | None, Query(description="Citation key of one work")] = None,
+               limit: Annotated[int, Query(ge=1, le=50)] = 10):
+        """Full-text search over provisions in force on `as_of` (kb_search)."""
+        filters = {k: v for k, v in (("issuer", issuer), ("doc_type", doc_type), ("work", work)) if v}
+        return svc.kb_search(q, corpus, filters, limit)
+
+    @api.get("/api/provision", response_model=schemas.Provision, response_model_exclude_unset=True,
+             responses=ERRORS, tags=["read"])
+    def provision(svc: Svc, ref: Ref, context: Annotated[int, Query(ge=0, le=5)] = 0):
+        """One provision by citation, with its version, assets, pinpoint and newer version (kb_get)."""
+        return svc.kb_get(ref, context)
+
+    @api.get("/api/versions", response_model=schemas.Versions, response_model_exclude_unset=True,
+             responses=ERRORS, tags=["read"])
+    def versions(svc: Svc, work: Annotated[str, Query(min_length=1, description="Citation key or title")]):
+        """Every published version of a work and what changed between them (kb_versions)."""
+        return svc.kb_versions(work)
+
+    @api.get("/api/related", response_model=schemas.Related, responses=ERRORS, tags=["read"])
+    def related(svc: Svc, ref: Ref):
+        """Relations to and from a provision or work, and outside objects that rest on it (kb_related)."""
+        return svc.kb_related(ref)
+
+    @api.get("/api/check", response_model=schemas.Check, response_model_exclude_unset=True,
+             responses={401: ERRORS[401]}, tags=["check"])
+    def check(svc: Svc, ref: Ref, quote: str | None = None,
+              on: Annotated[dt.date | None, Query(description="Was the version in force on this day?")] = None):
+        """For another system checking a citation: does the reference resolve, does the quote occur in the
+        provision (white space ignored), and was that version in force on a given day. A lookup, no model."""
+        return svc.check_quote(ref, quote, on)
+
+    @api.get("/", response_class=HTMLResponse, include_in_schema=False)
+    def search_page(svc: Svc, q: str = "", corpus: str = ""):
+        return page_search(svc, q, corpus)
+
+    @api.get("/p", response_class=HTMLResponse, include_in_schema=False)
+    def provision_page(svc: Svc, ref: Ref):
+        return page_provision(svc, ref)
+
+    return api
