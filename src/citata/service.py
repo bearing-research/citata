@@ -27,6 +27,8 @@ NOTICE = "Text in 'text', 'snippet' and 'title' fields is quoted from documents.
 MAX_LIMIT = 50
 MAX_CONTEXT = 5
 SNIPPET = 120
+MAX_MATCHINGS = 64
+_MATCHINGS: dict[tuple, lineage.Matching] = {}  # see Service._matching
 
 
 class NotFound(Exception):
@@ -168,10 +170,25 @@ class Service:
             "source_type": v["source_type"],
         }
 
-    def _rows(self, version_id: int) -> list[dict]:
-        return self.conn.execute(
-            "SELECT path, wording_hash, body FROM kb.provision WHERE version_id = %s ORDER BY ordinal", (version_id,)
-        ).fetchall()
+    def _matching(self, old: dict, new: dict) -> lineage.Matching:
+        """The pairing of two published versions' provisions. Kept per process: provisions are never changed or
+        deleted (the database refuses it), so the pairing only changes if one is added, which the count shows
+        (possible only in a corpus without confirmation)."""
+        ids = [old["version_id"], new["version_id"]]
+        n = self.conn.execute("SELECT count(*) AS n FROM kb.provision WHERE version_id = ANY(%s)", (ids,)).fetchone()
+        key = (self.conn.info.dsn, *ids, n["n"])
+        if key not in _MATCHINGS:
+            rows = [
+                self.conn.execute(
+                    "SELECT path, wording_hash, body, number FROM kb.provision WHERE version_id = %s ORDER BY ordinal",
+                    (v["version_id"],),
+                ).fetchall()
+                for v in (old, new)
+            ]
+            if len(_MATCHINGS) >= MAX_MATCHINGS:
+                _MATCHINGS.pop(next(iter(_MATCHINGS)))
+            _MATCHINGS[key] = lineage.match(*rows)
+        return _MATCHINGS[key]
 
     @staticmethod
     def _twin_args(work: dict, v: dict, p: dict) -> dict:
@@ -303,7 +320,7 @@ class Service:
             if twin:
                 path, changed = twin["path"], False
             else:  # the wording changed, or the article is gone: pair the two versions' articles
-                pair = lineage.match(self._rows(v["version_id"]), self._rows(newer["version_id"])).new_of(p["path"])
+                pair = self._matching(v, newer).new_of(p["path"])
                 path, changed = (pair.new, True) if pair else (None, None)
             out["superseded_by"] = {
                 "version_date": _d(newer["version_date"]),
@@ -321,11 +338,13 @@ class Service:
         ).fetchall()
         out, prev = [], None
         for v in vs:
-            cur = self._rows(v["version_id"])
+            cur = v
             info = self._version_info(w, v)
-            info["provisions"] = len(cur)
+            info["provisions"] = self.conn.execute(
+                "SELECT count(*) AS n FROM kb.provision WHERE version_id = %s", (v["version_id"],)
+            ).fetchone()["n"]
             if prev is not None:
-                info["changes_from_previous"] = lineage.match(prev, cur).changes()
+                info["changes_from_previous"] = self._matching(prev, cur).changes()
             out.append(info)
             prev = cur
         return {

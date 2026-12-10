@@ -8,12 +8,14 @@ the old 第十条 is now 第十一条, and the new 第十条 is another article.
 2. Same wording under another path, where that wording occurs once in each version: moved, wording unchanged.
    Only these and (1) are the same article for links (`kb_related`); the database query there applies the same
    two rules (`TWINS_SQL`).
-3. What is left, by similar but not equal text (the share of character pairs two bodies have in common, at least
-   `SIMILAR`), most similar first: changed, under the same path or moved. Wording that occurs more than once in
+3. What is left, by similar but not equal text (the share of character pairs two wordings have in common, at
+   least `SIMILAR`): first under the same path (changed in place), then across paths, most similar first (moved
+   and reworded). Wording that occurs more than once in
    a version is not paired by (2) or (3): which copy is which cannot be told.
-4. What is still left under the same path in both, where the numbering has not shifted (the nearest article
-   before it that is paired, or failing that after it, kept its number): changed, rewritten beyond recognition
-   in its place. Where the numbering has shifted, the same number is another article.
+4. What is still left under the same path in both, where the numbering has not shifted around it (the nearest
+   paired article before it and the nearest after it kept their numbers): changed, rewritten beyond recognition
+   in its place. Where the numbering shifts after it but held before it, the two must still share a quarter of
+   their character pairs (`RELATED`); otherwise the same number is another article.
 5. The rest: removed from the old version, added in the new.
 
 Step 3 is a heuristic. It has been tried on the texts written for the tests and on the amended laws listed in
@@ -28,6 +30,7 @@ from collections import Counter
 from dataclasses import dataclass
 
 SIMILAR = 0.5
+RELATED = 0.25  # step 4, where the numbering shifts after an article: the least it shares with its successor
 
 # Provisions of other versions of the same work that are the same article as %(pid)s with unchanged wording:
 # steps 1 and 2 above. Parameters: work (work_id), pid, version (its version_id), path, wording (its hash).
@@ -78,8 +81,19 @@ def _grams(body: str) -> Counter:
     return Counter(s[i : i + 2] for i in range(len(s) - 1)) if len(s) > 1 else Counter([s])
 
 
+def _wording(row: dict) -> str:
+    """The row's body without the number it opens with, so 第九条 against 第十一条 does not count as a difference."""
+    body, number = row["body"], row.get("number")
+    return body[len(number) :] if number and body.startswith(number) else body
+
+
+def _score(g: Counter, size: int, h: Counter, other: int) -> float:
+    inter = sum((g & h).values())
+    return inter / (size + other - inter) if size + other > inter else 1.0
+
+
 def match(old: list[dict], new: list[dict], similar: float = SIMILAR) -> Matching:
-    """Pair two versions' provisions. Each row has path, wording_hash and body, in reading order."""
+    """Pair two versions' provisions. Each row has path, wording_hash, body and number, in reading order."""
     old_by, new_by = {r["path"]: r for r in old}, {r["path"]: r for r in new}
     pairs: dict[str, Pair] = {}  # by old path
     taken: set[str] = set()  # new paths already paired
@@ -104,34 +118,49 @@ def match(old: list[dict], new: list[dict], similar: float = SIMILAR) -> Matchin
         if n not in taken:
             pair(r["path"], n, False)
 
-    rest_old = [r for r in old if r["path"] not in pairs]
-    rest_new = [r for r in new if r["path"] not in taken]
-    grams_new = [(r, _grams(r["body"])) for r in rest_new]
+    # 3: wording that is repeated in its own version is left out, which copy is which cannot be told
+    def single(r: dict) -> bool:
+        return old_count[r["wording_hash"]] <= 1 and len(new_at.get(r["wording_hash"], ())) <= 1
+
+    for r in old:  # same number, similar text: no need to look further (and most amendments end here)
+        q = new_by.get(r["path"])
+        if r["path"] in pairs or q is None or q["path"] in taken or not (single(r) and single(q)):
+            continue
+        g, h = _grams(_wording(r)), _grams(_wording(q))
+        if _score(g, sum(g.values()), h, sum(h.values())) >= similar:
+            pair(r["path"], r["path"], True)
+    rest_old = [r for r in old if r["path"] not in pairs and single(r)]
+    rest_new = [r for r in new if r["path"] not in taken and single(r)]
+    grams_new = [(r, g, sum(g.values())) for r in rest_new for g in (_grams(_wording(r)),)]
     scored = []
-    for i, r in enumerate(rest_old):  # 3
-        g = _grams(r["body"])
+    for i, r in enumerate(rest_old):
+        g = _grams(_wording(r))
         size = sum(g.values())
-        for j, (q, h) in enumerate(grams_new):
-            if q["wording_hash"] == r["wording_hash"]:  # the same words more than once: which is which is unknown
-                continue
-            other = sum(h.values())
+        for j, (q, h, other) in enumerate(grams_new):
             if min(size, other) / max(size, other) < similar:  # too different in length to reach the bar
                 continue
-            inter = sum((g & h).values())
-            score = inter / (size + other - inter)
+            score = _score(g, size, h, other)
             if score >= similar:
                 scored.append((-score, r["path"] != q["path"], i, j, r["path"], q["path"]))
     for _, _, _, _, o, n in sorted(scored):
         if o not in pairs and n not in taken:
             pair(o, n, True)
+
     paths = [r["path"] for r in old]
     for k, o in enumerate(paths):  # 4
         if o in pairs or o not in new_by or o in taken:
             continue
-        near = next((pairs[x] for x in reversed(paths[:k]) if x in pairs), None)
-        near = near or next((pairs[x] for x in paths[k + 1 :] if x in pairs), None)
-        if near is None or near.old == near.new:
-            pair(o, o, True)
+        before = next((pairs[x] for x in reversed(paths[:k]) if x in pairs), None)
+        after = next((pairs[x] for x in paths[k + 1 :] if x in pairs), None)
+        if any(p is not None and p.old != p.new for p in (before, after)):
+            # The numbering has shifted on one side: the same number is the same article only if the numbering
+            # before it held and the two still share some text.
+            if before is None or before.old != before.new:
+                continue
+            g, h = _grams(_wording(old_by[o])), _grams(_wording(new_by[o]))
+            if _score(g, sum(g.values()), h, sum(h.values())) < RELATED:
+                continue
+        pair(o, o, True)
 
     order = {r["path"]: i for i, r in enumerate(old)}
     return Matching(

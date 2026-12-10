@@ -23,7 +23,7 @@ class Segment:
     number: str | None = None
     heading_path: str = ""  # titles of the headings above it, joined with ' / '
     attrs: dict = field(default_factory=dict)
-    label: str | None = None  # provisions only: the number or heading the body opens with (第1条, 3.1.2, ## Scope)
+    label: str | None = None  # provisions only: the number or heading the body opens with (第1条, 3.1.2, ##)
 
     @property
     def body(self) -> str:
