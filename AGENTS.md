@@ -32,9 +32,10 @@ These come from the owner (9 December 2026). Do not relax them.
 | `schema/01_kb.sql` | The content model: corpus, work, version, provision, asset, synonym, relation, external link, access log, with the append-only and confirmation controls |
 | `schema/90_selftest.sql` | Self-test of those controls; run it after any schema change |
 | `schema/02_search.sql` | The built-in full-text index (`kb.search_doc`): derived data, rebuildable, not append-only |
+| `schema/03_pg_search.sql` | Optional ParadeDB pg_search BM25 index (`kb.search_text`, jieba) for corpora whose tokenizer is `jieba`; only where the extension is installed (`citata init --pg-search`). Not yet run |
 | `src/citata/split/` | Splitter profiles (`legal_zh`, `decimal`, `headings`), the general checks every split must pass, and each profile's own checks and pinpoint (款, 项, numbered items) |
 | `src/citata/cite.py` | Citation parser: `KEY@DATE#PATH`, `KEY#PATH`, `《title》第十条第二款`, `title第18条`, `KEY 5.3.2` |
-| `src/citata/tokenize.py`, `search.py` | Built-in search: tokenisers (`cjk_bigram`, `simple`) run in Python for index and query alike, tsvector/tsquery literals, ranking with `ts_rank_cd`. The only modules that know how search is stored |
+| `src/citata/tokenize.py`, `search.py` | Search backends, chosen by the corpus's tokenizer: built-in (`cjk_bigram`, `simple`: tokens made in Python, tsvector, `ts_rank_cd`) and pg_search (`jieba`: BM25 in the database). The only modules that know how search is stored |
 | `src/citata/load.py` | Corpus, load (refused unless the file passes its profile's checks), confirm (ends the replaced version), end, relations, synonyms, reindex |
 | `src/citata/service.py` | The four tools (`kb_search`, `kb_get`, `kb_versions`, `kb_related`) and the quote check, over a `Session` (person, groups, session id, `as_of`); read rules and the access log |
 | `src/citata/mcp_server.py`, `web.py`, `schemas.py`, `cli.py` | MCP server (stdio, MCP Python SDK 2.x), read API and search page (FastAPI; response models in `schemas.py`, OpenAPI at `/openapi.json`, `/docs` off because it loads from a CDN), command line |
@@ -80,9 +81,9 @@ Built (phase 1, 10 December 2026), tested only on texts written for the tests:
 
 - Splitter profiles `legal_zh` (编/分编/章/节 headings, 条 provisions, 款/项 pinpoints; checks: articles 1..N with 之一 allowed, headings numbered within their parent, table of contents matches the body), `decimal` (3 / 3.1 / 3.1.2, 1.0.1, appendices A.0.1; numbered list items stay in their clause) and `headings` (Markdown; paths are heading chains). Every split must rejoin to the source exactly.
 - Loading text and Markdown files only. Word, HTML and PDF must be converted first; that step is not built.
-- Search is the built-in fallback, not ParadeDB: a dictionary-free CJK bigram tokeniser in Python, phrase queries, every word required, synonyms widen a word, ranking by `ts_rank_cd` with heading paths weighted up. `pg_jieba` and `zhparser` are not used either. Quality is unmeasured.
+- Search has two backends, chosen per corpus by its tokenizer (owner's choice, 10 December 2026: ParadeDB pg_search, with the bigrams as the fallback). `jieba` uses ParadeDB pg_search: BM25 over heading path and body, every word required (`&&&`), synonyms widen a word. It is written from ParadeDB's documentation for pg_search 0.25+ and has **not been run**: the extension could not be installed where it was written. Only the SQL it generates is tested. `cjk_bigram` and `simple` are the built-in fallback that works on plain PostgreSQL: a dictionary-free CJK bigram tokeniser in Python, phrase queries, ranking by `ts_rank_cd` with heading paths weighted up. `pg_jieba` and `zhparser` are not used. Quality of both is unmeasured.
 - The read API trusts `X-Remote-User` and `X-Remote-Groups` from a signing-in proxy; there is no sign-in of its own.
 
-Not built: release numbers on publish, the publish endpoint, the ParadeDB backend, asset extraction, notifying owners of external links when a provision changes, correcting a confirmed version's dates, an S3 object store, connection pooling.
+Not built: release numbers on publish, the publish endpoint, a test run of the ParadeDB backend, asset extraction, notifying owners of external links when a provision changes, correcting a confirmed version's dates, an S3 object store, connection pooling.
 
-Next: try the profiles on real public documents (needs an environment that can reach the issuers' sites), then measurement: an answer key of real questions with the provisions that answer them, and a scored run with an agent using the full-text tools alone.
+Next: run the test suite on a server with pg_search and a `jieba` corpus; try the profiles on real public documents (needs an environment that can reach the issuers' sites), then measurement: an answer key of real questions with the provisions that answer them, and a scored run with an agent using the full-text tools alone.

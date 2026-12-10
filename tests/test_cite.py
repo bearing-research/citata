@@ -45,3 +45,15 @@ def test_tsquery_quotes_and_synonyms():
 def test_tsvector_weights():
     v = tsvector_literal([("A", "总则"), ("D", "档案")], "cjk_bigram")
     assert "'总则':1A" in v and "'档案':4D" in v
+
+
+def test_pg_search_sql():
+    # The pg_search backend cannot run here (no extension); this pins the SQL it sends.
+    from citata.search import PG_QUERY_CAST, pg_search_sql
+
+    sql, params = pg_search_sql([["电子档案", "数字档案"], ["保存"]], "law", "2025-01-01", {"work": "DAM"}, 10)
+    assert sql is not None and params is not None
+    assert f"s.body &&& %(t0_1)s::{PG_QUERY_CAST}" in sql
+    assert "pdb.score(s.provision_id)" in sql and "w.cite_key = %(work)s" in sql
+    assert params["t0_1"] == "数字档案" and params["t1_0"] == "保存"
+    assert pg_search_sql([], "law", "2025-01-01", {}, 10) == (None, None)

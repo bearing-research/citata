@@ -1,6 +1,6 @@
 """Command line: set up the database, load and confirm documents, run the servers.
 
-    citata init                                   create the kb schema in the database named by CITATA_DSN
+    citata init [--pg-search]                     create the kb schema in the database named by CITATA_DSN
     citata corpus add KEY --title ... --language zh --tokenizer cjk_bigram --profile legal_zh [--read-rule all]
     citata check FILE --profile legal_zh          split a file and run the profile's checks; writes nothing
     citata load FILE --corpus KEY --work KEY --title ... --version-date YYYY-MM-DD [--effective-from ...]
@@ -34,7 +34,8 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="citata", description="Knowledge base of precisely cited text")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
-    sub.add_parser("init", help="create the kb schema")
+    ini = sub.add_parser("init", help="create the kb schema")
+    ini.add_argument("--pg-search", action="store_true", help="also the ParadeDB BM25 index (needs pg_search)")
 
     c = sub.add_parser("corpus", help="add a corpus").add_subparsers(dest="action", required=True).add_parser("add")
     c.add_argument("key")
@@ -137,7 +138,7 @@ def _run(a) -> int:
 
     with connect() as conn:
         if a.cmd == "init":
-            install_schema(conn)
+            install_schema(conn, pg_search=a.pg_search)
         elif a.cmd == "corpus":
             load.add_corpus(conn, a.key, a.title, a.language, a.tokenizer, a.profile, a.read_rule,
                             not a.no_confirmation, not a.no_effective_dates)

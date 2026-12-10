@@ -20,7 +20,8 @@ def connect(dsn: str | None = None, autocommit: bool = True) -> psycopg.Connecti
     return psycopg.connect(dsn, row_factory=dict_row, autocommit=autocommit)  # ty: ignore[invalid-argument-type]
 
 
-def install_schema(conn: psycopg.Connection[Any], schema_dir: Path = SCHEMA_DIR) -> None:
-    """Create the kb schema in an empty database (the same files `psql -f` would run)."""
-    for name in SCHEMA_FILES:
+def install_schema(conn: psycopg.Connection[Any], schema_dir: Path = SCHEMA_DIR, pg_search: bool = False) -> None:
+    """Create the kb schema in an empty database (the same files `psql -f` would run). With pg_search, also the
+    optional ParadeDB index (needs the extension on the server)."""
+    for name in SCHEMA_FILES + (("03_pg_search.sql",) if pg_search else ()):
         conn.execute((schema_dir / name).read_text())  # ty: ignore[no-matching-overload]

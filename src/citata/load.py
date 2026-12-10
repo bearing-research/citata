@@ -11,9 +11,8 @@ import datetime as dt
 from pathlib import Path
 
 from citata import objstore
-from citata.search import index_version
+from citata.search import index_version, known_tokenizers
 from citata.split import SplitResult, get_profile, split
-from citata.tokenize import TOKENIZERS
 
 TEXT_SUFFIXES = (".txt", ".md", ".markdown")
 
@@ -27,8 +26,10 @@ class LoadRefused(Exception):
 def add_corpus(conn, key: str, title: str, language: str, tokenizer: str, profile: str, read_rule: str = "all",
                needs_confirmation: bool = True, has_effective_dates: bool = True) -> None:
     get_profile(profile)
-    if tokenizer not in TOKENIZERS:
-        raise LoadRefused(f"tokenizer {tokenizer!r} is not built in (known: {', '.join(TOKENIZERS)})")
+    known = known_tokenizers(conn.cursor())
+    if tokenizer not in known:
+        raise LoadRefused(f"tokenizer {tokenizer!r} is not available in this database (known: {', '.join(known)}; "
+                          "jieba needs schema/03_pg_search.sql and the pg_search extension)")
     conn.execute(
         """INSERT INTO kb.corpus (corpus_key, title, language, tokenizer, splitter_profile, read_rule,
                                   needs_confirmation, has_effective_dates)
