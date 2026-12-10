@@ -144,7 +144,9 @@ class Service:
     def _in_force(self, v: dict, on: dt.date) -> bool:
         return (
             self.conn.execute(
-                "SELECT 1 FROM kb.versions_on(%s) WHERE version_id = %s", (on, v["version_id"])
+                # The work is named so that only its versions are read, not every work's.
+                "SELECT 1 FROM kb.versions_on(%s) WHERE work_id = %s AND version_id = %s",
+                (on, v["work_id"], v["version_id"]),
             ).fetchone()
             is not None
         )
@@ -345,7 +347,9 @@ class Service:
                 same.append(p["provision_id"])
         rows = self.conn.execute(
             """SELECT r.kind, r.from_work_id, r.from_provision_id, r.to_work_id, r.to_provision_id,
-                      CASE WHEN r.from_work_id = %(w)s OR r.from_provision_id = ANY(%(ps)s) THEN 'outgoing'
+                      CASE WHEN r.from_provision_id = %(p)s THEN 'outgoing'
+                           WHEN r.to_provision_id = %(p)s THEN 'incoming'  -- from an unchanged twin of its own
+                           WHEN r.from_work_id = %(w)s OR r.from_provision_id = ANY(%(ps)s) THEN 'outgoing'
                            ELSE 'incoming' END AS direction
                  FROM kb.relation r
                 WHERE r.from_work_id = %(w)s OR r.to_work_id = %(w)s

@@ -316,3 +316,17 @@ def test_links_follow_an_unchanged_article_into_newer_versions(law_conn, load_da
     load.add_relation(law_conn, "cites", "DAM@2026-05-01#第六条", "DAM@2024-12-01#第一条")
     six = s.kb_related("DAM#第六条")
     assert len(six["relations"]) == 1 and "made_on" not in six["relations"][0]
+
+
+def test_a_relation_between_two_versions_of_an_article_keeps_its_direction(law_conn, load_dam, service):
+    load_dam(law_conn, effective_from=dt.date(2025, 1, 1))
+    load.confirm(law_conn, "DAM", dt.date(2024, 12, 1), "librarian")
+    load_dam(law_conn, "law_v2.txt", dt.date(2026, 5, 1))
+    load.confirm(law_conn, "DAM", dt.date(2026, 5, 1), "librarian", effective_from=dt.date(2026, 7, 1))
+    load.add_relation(law_conn, "amends", "DAM@2026-05-01#第六条", "DAM@2024-12-01#第六条")  # same words in both
+    s = service(law_conn, dt.date(2026, 8, 1))
+    old = s.kb_related("DAM@2024-12-01#第六条")["relations"]
+    assert [(r["direction"], r["target"]) for r in old] == [("incoming", "DAM@2026-05-01#第六条")]
+    new = s.kb_related("DAM@2026-05-01#第六条")["relations"]
+    assert [(r["direction"], r["target"]) for r in new] == [("outgoing", "DAM@2024-12-01#第六条")]
+    assert "made_on" not in old[0] and "made_on" not in new[0]

@@ -38,6 +38,7 @@ LABELS = {
         "more": "More results exist; narrow the search.",
         "versions": "Versions",
         "related": "Related",
+        "made_on": "made on",
         "context": "Neighbouring provisions",
         "newer": "A newer version exists",
         "effective": "In force",
@@ -55,6 +56,7 @@ LABELS = {
         "more": "结果较多，请缩小范围。",
         "versions": "版本",
         "related": "关联",
+        "made_on": "建立于",
         "context": "相邻条文",
         "newer": "已有更新版本",
         "effective": "施行期间",
@@ -121,6 +123,11 @@ def _t(key: str) -> str:
 
 def _e(x) -> str:
     return html.escape("" if x is None else str(x))
+
+
+def _made_on(link: dict) -> str:
+    """For a link carried over from another version of the provision: which one it was made on."""
+    return f" ({_t('made_on')} {_e(link['made_on'])})" if link.get("made_on") else ""
 
 
 def page_search(svc: Service, query: str, corpus: str) -> HTMLResponse:
@@ -201,9 +208,10 @@ def page_provision(svc: Service, ref: str) -> HTMLResponse:
     if rel["relations"] or rel["external_links"]:
         parts.append(f"<h3>{_t('related')}</h3><ul>")
         for x in rel["relations"]:
-            parts.append(f"<li>{_e(x['kind'])} ({_e(x['direction'])}): {_e(x['target'])} {_e(x['title'])}</li>")
+            line = f"{_e(x['kind'])} ({_e(x['direction'])}): {_e(x['target'])} {_e(x['title'])}"
+            parts.append(f"<li>{line}{_made_on(x)}</li>")
         for x in rel["external_links"]:
-            parts.append(f"<li>{_e(x['system'])}: {_e(x['object_kind'])} {_e(x['object_id'])}</li>")
+            parts.append(f"<li>{_e(x['system'])}: {_e(x['object_kind'])} {_e(x['object_id'])}{_made_on(x)}</li>")
         parts.append("</ul>")
     return _page(r["citation"], "".join(parts))
 
@@ -272,7 +280,13 @@ def app() -> FastAPI:
         """Every published version of a work and what changed between them (kb_versions)."""
         return svc.kb_versions(work)
 
-    @api.get("/api/related", response_model=schemas.Related, responses=ERRORS, tags=["read"])
+    @api.get(
+        "/api/related",
+        response_model=schemas.Related,
+        response_model_exclude_unset=True,
+        responses=ERRORS,
+        tags=["read"],
+    )
     def related(svc: Svc, ref: Ref):
         """Relations to and from a provision or work, and outside objects that rest on it (kb_related)."""
         return svc.kb_related(ref)

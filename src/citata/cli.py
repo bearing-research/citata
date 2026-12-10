@@ -152,6 +152,11 @@ def convert(
     except conversion.ConversionError as e:  # not a format it converts, or a damaged file
         typer.echo(f"refused: {e}", err=True)
         raise typer.Exit(2) from None
+    if not c.text.strip():  # a scan: nothing to proofread, and an empty file would stand in the way of the next try
+        for w in c.warnings:
+            typer.echo(f"warning: {w}", err=True)
+        typer.echo(f"refused: no text in {file.name}; nothing written", err=True)
+        raise typer.Exit(2)
     try:
         with open(out, "x", encoding="utf-8") as f:
             f.write(c.text)

@@ -1,10 +1,12 @@
 """Conversion of Word and PDF originals to the text a splitter reads."""
 
+import importlib
 from collections.abc import Sequence
+from types import SimpleNamespace
 
 import pytest
 
-from citata.convert import ConversionError, _gutter, _Line, convert, fix_chars, paragraphs
+from citata.convert import ConversionError, _gutter, _Line, _regions, convert, fix_chars, paragraphs
 from citata.split import split
 
 docx = pytest.importorskip("docx")
@@ -184,3 +186,112 @@ def test_pdf_page_furniture_judged_by_each_page_size():
         ln.page_height = ln.page_height or (842 if ln.page == 1 else 595)
     text = paragraphs(lines, em=14, page_width=842, page_height=595)
     assert text.splitlines() == ["第一条 本法所称标准，如下：", "12", "第二条 本法自公布之日起施行。"]
+
+
+def _words(x0: float, x1: float, top: float, seed: int, size: float = 10) -> list[dict]:
+    """A line of Latin words from x0 to x1: letters half an em wide, a gap (no character) after each word."""
+    out, x, n = [], x0, seed
+    while x + size / 2 <= x1:
+        n = (n * 7 + 3) % 11  # word lengths 2..8, different on each line
+        for _ in range(2 + n % 7):
+            if x + size / 2 <= x1:
+                out.append({"x0": x, "x1": x + size / 2, "top": top, "bottom": top + size, "text": "a", "size": size})
+                x += size / 2
+        x += size / 4
+    return out
+
+
+def test_no_gutter_in_a_single_column():
+    # Latin text: more than fifty letters to the line, so no x is crossed by many of the page's characters.
+    latin = [c for y in range(24) for c in _words(72, 523, 72 + 14 * y, y)]
+    assert len(latin) > 1500 and _gutter(latin, 595, 10) is None
+    # Chinese text in which two lines in three are short: the short lines have nothing on the far side.
+    short = [c for y in range(30) for c in _chars(10, 470, 40 + 20 * y, 46 if y % 3 == 0 else 20)]
+    assert _gutter(short, 480, 10) is None
+
+
+def test_gutter_found_under_a_passage_set_across_both_columns():
+    # A first page: ten lines across the page (an order, the title, its note), then two columns of fourteen.
+    across = [c for y in range(10) for c in _chars(10, 470, 40 + 20 * y, 46)]
+    contents = [c for y in range(6) for c in _chars(30, 230, 240 + 20 * y, 8)]  # a table of contents: short lines
+    left = [c for y in range(8) for c in _chars(10, 230, 360 + 20 * y, 22)]
+    right = [c for y in range(14) for c in _chars(250, 470, 240 + 20 * y, 22)]
+    g = _gutter(across + contents + left + right, 480, 10)
+    assert g is not None and 230 <= g <= 250
+
+
+@pytest.mark.parametrize("start", [150, 155])  # the gutter (240) between two of the title's characters, or in one
+def test_a_title_across_the_gutter_is_a_band_of_its_own(start):
+    two = [c for y in range(30) for c in _chars(10, 230, 60 + 20 * y, 22) + _chars(250, 470, 60 + 20 * y, 22)]
+    page = SimpleNamespace(chars=two + _chars(start, start + 180, 30, 18))
+    regions = _regions(page, 480, 700, 10)
+    assert [r[1] for r in regions] == ["L", "R", "", "L", "R"]
+    block, _, x0, top, x1, bottom = regions[2]
+    assert (x0, x1) == (0.0, 481) and top < 30 and 40 < bottom < 60
+
+
+def test_pdf_odd_and_even_pages_with_different_margins():
+    # A bound book: even pages are set 20pt further right. Three-line paragraphs on every page.
+    def page(n: int, shift: float) -> list[_Line]:
+        rows = []
+        for i in range(4):
+            rows += [
+                (118 + shift, 505 + shift, f"第{n}页第{i}段，这一段比较长，"),
+                (90 + shift, 505 + shift, "需要三行才能写完，"),
+                (90 + shift, 300 + shift, "到此为止。"),
+            ]
+        return [_Line(n, x0, x1, 100 + 20 * i, 110 + 20 * i, text) for i, (x0, x1, text) in enumerate(rows)]
+
+    lines = [ln for n in (1, 2, 3, 4) for ln in page(n, 20 if n % 2 == 0 else 0)]
+    text = paragraphs(lines, em=14, page_width=595, page_height=842)
+    assert len(text.splitlines()) == 16
+    assert text.splitlines()[4] == "第2页第0段，这一段比较长，需要三行才能写完，到此为止。"
+
+
+def test_pdf_a_number_ending_the_text_of_a_page_is_not_its_page_number():
+    def page(n: int, last: str, number: str | None) -> list[_Line]:
+        rows = [(118, 505, f"第{n}条 下列金额由本条规定，"), (90, 300, "分别为："), (118, 150, last)]
+        out = [_Line(n, x0, x1, 716 + 20 * i, 726 + 20 * i, text) for i, (x0, x1, text) in enumerate(rows)]
+        if number:  # printed as close under the text as the text's own lines are
+            out.append(_Line(n, 295, 300, 776, 786, number))
+        return out
+
+    # Pages 1 to 3 carry their numbers; page 4 has none, and its text ends in "100" (as page 2's does).
+    lines = page(1, "一百元。", "1") + page(2, "100", "2") + page(3, "三百元。", "3") + page(4, "100", None)
+    text = paragraphs(lines, em=10, page_width=595, page_height=842).splitlines()
+    assert [t for t in text if t.isdigit()] == ["100", "100"]
+    assert len(text) == 8  # no page number is left among them
+
+
+def test_docx_text_inside_inline_wrappers_and_nested_tables(tmp_path):
+    from docx.oxml.ns import qn
+    from docx.oxml.parser import OxmlElement
+
+    def wrap(paragraph, tag: str, text: str, text_tag: str = "w:t") -> None:
+        """Append <tag><w:r><w:t>text</w:t></w:r></tag> to the paragraph."""
+        outer, r, t = OxmlElement(tag), OxmlElement("w:r"), OxmlElement(text_tag)
+        t.text = text
+        r.append(t)
+        outer.append(r)
+        paragraph._p.append(outer)
+
+    d = docx.Document()
+    p = d.add_paragraph("第一条　本法自")
+    wrap(p, "w:smartTag", "2020年")  # a date marked as a smart tag
+    wrap(p, "w:ins", "5月")  # a tracked insertion: in the text
+    wrap(p, "w:del", "6月", "w:delText")  # a tracked deletion: not in the text
+    wrap(p, "w:fldSimple", "28日")  # a field's result
+    p.add_run("起施行。")
+    # lxml ships no type information that ty reads, so its module is loaded by name.
+    d.element.body.insert(0, importlib.import_module("lxml.etree").Comment("a comment in the body"))
+    outer = d.add_table(rows=1, cols=2)
+    outer.cell(0, 0).text = "甲"
+    inner = outer.cell(0, 1).add_table(rows=1, cols=2)
+    inner.cell(0, 0).text = "乙"
+    inner.cell(0, 1).text = "丙"
+    assert d.element.body[-1].tag == qn("w:sectPr")
+    path = tmp_path / "w.docx"
+    d.save(str(path))
+    c = convert(path)
+    assert c.text.splitlines() == ["第一条　本法自2020年5月28日起施行。", "甲\t乙 丙"]
+    assert c.warnings == []

@@ -273,3 +273,28 @@ def test_legal_zh_table_introduced_by_the_last_article_stays_in_it():
     r = split(text, "legal_zh")
     assert [p.path for p in r.provisions] == ["第一条", "第二条"]
     assert r.provisions[1].body.endswith("一\t100")
+
+
+def test_legal_zh_first_heading_with_a_wrapped_title():
+    text = (
+        "某某法\n\n第一章　犯罪嫌疑人、被告人逃匿、死亡案件\n违法所得的没收程序\n第一条　甲。\n"
+        "第二章　附则\n第二条　乙。\n"
+    )
+    r = split(text, "legal_zh")
+    assert r.ok, r.problems
+    assert r.provisions[0].heading_path == "第一章 犯罪嫌疑人、被告人逃匿、死亡案件违法所得的没收程序"
+    assert [s.raw for s in r.segments if s.kind == "front"] == ["某某法\n\n"]
+
+
+@pytest.mark.parametrize(
+    "heading,note",
+    [
+        ("第二章　附则", "（本章自2020年起适用）"),  # a short heading has not wrapped
+        ("第二章　附则", "本章另有说明"),
+        ("第二章　监督管理和法律责任", "（本章自2020年起适用）"),  # a title does not go on in brackets
+    ],
+)
+def test_legal_zh_a_note_under_a_heading_is_not_its_title(heading, note):
+    r = split(f"第一章　总则\n第一条　甲。\n{heading}\n{note}\n第二条　乙。\n", "legal_zh")
+    assert not r.ok and any("text under heading" in p for p in r.problems)
+    assert r.provisions[1].heading_path == heading.replace("\u3000", " ")

@@ -258,3 +258,15 @@ def test_convert_writes_text_and_never_overwrites(tmp_path):
     assert "not a readable PDF" in r.output
     (tmp_path / "law.rtf").write_text("x")
     run("convert", tmp_path / "law.rtf", "-o", tmp_path / "rtf.txt", code=2)
+
+
+def test_convert_writes_nothing_for_a_file_without_text(tmp_path, monkeypatch):
+    from citata import convert as conversion
+
+    scan = tmp_path / "scan.pdf"
+    scan.write_bytes(b"%PDF-1.4")
+    warning = "page 1 has no text layer (a scan?): it needs OCR, and is left out"
+    monkeypatch.setattr(conversion, "convert", lambda path: conversion.Conversion("", [warning]))
+    r = run("convert", scan, code=2)
+    assert "no text layer" in r.output and "nothing written" in r.output
+    assert not (tmp_path / "scan.txt").exists()  # so the next try, after OCR, is not refused

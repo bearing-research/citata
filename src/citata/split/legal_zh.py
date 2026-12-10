@@ -9,8 +9,9 @@ paragraph or item out of its body.
 
 Expected layout, as published by legislatures and regulators: each heading and each article starts a line;
 an article number is followed by white space (usually an ideographic space) before its text. A heading's title
-may run onto the next lines when they are short, end in no punctuation and are followed by an article or another
-heading (a long title wrapped on the page). Spaces set between the characters of a short title (总　　则) are
+may run onto the next one or two lines (a long title wrapped on the page): the line above is at least ten
+characters long, and they are short, end in no punctuation, do not open with a bracket and are followed by an
+article or another heading. Any other text under a heading fails the checks. Spaces set between the characters of a short title (总　　则) are
 dropped from the heading path.
 
 Annexes after the last article (a line that is 附件一, 附件, 附表二 or 附录1, perhaps followed by a title after a
@@ -47,6 +48,7 @@ CLOSERS = ("。", "；", "：", "，", "、", "！", "？", ".", ";", ":", ",")
 RE_BLANK = re.compile(r"^[\s\u200b\u200c\u200d\u2060\ufeff]*$")  # zero-width characters count as blank
 RE_TABLE_TITLE = re.compile(rf"表[{CHARS}0-9]*(?:[（(][^）)]*[）)])?$")
 TITLE_MAX = 40  # a continuation line of a heading, or an annex title, is at most this long
+WRAPPED_MIN = 10  # a heading line that wrapped is at least this long (the shortest seen in print is 11)
 
 
 def _blank(text: str) -> bool:
@@ -82,6 +84,13 @@ def _join_title(title: str, line: str) -> str:
 def _short_title_line(line: str) -> bool:
     t = line.strip()
     return not _blank(t) and len(t) <= TITLE_MAX and not t.endswith(CLOSERS) and "\t" not in t
+
+
+def _wraps(above: str, line: str) -> bool:
+    """Whether `line` can be the rest of the title on the line above it: the line above is long enough to have
+    wrapped, and this one is short, ends in no punctuation and does not open with a bracket (a note under a
+    heading does; it is text in no provision, which the checks must see)."""
+    return len(above.strip()) >= WRAPPED_MIN and _short_title_line(line) and not line.strip().startswith(("（", "("))
 
 
 def _annex(line: str, next_line: str | None, prev_blank: bool):
@@ -120,15 +129,23 @@ class LegalZhProfile:
         if first is None:
             return len(lines)
         start, below = first, len(LEVELS)
+        held: list[int] = []  # lines that are the rest of a wrapped title, if a first heading stands above them
         for i in range(first - 1, -1, -1):
             if _blank(lines[i]):
                 continue
             h = _heading(lines[i])
-            if h and h[1] == 1 and h[0] < below:
-                start, below = i, h[0]
+            if h and h[1] == 1 and h[0] < below and self._wrapped(lines, i, held):
+                start, below, held = i, h[0], []
+            elif not h and len(held) < 2 and _short_title_line(lines[i]):
+                held.insert(0, i)
             else:
                 break
         return start
+
+    @staticmethod
+    def _wrapped(lines: list[str], heading: int, rest: list[int]) -> bool:
+        """Whether the lines `rest` below a heading continue its title, each the line above it."""
+        return all(_wraps(lines[a], lines[b]) for a, b in zip([heading, *rest], rest, strict=False))
 
     def segments(self, text: str) -> list[Segment]:
         lines = lines_with_ends(text)
@@ -196,16 +213,17 @@ class LegalZhProfile:
     @staticmethod
     def _title_run(lines: list[str], nonblank: list[int], kinds: list, i: int) -> bool:
         """Whether line i continues the heading above: it and every non-blank line after it up to the next heading
-        or article (at most two lines in all) are short and end in no punctuation, and such a heading or article
-        follows."""
+        or article (at most two lines in all) can each be the rest of the line above (`_wraps`), and such a heading
+        or article follows."""
         if _blank(lines[i]):
             return False
+        at = nonblank.index(i)
         run = 0
-        for j in nonblank[nonblank.index(i) :]:
+        for above, j in zip(nonblank[at - 1 :], nonblank[at:], strict=False):
             if kinds[j]:
                 return True
             run += 1
-            if run > 2 or not _short_title_line(lines[j]):
+            if run > 2 or not _wraps(lines[above], lines[j]):
                 return False
         return False
 
