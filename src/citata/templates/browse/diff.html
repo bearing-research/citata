@@ -1,7 +1,7 @@
 {% extends "browse/base.html" %}
 {% block title %}{{ work.cite_key }} {{ old.version_date }} → {{ new.version_date }}{% endblock %}
 {% block crumbs %}<span>› <a href="{{ href('/browse/work', key=work.cite_key) }}">{{ work.cite_key }}</a> › {{ old.version_date }} → {{ new.version_date }}</span>{% endblock %}
-{% macro body(segments) %}{% for op, t in segments %}{% if op == '=' %}{{ t }}{% elif op == '-' %}<del>{{ t }}</del>{% else %}<ins>{{ t }}</ins>{% endif %}{% endfor %}{% endmacro %}
+{% macro body(segments) %}{% for op, t in segments %}{% if op == '=' %}{{ t }}{% elif op == '-' %}<del title="{{ t | codepoints }}">{{ t }}</del>{% else %}<ins title="{{ t | codepoints }}">{{ t }}</ins>{% endif %}{% endfor %}{% endmacro %}
 {% block body %}
 <h1>{{ work.title }}: {{ old.version_date }} → {{ new.version_date }}</h1>
 <p>{{ counts.unchanged }} unchanged, {{ counts.changed }} changed in place, {{ counts.moved }} moved with the same wording,

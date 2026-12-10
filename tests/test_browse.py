@@ -89,7 +89,7 @@ def test_provision_pairs_in_other_versions(browser):
 def test_diff(browser):
     params = {"key": "DAM", "old": "2024-12-01", "new": "2026-05-01"}
     page = browser.get("/browse/diff", params=params, headers=H).text
-    assert "<del>" in page or "<ins>" in page
+    assert '<del title="U+' in page or '<ins title="U+' in page
     assert "unchanged" in page
     everything = browser.get("/browse/diff", params={**params, "all": 1}, headers=H).text
     assert everything.count("<tr>") > page.count("<tr>")

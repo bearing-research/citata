@@ -97,6 +97,8 @@ def get_session(
 
 
 TEMPLATES = Jinja2Templates(directory=Path(__file__).resolve().parent / "templates")
+# On a changed piece of a diff, its code points: variant characters (帐 U+5E10, 账 U+8D26) look alike.
+TEMPLATES.env.filters["codepoints"] = lambda t: " ".join(f"U+{ord(c):04X}" for c in t[:20])
 
 
 def _linker(as_of: str):
