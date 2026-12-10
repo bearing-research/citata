@@ -86,7 +86,7 @@ Ask the owner.
 
 ## Where the work stands
 
-Built (phase 1, 10 December 2026), tested only on texts written for the tests:
+Built (phase 1, 10 December 2026), tested on texts written for the tests and, where a bullet says so, on real public documents:
 
 - Splitter profiles `legal_zh` (编/分编/章/节 headings, 条 provisions, 款/项 pinpoints; checks: articles 1..N with 之一 allowed, headings numbered within their parent, no text between a heading and the next article, table of contents matches the body), `decimal` (3 / 3.1 / 3.1.2, 1.0.1, appendices A.0.1; numbered list items stay in their clause) and `headings` (Markdown; paths are heading chains). Every split must rejoin to the source exactly.
 - Loading text and Markdown files only. Word and PDF are converted first with `citata convert`; HTML conversion is not built, nor is OCR for scans.
