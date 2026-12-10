@@ -11,7 +11,7 @@ Each document is a work with versions. Every version is split into addressable p
 
 ## Try it
 
-Needs [uv](https://docs.astral.sh/uv/) and PostgreSQL 18 (CI runs on 18; 16 also works). Optional: ParadeDB pg_search for BM25 search of `jieba` corpora (`citata init --pg-search`).
+Needs [uv](https://docs.astral.sh/uv/) and PostgreSQL 18 (CI runs on 18; 16 also works). Optional: ParadeDB pg_search for BM25 search (`citata init --pg-search`; corpora with tokenizer `pdb:jieba`, `pdb:icu`, `pdb:english`). Without it, corpora use PostgreSQL's own text search (`pg:english`, `pg:french`, ...) or, for Chinese, Japanese and Korean, `cjk_bigram`.
 
 ```
 uv sync

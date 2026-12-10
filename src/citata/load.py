@@ -39,7 +39,7 @@ def add_corpus(
     if tokenizer not in known:
         raise LoadRefused(
             f"tokenizer {tokenizer!r} is not available in this database (known: {', '.join(known)}; "
-            "jieba needs schema/pg_search.sql and the pg_search extension)"
+            "pdb:* needs schema/pg_search.sql and the pg_search extension)"
         )
     conn.execute(
         """INSERT INTO kb.corpus (corpus_key, title, language, tokenizer, splitter_profile, read_rule,

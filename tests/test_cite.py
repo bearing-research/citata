@@ -34,29 +34,32 @@ def test_not_a_citation(text):
 
 
 def test_bigrams():
-    assert runs("电子档案 GB50016", "cjk_bigram") == [["电子", "子档", "档案"], ["gb50016"]]
-    assert runs("税", "cjk_bigram") == [["税"]]
-    assert runs("电子 order books", "simple") == [["order"], ["books"]]
+    assert runs("电子档案 GB50016") == [["电子", "子档", "档案"], ["gb50016"]]
+    assert runs("税") == [["税"]]
 
 
 def test_tsquery_quotes_and_synonyms():
-    q = tsquery_literal([["电子档案", "数字档案"], ["o'brien"]], "cjk_bigram")
+    q = tsquery_literal([["电子档案", "数字档案"], ["o'brien"]])
     assert q is not None
     assert "'数字' <-> '字档'" in q and "'o''brien'" in q and " & " in q
 
 
 def test_tsvector_weights():
-    v = tsvector_literal([("A", "总则"), ("D", "档案")], "cjk_bigram")
+    v = tsvector_literal([("A", "总则"), ("D", "档案")])
     assert "'总则':1A" in v and "'档案':4D" in v
 
 
-def test_pg_search_sql():
-    # The pg_search backend cannot run here (no extension); this pins the SQL it sends.
-    from citata.search import PG_QUERY_CAST, pg_search_sql
+def test_pdb_sql():
+    # Pins the SQL sent to ParadeDB; CI runs it for real (tests/test_pg_search.py).
+    from citata.search import JIEBA_QUERY, pdb_sql
 
-    sql, params = pg_search_sql([["电子档案", "数字档案"], ["保存"]], "law", "2025-01-01", {"work": "DAM"}, 10)
+    sql, params = pdb_sql([["电子档案", "数字档案"], ["保存"]], "law", "pdb:jieba", "2025-01-01", {"work": "DAM"}, 10)
     assert sql is not None and params is not None
-    assert f"s.body &&& %(t0_1)s::{PG_QUERY_CAST}" in sql
+    assert f"s.body &&& %(t0_1)s::{JIEBA_QUERY}" in sql
     assert "pdb.score(s.provision_id)" in sql and "w.cite_key = %(work)s" in sql
     assert params["t0_1"] == "数字档案" and params["t1_0"] == "保存"
-    assert pg_search_sql([], "law", "2025-01-01", {}, 10) == (None, None)
+    sql, _ = pdb_sql([["depth"]], "p", "pdb:icu", "2025-01-01", {}, 10)
+    assert sql is not None and "s.body::pdb.alias('body_icu') &&& %(t0_0)s" in sql
+    assert pdb_sql([], "law", "pdb:jieba", "2025-01-01", {}, 10) == (None, None)
+    with pytest.raises(ValueError):
+        pdb_sql([["x"]], "p", "pdb:x');drop", "2025-01-01", {}, 10)

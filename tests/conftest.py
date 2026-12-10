@@ -68,7 +68,7 @@ def kb(make_db):
             "paper",
             "Test papers",
             "en",
-            "simple",
+            "pg:english",
             "headings",
             needs_confirmation=False,
             has_effective_dates=False,
@@ -136,13 +136,32 @@ def kb(make_db):
 @pytest.fixture(scope="session")
 def kb_bm25(make_db):
     """A knowledge base on the pg_search backend: the test regulation in two versions, in a corpus tokenised with
-    jieba. Only where the server has pg_search (CITATA_TEST_PG_SEARCH=1)."""
+    jieba (pdb:jieba), and the test paper in corpora on the icu and english fields. Only where the server has pg_search (CITATA_TEST_PG_SEARCH=1)."""
     if not PG_SEARCH:
         pytest.skip("needs ParadeDB pg_search (set CITATA_TEST_PG_SEARCH=1)")
     dsn = make_db()
     with connect(dsn) as conn:
         install_schema(conn, pg_search=True)
-        load.add_corpus(conn, "law", "Test regulations", "zh", "jieba", "legal_zh")
+        load.add_corpus(conn, "law", "Test regulations", "zh", "pdb:jieba", "legal_zh")
+        for tok in ("icu", "english"):
+            load.add_corpus(
+                conn,
+                f"paper_{tok}",
+                f"Papers ({tok})",
+                "en",
+                f"pdb:{tok}",
+                "headings",
+                needs_confirmation=False,
+                has_effective_dates=False,
+            )
+            load.load_version(
+                conn,
+                f"paper_{tok}",
+                f"OB_{tok.upper()}",
+                "A short paper written for the tests",
+                TEXTS / "paper.md",
+                dt.date(2025, 1, 1),
+            )
         load.load_version(
             conn,
             "law",

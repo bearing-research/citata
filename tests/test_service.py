@@ -72,6 +72,12 @@ def test_english_corpus_without_dates(svc):
     assert [h["citation"] for h in hits] == ["OB2025@2025-01-01#Results"]
 
 
+def test_postgres_configuration_stems(svc):
+    # pg:english: "spread" and "rising" match "Spreads ... rises"; "the" is a stop word.
+    hits = svc().kb_search("the spread rising", corpus="paper")["hits"]
+    assert [h["citation"] for h in hits] == ["OB2025@2025-01-01#Results"]
+
+
 def test_read_rule(svc):
     assert "restricted" not in [c["corpus_key"] for c in svc().corpora()]
     with pytest.raises(NotFound):
@@ -181,9 +187,11 @@ def test_confirmed_text_cannot_change(kb):
         conn.execute("UPDATE kb.provision SET body = 'x' WHERE path = '第一条'")
 
 
-def test_unknown_tokenizer_refused(empty_db):
+@pytest.mark.parametrize("tok", ["pdb:jieba", "pg:no_such_config", "jieba", "simple"])
+def test_unavailable_tokenizer_refused(empty_db, tok):
+    # pdb:* needs the ParadeDB index, which this database does not have.
     with connect(empty_db) as conn, pytest.raises(load.LoadRefused):
-        load.add_corpus(conn, "x", "X", "zh", "jieba", "legal_zh")
+        load.add_corpus(conn, "x", "X", "zh", tok, "legal_zh")
 
 
 def test_reindex(kb):

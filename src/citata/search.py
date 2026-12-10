@@ -1,39 +1,66 @@
-"""Full-text search. The corpus's tokenizer picks the backend:
+"""Full-text search. A corpus's `tokenizer` names where its text is tokenised, and so which index serves it:
 
-    cjk_bigram, simple   built-in (`schema/search.sql`): tokens made in Python by `citata.tokenize`, stored as a
-                         tsvector, ranked with ts_rank_cd. Needs nothing beyond PostgreSQL. Heading paths carry weight
-                         A and body text weight D. Every word must match as a phrase.
-    jieba                ParadeDB pg_search (`schema/pg_search.sql`, optional): BM25 over heading path and body,
-                         tokenised by jieba inside the database. Every word must match (all of its jieba tokens, in
-                         any order). Tested in CI on ParadeDB 0.27.2 (PostgreSQL 18).
+    pdb:<name>     ParadeDB pg_search (`schema/pg_search.sql`, optional): BM25 inside the database. Each name is a pair
+                   of indexed fields in that file: `pdb:jieba` is the unaliased heading_path and body (Chinese), and any
+                   other `pdb:<name>` is the pair aliased `heading_<name>` and `body_<name>` (shipped: `icu` for most
+                   languages, `english` with stemming and stop words). A new language is a new pair there; no code
+                   change. Every word must match with all its tokens (`&&&`).
+    pg:<config>    PostgreSQL's own text search (`schema/search.sql`), with any installed configuration: `pg:english`,
+                   `pg:french`, `pg:simple`, ... (stemming and stop words per language). Every word must match as a
+                   phrase; ranked with ts_rank_cd, headings weighted up.
+    cjk_bigram     The fallback for Chinese, Japanese and Korean without ParadeDB: tokens made in Python by
+                   `citata.tokenize`, stored in the same tsvector index, ranked the same way.
 
-Both apply the same filters (corpus, as_of, issuer, doc_type, work), widen each word with the corpus's synonyms, and
-return (provision_id, rank). Ranks from the two backends are on different scales; a search over corpora that use
-different backends interleaves them by rank anyway, which is a known weakness.
+All three apply the same filters (corpus, as_of, issuer, doc_type, work), widen each word with the corpus's synonyms,
+and return (provision_id, rank). BM25 and ts_rank_cd are on different scales; a search over corpora served by
+different indexes interleaves them by rank anyway, which is a known weakness.
 
-This module and the two schema files are the only places that know how search is stored. How good either backend
-is has not been measured for any corpus.
+This module and the two schema files are the only places that know how search is stored. The pdb:jieba path is
+tested in CI on ParadeDB 0.27.2 (PostgreSQL 18). How good any of them is has not been measured for any corpus.
 """
 
 from __future__ import annotations
 
-from citata.tokenize import TOKENIZERS, query_words, tsquery_literal, tsvector_literal
+import re
+
+from citata import tokenize
+from citata.tokenize import query_words, tsquery_literal, tsvector_literal
 
 WEIGHTS = "{0.1, 0.2, 0.4, 1.0}"  # D, C, B, A
-PG_SEARCH = ("jieba",)  # tokenizers served by the pg_search index; its field tokenizer is set in pg_search.sql
-# How a query word is cut for pg_search: whole words only, as ParadeDB advises for queries in search mode.
-PG_QUERY_CAST = "pdb.jieba('search_mode=false', 'chinese_convert=t2s')"
+# How a query word is cut for pdb:jieba: whole words only, as ParadeDB advises for queries in search mode.
+JIEBA_QUERY = "pdb.jieba('search_mode=false', 'chinese_convert=t2s')"
+
+
+def backend(tokenizer: str) -> str:
+    if tokenizer == tokenize.NAME:
+        return "bigram"
+    if tokenizer.startswith("pg:"):
+        return "pg"
+    if tokenizer.startswith("pdb:"):
+        return "pdb"
+    raise ValueError(f"unknown tokenizer {tokenizer!r}")
 
 
 def known_tokenizers(cur) -> tuple[str, ...]:
-    """Tokenizers a corpus may name here: the built-in ones, plus jieba where the pg_search index exists."""
-    cur.execute("SELECT to_regclass('kb.search_text') IS NOT NULL AS ok")
+    """Tokenizers a corpus may name in this database: cjk_bigram, pg:<each installed text search configuration>,
+    and, where the ParadeDB index exists, pdb:<each field pair it has>."""
+    cur.execute("SELECT cfgname FROM pg_ts_config ORDER BY cfgname")
+    out = [tokenize.NAME, *(f"pg:{r['cfgname']}" for r in cur.fetchall())]
+    cur.execute(
+        """SELECT indexdef FROM pg_indexes WHERE schemaname = 'kb' AND tablename = 'search_text'
+             AND indexdef ILIKE '%%using paradedb%%'"""
+    )
     row = cur.fetchone()
-    return TOKENIZERS + (PG_SEARCH if row and row["ok"] else ())
+    if row:
+        defn = row["indexdef"]
+        if re.search(r"body\)?::pdb\.jieba", defn) and "alias=body_jieba" not in defn:
+            out.append("pdb:jieba")
+        out += [f"pdb:{a}" for a in re.findall(r"alias=body_([A-Za-z0-9_]+)", defn)]
+    return tuple(out)
 
 
 def index_version(cur, version_id: int) -> int:
-    """(Re)index every provision of one version with its corpus's tokeniser. Returns the number indexed."""
+    """(Re)index every provision of one version for its corpus's tokenizer. Returns the number indexed."""
     cur.execute(
         """SELECT p.provision_id, p.heading_path, p.body, w.corpus_key, c.tokenizer
              FROM kb.provision p JOIN kb.version v USING (version_id) JOIN kb.work w USING (work_id)
@@ -42,7 +69,8 @@ def index_version(cur, version_id: int) -> int:
     )
     rows = cur.fetchall()
     for r in rows:
-        if r["tokenizer"] in PG_SEARCH:
+        kind = backend(r["tokenizer"])
+        if kind == "pdb":
             cur.execute(
                 """INSERT INTO kb.search_text (provision_id, corpus_key, heading_path, body) VALUES (%s, %s, %s, %s)
                    ON CONFLICT (provision_id) DO UPDATE SET corpus_key = EXCLUDED.corpus_key,
@@ -50,13 +78,22 @@ def index_version(cur, version_id: int) -> int:
                 (r["provision_id"], r["corpus_key"], r["heading_path"], r["body"]),
             )
             continue
-        tsv = tsvector_literal([("A", r["heading_path"]), ("D", r["body"])], r["tokenizer"])
+        if kind == "pg":
+            tsv_sql = (
+                "setweight(to_tsvector(%(cfg)s::regconfig, %(h)s), 'A') || "
+                "setweight(to_tsvector(%(cfg)s::regconfig, %(b)s), 'D')"
+            )
+            params = {"cfg": r["tokenizer"][3:], "h": r["heading_path"], "b": r["body"]}
+        else:
+            tsv_sql = "%(tsv)s::tsvector"
+            params = {"tsv": tsvector_literal([("A", r["heading_path"]), ("D", r["body"])])}
         cur.execute(
-            """INSERT INTO kb.search_doc (provision_id, corpus_key, tokenizer, tsv) VALUES (%s, %s, %s, %s::tsvector)
-               ON CONFLICT (provision_id) DO UPDATE
-               SET corpus_key = EXCLUDED.corpus_key, tokenizer = EXCLUDED.tokenizer, tsv = EXCLUDED.tsv,
-                   indexed_at = now()""",
-            (r["provision_id"], r["corpus_key"], r["tokenizer"], tsv),
+            f"""INSERT INTO kb.search_doc (provision_id, corpus_key, tokenizer, tsv)
+                VALUES (%(p)s, %(c)s, %(t)s, {tsv_sql})
+                ON CONFLICT (provision_id) DO UPDATE
+                SET corpus_key = EXCLUDED.corpus_key, tokenizer = EXCLUDED.tokenizer, tsv = EXCLUDED.tsv,
+                    indexed_at = now()""",
+            {"p": r["provision_id"], "c": r["corpus_key"], "t": r["tokenizer"], **params},
         )
     return len(rows)
 
@@ -90,35 +127,62 @@ IN_FORCE = """(v.effective_from IS NULL OR v.effective_from <= %(d)s)
 def search(cur, corpus_key: str, tokenizer: str, query: str, as_of, filters: dict, limit: int) -> list[dict]:
     """Provisions of one corpus in force on as_of that match every word of the query (or a synonym of it)."""
     terms = [synonyms(cur, corpus_key, w) for w in query_words(query)]
-    if tokenizer in PG_SEARCH:
-        sql, params = pg_search_sql(terms, corpus_key, as_of, filters, limit)
-        if sql is None:
-            return []
-        cur.execute(sql, params)
-        return cur.fetchall()
-    q = tsquery_literal(terms, tokenizer)
-    if q is None:
+    kind = backend(tokenizer)
+    sql, params = (pdb_sql if kind == "pdb" else tsvector_sql)(terms, corpus_key, tokenizer, as_of, filters, limit)
+    if sql is None:
         return []
-    params = {"c": corpus_key, "q": q, "d": as_of, "n": limit}
-    extra = _filters(filters, params)
-    cur.execute(
-        f"""SELECT p.provision_id, ts_rank_cd('{WEIGHTS}', d.tsv, %(q)s::tsquery, 1) AS rank
-              FROM kb.search_doc d
-              JOIN kb.provision p USING (provision_id)
-              JOIN kb.v_version_live v USING (version_id)
-              JOIN kb.work w ON w.work_id = v.work_id
-             WHERE d.corpus_key = %(c)s AND d.tsv @@ %(q)s::tsquery
-               AND {IN_FORCE}{extra}
-             ORDER BY rank DESC, p.provision_id
-             LIMIT %(n)s""",
-        params,
-    )
+    cur.execute(sql, params)
     return cur.fetchall()
 
 
-def pg_search_sql(terms: list[list[str]], corpus_key: str, as_of, filters: dict, limit: int):
-    """SQL for the pg_search backend: each word (or one of its synonyms) must match the heading path or the body
-    with all its tokens (`&&&`); the rank is pg_search's BM25 score. Returns (None, None) for an empty query."""
+def tsvector_sql(terms: list[list[str]], corpus_key: str, tokenizer: str, as_of, filters: dict, limit: int):
+    """SQL for the tsvector index (cjk_bigram and pg:<config>). Returns (None, None) for an empty query."""
+    params: dict = {"c": corpus_key, "d": as_of, "n": limit}
+    if tokenizer == tokenize.NAME:
+        lit = tsquery_literal(terms)
+        if lit is None:
+            return None, None
+        params["q"] = lit
+        q = "%(q)s::tsquery"
+    else:
+        params["cfg"] = tokenizer[3:]
+        ands = []
+        for i, alts in enumerate(terms):
+            ors = []
+            for j, alt in enumerate(alts):
+                params[f"t{i}_{j}"] = alt
+                ors.append(f"phraseto_tsquery(%(cfg)s::regconfig, %(t{i}_{j})s)")
+            if ors:
+                ands.append("(" + " || ".join(ors) + ")")
+        if not ands:
+            return None, None
+        q = "(" + " && ".join(ands) + ")"
+    extra = _filters(filters, params)
+    sql = f"""SELECT p.provision_id, ts_rank_cd('{WEIGHTS}', d.tsv, q.q, 1) AS rank
+                FROM kb.search_doc d
+                CROSS JOIN (SELECT {q} AS q) q
+                JOIN kb.provision p USING (provision_id)
+                JOIN kb.v_version_live v USING (version_id)
+                JOIN kb.work w ON w.work_id = v.work_id
+               WHERE d.corpus_key = %(c)s AND d.tsv @@ q.q
+                 AND {IN_FORCE}{extra}
+               ORDER BY rank DESC, p.provision_id
+               LIMIT %(n)s"""
+    return sql, params
+
+
+def pdb_sql(terms: list[list[str]], corpus_key: str, tokenizer: str, as_of, filters: dict, limit: int):
+    """SQL for the ParadeDB index: each word (or one of its synonyms) must match the heading path or the body with
+    all its tokens (`&&&`); the rank is BM25. Returns (None, None) for an empty query."""
+    name = tokenizer[4:]
+    if not re.fullmatch(r"[A-Za-z0-9_]+", name):
+        raise ValueError(f"bad tokenizer name {tokenizer!r}")
+    if name == "jieba":
+        heading, body, cast = "s.heading_path", "s.body", f"::{JIEBA_QUERY}"
+    else:
+        heading = f"s.heading_path::pdb.alias('heading_{name}')"
+        body = f"s.body::pdb.alias('body_{name}')"
+        cast = ""  # the query is tokenised by the field's own tokenizer
     params: dict = {"c": corpus_key, "d": as_of, "n": limit}
     ands = []
     for i, alts in enumerate(terms):
@@ -126,7 +190,7 @@ def pg_search_sql(terms: list[list[str]], corpus_key: str, as_of, filters: dict,
         for j, alt in enumerate(alts):
             key = f"t{i}_{j}"
             params[key] = alt
-            ors.append(f"s.heading_path &&& %({key})s::{PG_QUERY_CAST} OR s.body &&& %({key})s::{PG_QUERY_CAST}")
+            ors.append(f"{heading} &&& %({key})s{cast} OR {body} &&& %({key})s{cast}")
         if ors:
             ands.append("(" + " OR ".join(ors) + ")")
     if not ands:
