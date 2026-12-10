@@ -146,7 +146,9 @@ def test_refusals_exit_2(dsn):
     r = run("load", TEXTS / "law_broken.txt", *base, code=2)
     assert "refused" in r.output
     run("confirm", "DAM", "2024-12-01", "--by", "librarian", code=2)  # no such version
-    run("corpus", "add", "x", "--title", "T", "--language", "zh", "--tokenizer", "nope", "--profile", "legal_zh", code=2)
+    run(
+        "corpus", "add", "x", "--title", "T", "--language", "zh", "--tokenizer", "nope", "--profile", "legal_zh", code=2
+    )
 
 
 @pytest.mark.parametrize(
