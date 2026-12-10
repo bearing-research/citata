@@ -149,11 +149,15 @@ def convert(
     except ImportError as e:
         typer.echo(f"refused: conversion needs the convert extra (pip install 'citata[convert]'): {e}", err=True)
         raise typer.Exit(2) from None
-    except ValueError as e:
-        typer.echo(f"refused: {e}", err=True)
+    except Exception as e:  # not a format it converts, or a damaged file: python-docx and pdfminer raise their own
+        typer.echo(f"refused: {file.name} could not be converted: {e}", err=True)
         raise typer.Exit(2) from None
-    with open(out, "x", encoding="utf-8") as f:
-        f.write(c.text)
+    try:
+        with open(out, "x", encoding="utf-8") as f:
+            f.write(c.text)
+    except OSError as e:  # created meanwhile, no permission, no space
+        typer.echo(f"refused: cannot write {out}: {e}", err=True)
+        raise typer.Exit(2) from None
     for w in c.warnings:
         typer.echo(f"warning: {w}", err=True)
     typer.echo(f"wrote {out}: {c.text.count(chr(10))} lines")

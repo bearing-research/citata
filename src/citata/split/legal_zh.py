@@ -45,6 +45,7 @@ RE_ANNEX_COLON = re.compile(r"^[ \t　]*附[ \t　]*[：:][ \t　]*(\S.{0,40}?)[
 RE_CJK_GAP = re.compile(r"(?<=[\u4e00-\u9fff])[ \t　]+(?=[\u4e00-\u9fff])")
 CLOSERS = ("。", "；", "：", "，", "、", "！", "？", ".", ";", ":", ",")
 RE_BLANK = re.compile(r"^[\s\u200b\u200c\u200d\u2060\ufeff]*$")  # zero-width characters count as blank
+RE_TABLE_TITLE = re.compile(rf"表[{CHARS}0-9]*(?:[（(][^）)]*[）)])?$")
 TITLE_MAX = 40  # a continuation line of a heading, or an annex title, is at most this long
 
 
@@ -83,8 +84,10 @@ def _short_title_line(line: str) -> bool:
     return not _blank(t) and len(t) <= TITLE_MAX and not t.endswith(CLOSERS) and "\t" not in t
 
 
-def _annex(line: str, next_line: str | None):
-    """The path of an annex that starts at this line (after the last article), or None."""
+def _annex(line: str, next_line: str | None, prev_blank: bool):
+    """The path of an annex that starts at this line (after the last article), or None. A line with no 附 marker
+    starts one only as a table's title: directly above a table, and either after a blank line or naming a table
+    (…表, …表一（…）); otherwise it is the last article's own text, such as a line introducing its table."""
     m = RE_ANNEX.match(line.rstrip("\n"))
     if m:
         return m.group(1) + m.group(2)
@@ -92,7 +95,8 @@ def _annex(line: str, next_line: str | None):
     if m:
         return re.sub(r"[ \t　]+", "", m.group(1))
     if _short_title_line(line) and next_line is not None and "\t" in next_line:  # a titled table
-        return re.sub(r"[ \t　]+", "", line.strip())
+        if prev_blank or RE_TABLE_TITLE.search(line.strip()):
+            return re.sub(r"[ \t　]+", "", line.strip())
     return None
 
 
@@ -145,7 +149,11 @@ class LegalZhProfile:
         for i in range(start, len(lines)):
             ln = lines[i]
             nxt = after.get(i)
-            annex = _annex(ln, lines[nxt] if nxt is not None else None) if i > last_article else None
+            annex = (
+                _annex(ln, lines[nxt] if nxt is not None else None, i > 0 and _blank(lines[i - 1]))
+                if i > last_article
+                else None
+            )
             if kinds[i] == "h":
                 level, n, title = _heading(ln)
                 for lv in [lv for lv in stack if lv >= level]:
@@ -248,11 +256,19 @@ class LegalZhProfile:
         toc_at = next((i for i, ln in enumerate(flines) if RE_TOC.match(ln)), None)
         if toc_at is not None:
             toc: list[tuple[int, str]] = []
-            for ln in flines[toc_at + 1 :]:
+            rest = [ln for ln in flines[toc_at + 1 :] if not _blank(ln)]
+            doc_title = next((ln.strip() for ln in flines if not _blank(ln)), "")
+            for j, ln in enumerate(rest):
                 h = _heading(ln)
                 if h:
                     toc.append((h[0], h[2]))
-                elif toc and _short_title_line(ln):  # a title wrapped in the table of contents too
+                elif (
+                    toc
+                    and _short_title_line(ln)
+                    and (_heading(rest[j + 1]) if j + 1 < len(rest) else ln.strip() != doc_title)
+                ):
+                    # a title wrapped in the table of contents too: a short line before the next entry, or at the
+                    # end unless it repeats the document's title (printed again above the body).
                     toc[-1] = (toc[-1][0], _join_title(toc[-1][1], ln))
             levels = {h[0] for h in toc}
             want = [h for h in body_headings if h[0] in levels]

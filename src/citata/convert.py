@@ -35,6 +35,7 @@ SUFFIXES = (".docx", ".pdf")
 RE_PAGE_NUMBER = re.compile(
     r"^[\s\-—–－·•]*(?:\d+|[ivxlcIVXLC]+|第\s*\d+\s*页(?:\s*[,，/]?\s*共\s*\d+\s*页)?|\d+\s*/\s*\d+)[\s\-—–－·•]*$"
 )
+WRAPPERS = {"sdt", "sdtContent", "customXml", "smartTag", "ins", "moveTo"}
 RE_LATIN_END = re.compile(r"[A-Za-z0-9]$")
 RE_LATIN_START = re.compile(r"^[A-Za-z0-9]")
 
@@ -55,10 +56,25 @@ def convert(path: Path) -> Conversion:
 
 
 def fix_chars(text: str) -> str:
-    """Replace Kangxi radicals (U+2F00..U+2FDF), CJK radicals supplement (U+2E80..U+2EFF) and CJK compatibility
-    ideographs (U+F900..U+FAFF) with the ordinary ideographs they stand for. Nothing else is normalised: full-width
-    punctuation and the ideographic space stay as they are."""
-    return "".join(unicodedata.normalize("NFKC", c) if "⺀" <= c <= "⿟" or "豈" <= c <= "﫿" else c for c in text)
+    """Replace Kangxi radicals (U+2F00..U+2FDF) and CJK compatibility ideographs (U+F900..U+FAFF) with the
+    ordinary ideographs they stand for (Unicode's own compatibility mappings). Nothing else is normalised:
+    full-width punctuation and the ideographic space stay as they are. The CJK radicals supplement (U+2E80..U+2EFF)
+    has no such mapping for most of its characters; `leftover_radicals` finds them, for a warning."""
+    return "".join(unicodedata.normalize("NFKC", c) if "⼀" <= c <= "⿟" or "豈" <= c <= "﫿" else c for c in text)
+
+
+def leftover_radicals(text: str) -> list[str]:
+    """Characters from the CJK radicals supplement (U+2E80..U+2EFF) or the Kangxi radicals that are still in the
+    text: they look like ordinary ideographs but are not, so search and quote checks miss the words they are in."""
+    return sorted({c for c in text if "⺀" <= c <= "⿟"})
+
+
+def _finish(text: str, warnings: list[str]) -> Conversion:
+    text = fix_chars(text)
+    left = leftover_radicals(text)
+    if left:
+        warnings.append(f"radical characters that look like ideographs remain ({' '.join(left)}): replace them by hand")
+    return Conversion(text, warnings)
 
 
 # Word
@@ -72,22 +88,40 @@ def docx_to_text(path: Path) -> Conversion:
     document = docx.Document(str(path))
     lines: list[str] = []
     numbered = 0
-    for el in document.element.body.iterchildren():
-        tag = el.tag.rsplit("}", 1)[-1]
-        if tag == "p":
-            p = Paragraph(el, document)
-            if p.text.strip() and _numbered(p):
-                numbered += 1
-            lines.extend(p.text.split("\n"))  # a line break inside a paragraph is kept as a line break
-        elif tag == "tbl":
-            lines.extend(_row(c.text for c in row.cells) for row in Table(el, document).rows)
+    skipped: set[str] = set()
+
+    def walk(parent) -> None:
+        nonlocal numbered
+        for el in parent.iterchildren():
+            tag = el.tag.rsplit("}", 1)[-1]
+            if tag == "p":
+                p = Paragraph(el, document)
+                if p.text.strip() and _numbered(p):
+                    numbered += 1
+                lines.extend(p.text.split("\n"))  # a line break inside a paragraph is kept as a line break
+            elif tag == "tbl":
+                for row in Table(el, document).rows:
+                    cells, seen = [], set()
+                    for c in row.cells:  # a merged cell is returned once per grid column it spans
+                        if id(c._tc) not in seen:
+                            seen.add(id(c._tc))
+                            cells.append(c.text)
+                    lines.append(_row(cells))
+            elif tag in WRAPPERS:  # content controls and other wrappers: read what is inside
+                walk(el)
+            elif tag != "sectPr" and "".join(el.itertext()).strip():
+                skipped.add(tag)
+
+    walk(document.element.body)
     warnings = []
     if numbered:
         warnings.append(
             f"{numbered} paragraphs use Word's automatic numbering; their numbers are not in the text, "
             "so a splitter will not see them"
         )
-    return Conversion(fix_chars("\n".join(lines).rstrip("\n") + "\n"), warnings)
+    if skipped:
+        warnings.append(f"text in Word elements that were not read: {', '.join(sorted(skipped))}")
+    return _finish("\n".join(lines).rstrip("\n") + "\n", warnings)
 
 
 def _numbered(p) -> bool:
@@ -105,12 +139,8 @@ def _numbered(p) -> bool:
 
 
 def _row(cells) -> str:
-    seen: list[str] = []
-    for c in cells:  # a merged cell is returned once per grid column it spans
-        c = " ".join(c.split())
-        if not seen or c != seen[-1]:
-            seen.append(c)
-    return "\t".join(seen)
+    """One table row: cells in order, each on one line, separated by tabs. Empty cells are kept, so columns line up."""
+    return "\t".join(" ".join(c.split()) for c in cells)
 
 
 # PDF
@@ -127,6 +157,7 @@ class _Line:
     table: bool = False
     block: int = 0  # reading order on the page: a band across the page, or one column of a band
     column: str = ""  # "L" or "R" in a two-column band, "" otherwise; each has its own margins
+    page_height: float = 0.0  # this line's page; 0 means the height passed to `paragraphs`
 
 
 def pdf_to_text(path: Path) -> Conversion:
@@ -147,34 +178,53 @@ def pdf_to_text(path: Path) -> Conversion:
     if not lines:
         return Conversion("", [*warnings, "no text found"])
     em = statistics.median(sizes)
-    return Conversion(fix_chars(paragraphs(lines, em, page_width, page_height)), warnings)
+    return _finish(paragraphs(lines, em, page_width, page_height), warnings)
 
 
 def _page_lines(page, pno: int, em: float) -> list[_Line]:
     """The page's lines in reading order: tables as tab-separated rows; a two-column layout (as in gazettes) read
-    column by column, band by band, where a band is the stretch between lines that cross the gutter."""
+    column by column, band by band, where a band is the stretch between lines that cross the gutter. A character
+    belongs to the region its centre is in, so none is read twice."""
+    width, height = float(page.width), float(page.height)
+    regions = _regions(page, width, height, em)  # (block, column, x0, top, x1, bottom), in reading order
+
+    def region_of(x: float, y: float) -> tuple[int, str]:
+        for block, column, x0, top, x1, bottom in regions:
+            if x0 <= x < x1 and top <= y < bottom:
+                return block, column
+        return regions[-1][0], regions[-1][1]
+
     out: list[_Line] = []
     tables = [t for t in page.find_tables() if len(t.rows) > 1 and len(t.columns) > 1]
     boxes = [t.bbox for t in tables]
     for t in tables:
         x0, top, x1, bottom = t.bbox
+        block, column = region_of((x0 + x1) / 2, (top + bottom) / 2)
         rows = [_row(c or "" for c in r) for r in t.extract()]
-        out += [_Line(pno, x0, x1, top + i * 1e-3, bottom, r, table=True) for i, r in enumerate(rows)]
+        out += [_Line(pno, x0, x1, top + i * 1e-3, bottom, r, True, block, column, height) for i, r in enumerate(rows)]
+    for block, column, x0, top, x1, bottom in regions:
 
-    def lines_in(region, block: int, column: str) -> list[_Line]:
-        found = []
-        for ln in region.extract_text_lines(layout=False, strip=True, return_chars=False):
+        def inside(o, x0=x0, top=top, x1=x1, bottom=bottom) -> bool:
+            if "x0" not in o or "top" not in o:
+                return True
+            return x0 <= (o["x0"] + o["x1"]) / 2 < x1 and top <= (o["top"] + o["bottom"]) / 2 < bottom
+
+        for ln in page.filter(inside).extract_text_lines(layout=False, strip=True, return_chars=False):
             mid = (ln["top"] + ln["bottom"]) / 2
             if any(b[1] <= mid <= b[3] and b[0] <= ln["x0"] <= b[2] for b in boxes):
                 continue
-            found.append(_Line(pno, ln["x0"], ln["x1"], ln["top"], ln["bottom"], ln["text"], False, block, column))
-        return found
+            out.append(
+                _Line(pno, ln["x0"], ln["x1"], ln["top"], ln["bottom"], ln["text"], False, block, column, height)
+            )
+    return out
 
-    gutter = _gutter(page.chars, float(page.width), em)
+
+def _regions(page, width: float, height: float, em: float) -> list[tuple[int, str, float, float, float, float]]:
+    """Regions of the page in reading order: the whole page, or for two columns, bands across the page cut at the
+    lines that cross the gutter (a title over both columns), each band between them split into left and right."""
+    gutter = _gutter(page.chars, width, em)
     if gutter is None:
-        return out + lines_in(page, 0, "")
-    width, height = float(page.width), float(page.height)
-    # Bands: vertical stretches split at the lines that cross the gutter (a title over both columns).
+        return [(0, "", 0.0, 0.0, width + 1, height + 1)]
     reach = 0.25 * em  # a character crosses only if it reaches well into both sides (not one set a little out)
     crossing = sorted(
         (c["top"], c["bottom"])
@@ -189,18 +239,18 @@ def _page_lines(page, pno: int, em: float) -> list[_Line]:
             spans.append([top, bottom])
     cuts = [0.0]
     for top, bottom in spans:
-        cuts += [max(cuts[-1], top - 0.5), min(height, bottom + 0.5)]
-    cuts.append(height)
+        cuts += [max(cuts[-1], top - 0.5), min(height + 1, bottom + 0.5)]
+    cuts.append(height + 1)
+    out: list[tuple[int, str, float, float, float, float]] = []
     block = 0
     for i, (top, bottom) in enumerate(zip(cuts, cuts[1:], strict=False)):
-        if bottom - top < 1:
+        if bottom <= top:
             continue
         if i % 2:  # a band of lines across the gutter
-            out += lines_in(page.crop((0, top, width, bottom)), block, "")
+            out.append((block, "", 0.0, top, width + 1, bottom))
             block += 1
         else:
-            out += lines_in(page.crop((0, top, gutter, bottom)), block, "L")
-            out += lines_in(page.crop((gutter, top, width, bottom)), block + 1, "R")
+            out += [(block, "L", 0.0, top, gutter, bottom), (block + 1, "R", gutter, top, width + 1, bottom)]
             block += 2
     return out
 
@@ -290,7 +340,8 @@ def _drop_furniture(lines: list[_Line], page_height: float) -> list[_Line]:
     pages = len({ln.page for ln in lines})
 
     def edge(ln: _Line) -> bool:
-        return ln.top < page_height * 0.1 or ln.bottom > page_height * 0.9
+        h = ln.page_height or page_height  # pages may differ in size (a landscape annex)
+        return ln.top < h * 0.1 or ln.bottom > h * 0.9
 
     def key(ln: _Line) -> str:
         return re.sub(r"\d+", "#", "".join(ln.text.split()))

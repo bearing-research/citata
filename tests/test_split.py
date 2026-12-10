@@ -260,3 +260,16 @@ def test_legal_zh_zero_width_lines_are_blank():
     r = split(text, "legal_zh")
     assert r.ok, r.problems
     assert r.provisions[0].heading_path == "第一章 总则"
+
+
+def test_legal_zh_title_repeated_after_the_table_of_contents():
+    text = "某某法\n目录\n第一章　总则\n第二章　附则\n某某法\n第一章　总则\n第一条　一。\n第二章　附则\n第二条　二。\n"
+    r = split(text, "legal_zh")
+    assert r.ok, r.problems
+
+
+def test_legal_zh_table_introduced_by_the_last_article_stays_in_it():
+    text = "第一条　甲。\n第二条　标准如下：\n下表所列标准\n档次\t标准\n一\t100\n"
+    r = split(text, "legal_zh")
+    assert [p.path for p in r.provisions] == ["第一条", "第二条"]
+    assert r.provisions[1].body.endswith("一\t100")

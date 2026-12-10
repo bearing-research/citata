@@ -129,3 +129,42 @@ def test_pdf_columns_read_left_then_right():
         "第二条 测试机关依法独立行使测试监督权，不受其他行政机关的干涉。这一行也很长到这里结束。",
         "第三条 本法自公布之日起施行。",
     ]
+
+
+def test_docx_table_cells_content_controls_and_radicals(tmp_path):
+    from docx.oxml.ns import qn
+    from docx.oxml.parser import OxmlElement
+
+    d = docx.Document()
+    t = d.add_table(rows=2, cols=4)
+    for c, v in enumerate(("级数", "税率", "税率", "备注")):
+        t.cell(0, c).text = v
+    t.cell(0, 1).merge(t.cell(0, 2))  # one merged cell: written once
+    for c, v in enumerate(("1", "3%", "3%", "")):
+        t.cell(1, c).text = v  # equal values and an empty cell: all kept
+    # A paragraph inside a content control (w:sdt), and a radical with no compatibility mapping (U+2ED3).
+    sdt, content = OxmlElement("w:sdt"), OxmlElement("w:sdtContent")
+    p = d.add_paragraph("第一条　⻓江。")
+    content.append(p._p)
+    sdt.append(content)
+    d.element.body.insert(len(d.element.body) - 1, sdt)
+    assert d.element.body[-1].tag == qn("w:sectPr")
+    path = tmp_path / "t.docx"
+    d.save(str(path))
+    c = convert(path)
+    assert c.text.splitlines() == ["级数\t税率 税率\t备注", "1\t3%\t3%\t", "第一条　⻓江。"]
+    assert any("⻓" in w for w in c.warnings)
+
+
+def test_pdf_page_furniture_judged_by_each_page_size():
+    # A portrait page (842pt) and a shorter landscape one (595pt): "12" near the portrait page's foot is body text.
+    lines = [
+        *_page(1, [(118, 505, "第一条 本法所称标准，"), (90, 300, "如下："), (118, 140, "12")], top=620),
+        _Line(1, 295, 300, 800, 812, "1", page_height=842),
+        _Line(2, 118, 400, 100, 114, "第二条 本法自公布之日起施行。", page_height=595),
+        _Line(2, 295, 300, 560, 572, "2", page_height=595),
+    ]
+    for ln in lines:
+        ln.page_height = ln.page_height or (842 if ln.page == 1 else 595)
+    text = paragraphs(lines, em=14, page_width=842, page_height=595)
+    assert text.splitlines() == ["第一条 本法所称标准，如下：", "12", "第二条 本法自公布之日起施行。"]
