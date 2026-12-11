@@ -12,6 +12,10 @@ the layout:
 - a line starts a new paragraph when it is indented or centred (Chinese text indents every paragraph), when the
   line above stopped short of the right margin, or when the gap above it is wider than the usual line spacing;
   otherwise it continues the line above, joined without a space (a space only between two Latin letters or digits);
+- words are told apart by a gap of 1.5 points on pages without Chinese, Japanese or Korean text (TeX sets English
+  tightly; pdfplumber's usual 3 points run its words together) and of 3 points on pages with it;
+- a word broken across lines with a hyphen (volatil- / ity) is joined again where the whole word occurs elsewhere in
+  the text; otherwise the hyphen stays (long- / range);
 - tables found by pdfplumber become one line per row, cells separated by tabs;
 - Kangxi radicals and CJK compatibility ideographs, which some PDF fonts map to and which look like ordinary
   characters, are replaced by the ordinary ones.
@@ -29,7 +33,16 @@ removed, and a <br> kept as a line break; a <pre> keeps its line ends. Table row
 Word. A page's own furniture (script, style, nav, forms, buttons, links styled as buttons, hidden elements, and a
 header or footer outside any article, section or main element) is dropped. Where the text sits inside
 the site's menus and listings, name the element that holds it (`root`, an id or a tag name); otherwise the page's
-<main>, else its <body>, is read. Needs the `convert` extra (`pdfplumber`, `python-docx`, `lxml`).
+<main>, else its <body>, is read. A formula in MathML is written as its TeX (from `alttext` or a TeX annotation)
+between \\( and \\), or \\[ and \\] where it is displayed, else as the characters it shows. Pages made by LaTeXML (arXiv's
+HTML papers) get three more things: a footnote, which LaTeXML sets inside the sentence, goes on a line of its own
+after its paragraph; the footnote marks in the text and a reference's "Cited by" back-links are left out.
+
+With `headings` (HTML and PDF), headings are marked with Markdown's `#`, one per outline level, for the `headings`
+splitter profile, and lines that would read as Markdown headings or code fences get a backslash in front. HTML takes
+the levels from its <section> elements where it has them, else from the heading tags (see `_outline`); a PDF from
+heading numbers and type styles (see `_pdf_headings`), which finds numbered headings and unnumbered ones set like the
+first level, but not unnumbered lower ones. Needs the `convert` extra (`pdfplumber`, `python-docx`, `lxml`).
 """
 
 from __future__ import annotations
@@ -70,17 +83,20 @@ class Conversion:
     warnings: list[str] = field(default_factory=list)
 
 
-def convert(path: Path, root: str | None = None) -> Conversion:
-    """`root` applies to HTML only: the id or tag name of the element that holds the text."""
+def convert(path: Path, root: str | None = None, headings: bool = False) -> Conversion:
+    """`root` applies to HTML only: the id or tag name of the element that holds the text. `headings` (HTML and PDF)
+    marks headings with Markdown's `#`, one per outline level, for the `headings` splitter profile."""
     suffix = path.suffix.lower()
     if root is not None and suffix not in (".html", ".htm"):
         raise ConversionError(f"{path.name}: a root element applies to HTML files only")
+    if headings and suffix not in (".html", ".htm", ".pdf"):
+        raise ConversionError(f"{path.name}: marking headings applies to HTML and PDF files only")
     if suffix == ".docx":
         return docx_to_text(path)
     if suffix == ".pdf":
-        return pdf_to_text(path)
+        return pdf_to_text(path, headings)
     if suffix in (".html", ".htm"):
-        return html_to_text(path, root)
+        return html_to_text(path, root, headings)
     raise ConversionError(f"{path.name}: can convert {', '.join(SUFFIXES)} only")
 
 
@@ -271,7 +287,7 @@ def _html_decode(data: bytes, warnings: list[str]) -> str:
         return _decode(data, "cp1252", warnings)
 
 
-def html_to_text(path: Path, root: str | None = None) -> Conversion:
+def html_to_text(path: Path, root: str | None = None, headings: bool = False) -> Conversion:
     import lxml.etree
     import lxml.html
 
@@ -298,6 +314,8 @@ def html_to_text(path: Path, root: str | None = None) -> Conversion:
     skipped: set[str] = set()
     lines: list[str] = []
     buf: list[str] = []
+    notes: list[str] = []  # LaTeXML footnotes met inside the current block, written after it
+    collapsing = 0  # inside a table cell, heading or footnote being written on one line
 
     def flush(pre: bool = False) -> None:
         raw = RE_ZERO_WIDTH.sub("", "".join(buf))
@@ -305,7 +323,13 @@ def html_to_text(path: Path, root: str | None = None) -> Conversion:
         for part in raw.split("\n") if pre else (raw,):  # <pre> keeps its line ends
             text = RE_SPACE.sub(" ", part).strip()
             if text:
-                lines.append(text)
+                lines.append(_escape(text) if headings else text)
+
+    def emit_notes() -> None:
+        if collapsing:  # a footnote in a table cell goes after the row, not into the next cell
+            return
+        lines.extend(_escape(n) if headings else n for n in notes)
+        notes.clear()
 
     def page_furniture(el) -> bool:
         """A <header> or <footer> of the page, not one inside an article, section or main element."""
@@ -316,21 +340,26 @@ def html_to_text(path: Path, root: str | None = None) -> Conversion:
             return page_furniture(el)
         if el.tag in HTML_DROP or el.get("hidden") is not None or el.get("aria-hidden") == "true":
             return True
-        if el.get("role") == "button" or "btn" in (el.get("class") or "").split():
+        classes = (el.get("class") or "").split()
+        if el.get("role") == "button" or "btn" in classes or LATEXML_DROP.intersection(classes):
             return True
         style = (el.get("style") or "").replace(" ", "").lower()
         return "display:none" in style
 
-    def cell_text(el) -> str:
-        """A table cell on one line: its blocks joined by spaces."""
-        nonlocal lines
+    def one_line(el) -> str:
+        """An element's text on one line, its blocks joined by spaces (a table cell, a heading, a footnote)."""
+        nonlocal lines, collapsing
         outer, lines = lines, []
+        held, buf[:] = buf[:], []
+        collapsing += 1
         if el.text:
             buf.append(el.text)
         walk(el)
         flush()
+        collapsing -= 1
         inner, lines = lines, outer
-        return " ".join(inner)
+        buf[:] = held
+        return " ".join(_unescape(t) for t in inner) if headings else " ".join(inner)
 
     def walk(el) -> None:
         for child in el:
@@ -338,46 +367,172 @@ def html_to_text(path: Path, root: str | None = None) -> Conversion:
                 if child.tail:
                     buf.append(child.tail)
                 continue
+            classes = (child.get("class") or "").split()
             if dropped(child):
                 pass
+            elif "ltx_note_outer" in classes:  # LaTeXML sets a footnote inside the sentence; it goes after the block
+                note = one_line(child)
+                if note:
+                    notes.append(note)
             elif child.tag == "br":
                 flush()
-            elif child.tag in ("img", "math", "canvas", "video", "audio"):
+            elif child.tag == "math":
+                tex = _math_text(child)
+                if tex:
+                    buf.append(tex)
+                else:
+                    skipped.add("math")
+            elif child.tag in ("img", "canvas", "video", "audio"):
                 if child.tag != "img" or child.get("alt"):
                     skipped.add(child.tag)
+            elif child in levels and not collapsing:
+                flush()
+                emit_notes()
+                title = one_line(child)
+                if title:
+                    lines.append(f"{'#' * levels[child]} {title}")
+                emit_notes()
             elif child.tag == "tr":
                 flush()
+                emit_notes()
                 cells = [
-                    cell_text(c) for c in child if isinstance(c.tag, str) and c.tag in ("td", "th") and not dropped(c)
+                    one_line(c) for c in child if isinstance(c.tag, str) and c.tag in ("td", "th") and not dropped(c)
                 ]
                 if any(cells):
-                    lines.append(_row(cells))
+                    if any("ltx_equation" in (a.get("class") or "") for a in child.iterancestors("table")):
+                        row = " ".join(c for c in cells if c)  # a displayed equation and its number
+                    else:
+                        row = _row(cells)
+                    lines.append(_escape(row) if headings else row)
+                emit_notes()
             elif child.tag == "pre":
                 flush()
+                emit_notes()
                 if child.text:
                     buf.append(child.text)
                 walk(child)
                 flush(pre=True)
+                emit_notes()
             elif child.tag in HTML_BLOCK:
                 flush()
+                emit_notes()
                 if child.text:
                     buf.append(child.text)
                 walk(child)
                 flush()
+                emit_notes()
             else:
                 if child.text:
                     buf.append(child.text)
                 walk(child)
+                if "ltx_tag_note" in classes:  # a footnote's number, set apart from its text
+                    buf.append(" ")
             if child.tail:
                 buf.append(child.tail)
 
+    levels = _outline(start, dropped) if headings else {}
     if start.text:
         buf.append(start.text)
     walk(start)
     flush()
+    emit_notes()
     if skipped:
         warnings.append(f"content that is not text was left out: {', '.join(sorted(skipped))}")
     return _finish("\n".join(lines) + "\n" if lines else "", warnings)
+
+
+# LaTeXML's marks and links that are not the paper's text: a footnote's number in the sentence (the note itself keeps
+# its number) and a reference's "Cited by: §1" back-links.
+LATEXML_DROP = {"ltx_note_mark", "ltx_bib_cited"}
+RE_MARKDOWN_START = re.compile(r"^(#{1,6}(?:[ \t]|$)|[ \t]*(?:```|~~~))")  # as the headings splitter reads them
+
+
+def _escape(line: str) -> str:
+    """A line that is not a heading but would read as one in Markdown (`# x`), or as a code fence, gets a backslash
+    in front, as Markdown escapes it."""
+    return "\\" + line if RE_MARKDOWN_START.match(line) else line
+
+
+def _unescape(line: str) -> str:
+    return line[1:] if line.startswith("\\") and RE_MARKDOWN_START.match(line[1:]) else line
+
+
+def _math_text(el) -> str:
+    """A MathML formula as text: its TeX (LaTeXML and MathJax keep it in `alttext` or a TeX annotation) between
+    \\( and \\), or \\[ and \\] where it is displayed (`display="block"`, or a row of LaTeXML's equation tables),
+    without the `\\displaystyle` that LaTeXML puts in front of displayed equations; else the characters the MathML
+    shows. Dollar signs would read the same as a price in the text."""
+    tex = el.get("alttext")
+    if not tex:
+        tex = next((a.text for a in el.iter("annotation") if a.get("encoding") == "application/x-tex" and a.text), "")
+    tex = " ".join(re.sub(r"^\s*\\displaystyle\s*", "", tex or "").split())
+    if not tex:  # the characters shown, not those of an annotation (Content MathML, another encoding)
+
+        def shown_text(x) -> str:
+            if x.tag in ("annotation", "annotation-xml"):
+                return ""
+            return (x.text or "") + "".join(shown_text(c) + (c.tail or "") for c in x if isinstance(c.tag, str))
+
+        return " ".join(shown_text(el).split())
+    shown = el.get("display") == "block" or any(
+        "ltx_equation" in (t.get("class") or "") for t in el.iterancestors("table")
+    )
+    return f"\\[{tex}\\]" if shown else f"\\({tex}\\)"
+
+
+def _outline(start, dropped) -> dict:
+    """The outline level of each heading element under `start` that opens a part of the text.
+
+    Where the text is cut into <section> elements with headings (as LaTeXML's papers and most generated pages
+    are), the first heading inside a section, and in none of its inner sections, is that section's title, and its
+    level is how many titled sections it sits in (a wrapper section without a heading of its own does not count);
+    other headings in a section (LaTeXML's theorem and proof labels) stay text. Headings outside any section are
+    level 1 if they sit directly in the root or in one of its blocks (an abstract), else text. Without titled
+    sections, the heading tags give the level, counted among the tags the page uses (h2 and h4 alone become 1
+    and 2). Either way a lone <h1> before every other heading is the document's title: it stays a plain line, so
+    the parts under it do not all carry it in their paths. Headings in what the conversion drops (menus, hidden
+    elements) or in a table cell do not count; levels stop at 6, Markdown's deepest."""
+
+    def kept(el) -> bool:
+        for a in (el, *el.iterancestors()):
+            if a is start:
+                return True
+            if dropped(a) or a.tag in ("td", "th"):
+                return False
+        return True
+
+    def sections_around(el) -> list:
+        """The <section> elements an element sits in, innermost first, up to the root."""
+        out = []
+        for a in el.iterancestors():
+            if a is start:
+                break
+            if a.tag == "section":
+                out.append(a)
+        return out
+
+    heads = [h for h in start.iter("h1", "h2", "h3", "h4", "h5", "h6") if h is not start and kept(h)]
+    h1 = [h for h in heads if h.tag == "h1"]
+    title = h1[0] if len(h1) == 1 and heads[0] is h1[0] else None
+    heads = [h for h in heads if h is not title]
+    titles: dict = {}  # section -> its title heading
+    for h in heads:
+        around = sections_around(h)
+        if around and around[0] not in titles:
+            titles[around[0]] = h
+    if not titles:
+        used = sorted({int(h.tag[1]) for h in heads})
+        return {h: min(used.index(int(h.tag[1])) + 1, 6) for h in heads}
+    levels: dict = {}
+    for h in heads:
+        around = sections_around(h)
+        if not around:
+            parent = h.getparent()
+            if parent is start or parent.getparent() is start:
+                levels[h] = 1
+        elif titles.get(around[0]) is h:
+            levels[h] = min(sum(1 for sec in around if sec in titles), 6)
+    return levels
 
 
 # PDF
@@ -395,9 +550,11 @@ class _Line:
     block: int = 0  # reading order on the page: a band across the page, or one column of a band
     column: str = ""  # "L" or "R" in a two-column band, "" otherwise; each has its own margins
     page_height: float = 0.0  # this line's page; 0 means the height passed to `paragraphs`
+    size: float = 0.0  # the font size most of its characters have; 0 for a table row
+    font: str = ""  # the font most of its characters are set in, without a subset's prefix (ABCDEF+)
 
 
-def pdf_to_text(path: Path) -> Conversion:
+def pdf_to_text(path: Path, headings: bool = False) -> Conversion:
     import pdfplumber
     from pdfminer.pdftypes import PDFException
     from pdfminer.psexceptions import PSException
@@ -421,7 +578,7 @@ def pdf_to_text(path: Path) -> Conversion:
     if not lines:
         return Conversion("", [*warnings, "no text found"])
     em = statistics.median(sizes)
-    return _finish(paragraphs(lines, em, page_width, page_height), warnings)
+    return _finish(paragraphs(lines, em, page_width, page_height, headings), warnings)
 
 
 def _page_lines(page, pno: int, em: float) -> list[_Line]:
@@ -438,6 +595,13 @@ def _page_lines(page, pno: int, em: float) -> list[_Line]:
         return regions[-1][0], regions[-1][1]
 
     out: list[_Line] = []
+    # pdfplumber puts a space where characters are further apart than the tolerance. Its 3 points join the words
+    # of tightly set English (TeX's justified lines). Chinese text has no spaces to find: unless nine in ten of a
+    # page's letters are Latin (digits and signs, as in a table of figures, do not count), the 3 points are kept,
+    # so justified or letter-spaced Chinese does not come apart.
+    cjk = sum(1 for c in page.chars if RE_CJK.match(c["text"]))
+    latin = sum(1 for c in page.chars if "A" <= c["text"] <= "z" and c["text"].isalpha())
+    tolerance = 1.5 if latin and cjk < 0.1 * (cjk + latin) else 3
     tables = [t for t in page.find_tables() if len(t.rows) > 1 and len(t.columns) > 1]
     boxes = [t.bbox for t in tables]
     for t in tables:
@@ -452,13 +616,19 @@ def _page_lines(page, pno: int, em: float) -> list[_Line]:
                 return True
             return x0 <= (o["x0"] + o["x1"]) / 2 < x1 and top <= (o["top"] + o["bottom"]) / 2 < bottom
 
-        for ln in page.filter(inside).extract_text_lines(layout=False, strip=True, return_chars=False):
+        for ln in page.filter(inside).extract_text_lines(layout=False, strip=True, x_tolerance=tolerance):
             mid = (ln["top"] + ln["bottom"]) / 2
             if any(b[1] <= mid <= b[3] and b[0] <= ln["x0"] <= b[2] for b in boxes):
                 continue
+            chars = [c for c in ln["chars"] if c["text"].strip()] or ln["chars"]
+            size = statistics.median(float(c["size"]) for c in chars)
+            font = Counter(str(c.get("fontname", "")).split("+")[-1] for c in chars).most_common(1)[0][0]
             out.append(
-                _Line(pno, ln["x0"], ln["x1"], ln["top"], ln["bottom"], ln["text"], False, block, column, height)
-            )
+                _Line(
+                    pno, ln["x0"], ln["x1"], ln["top"], ln["bottom"], ln["text"], False, block, column, height,
+                    size=size, font=font,
+                )
+            )  # fmt: skip
     return out
 
 
@@ -569,8 +739,9 @@ def _gutter(chars: list[dict], width: float, em: float) -> float | None:
     return None
 
 
-def paragraphs(lines: list[_Line], em: float, page_width: float, page_height: float) -> str:
-    """Rebuild paragraphs from positioned lines (see the module's docstring); one paragraph per output line."""
+def paragraphs(lines: list[_Line], em: float, page_width: float, page_height: float, headings: bool = False) -> str:
+    """Rebuild paragraphs from positioned lines (see the module's docstring); one paragraph per output line. With
+    `headings`, numbered headings and those set like them are marked with Markdown's `#` (see `_pdf_headings`)."""
     lines = sorted(lines, key=lambda ln: (ln.page, ln.block, ln.top, ln.x0))
     lines = _drop_furniture(lines, page_height, _line_gap([ln for ln in lines if not ln.table], em))
     text_lines = [ln for ln in lines if not ln.table]
@@ -578,16 +749,209 @@ def paragraphs(lines: list[_Line], em: float, page_width: float, page_height: fl
         return ""
     margins = _margins(text_lines, em)
     gap = _line_gap(text_lines, em)
-    paras: list[str] = []
+    paras: list[list[_Line]] = []
+    texts: list[str] = []
     prev: _Line | None = None
     for ln in lines:
         if ln.table or prev is None or prev.table or _starts_paragraph(ln, prev, margins, em, gap):
-            paras.append(ln.text)
+            paras.append([ln])
+            texts.append(ln.text)
         else:
-            sep = " " if RE_LATIN_END.search(paras[-1]) and RE_LATIN_START.match(ln.text) else ""
-            paras[-1] += sep + ln.text
+            if RE_LATIN_END.search(texts[-1]) and RE_LATIN_START.match(ln.text):
+                sep = " "
+            elif RE_HYPHEN_END.search(texts[-1]) and RE_LOWER_START.match(ln.text):
+                sep = HYPHEN_JOIN  # decided below, once every word of the text is known
+            else:
+                sep = ""
+            texts[-1] += sep + ln.text
+            paras[-1].append(ln)
         prev = ln
-    return "\n".join(paras) + "\n"
+    texts = _dehyphenate(texts)
+    if headings:
+        levels, wrapped = _pdf_headings(paras, texts, em)
+        out = []
+        for i, t in enumerate(texts):
+            if i in wrapped:  # the second line of the heading above
+                out[-1] += " " + t
+            else:
+                out.append(f"{'#' * levels[i]} {t}" if i in levels else _escape(t))
+        texts = out
+    return "\n".join(texts) + "\n"
+
+
+HYPHEN_JOIN = "\x00"  # where a line ended with a hyphen and the next began in lower case
+RE_HYPHEN_END = re.compile(r"[A-Za-z]-$")
+RE_LOWER_START = re.compile(r"^[a-z]")
+RE_HYPHENATED = re.compile(r"([A-Za-z]+)-\x00([a-z]+)")
+RE_LATIN_WORD = re.compile(r"[A-Za-z]+")
+
+
+def _dehyphenate(texts: list[str]) -> list[str]:
+    """A word broken at a line end (volatil- / ity) is joined again where the whole word occurs elsewhere in the
+    text and the hyphenated form does not (long- / range stays long-range, and so does re- / cover where re-cover
+    occurs too). English typesetting breaks words; a hyphen it cannot tell from a word's own is kept. Only text
+    away from the broken words counts as elsewhere."""
+    if not any(HYPHEN_JOIN in t for t in texts):
+        return texts
+    away = " ".join(RE_HYPHENATED.sub(" ", t) for t in texts)
+    words = {w.lower() for w in RE_LATIN_WORD.findall(away)}
+    hyphenated = {w.lower() for w in RE_HYPHENATED_WORD.findall(away)}
+
+    def join(m: re.Match) -> str:
+        whole, broken = m.group(1) + m.group(2), f"{m.group(1)}-{m.group(2)}"
+        return whole if whole.lower() in words and broken.lower() not in hyphenated else broken
+
+    return [RE_HYPHENATED.sub(join, t).replace(HYPHEN_JOIN, "") for t in texts]
+
+
+RE_HYPHENATED_WORD = re.compile(r"[A-Za-z]+-[A-Za-z]+")
+RE_CJK = re.compile(r"[\u3000-\u303f\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af\uff00-\uffef]")
+# A numbered heading: 3, 3.2, 3.2.1, A, A.1, II (with "Appendix" or a trailing full stop allowed), then a title
+# that starts with a letter.
+RE_HEADING_NUMBER = re.compile(
+    r"^(?:(?:Appendix|APPENDIX)\s+)?(?P<num>\d{1,2}(?:\.\d{1,2})*|[A-Z](?:\.\d{1,2})*|[IVX]{1,5})\.?\s+(?P<title>[^\W\d_].*)$"
+)
+RE_TITLE_START = re.compile(r"[^\W\d_a-z]")  # a capital, or a letter of a script without case
+RE_CONTENTS_ENTRY = re.compile(r"(?:\.\s*){3,}\d*$|\s\d{1,3}$")  # dot leaders, or a page number at the end
+
+
+def _heading_number(num: str, roman: bool) -> tuple:
+    """3.2.1 as (3, 2, 1); A.1 as ('A', 1); II as 2 where the headings are numbered in Roman numerals."""
+    if roman and re.fullmatch(r"[IVX]+", num):
+        return (_roman(num),)
+    return tuple(int(x) if x.isdigit() else x for x in num.split("."))
+
+
+def _roman(num: str) -> int:
+    values = [ROMAN[c] for c in num.lower()]
+    return sum(-v if v < nxt else v for v, nxt in zip(values, [*values[1:], 0], strict=True))
+
+
+def _follows(prev: tuple, cur: tuple) -> bool:
+    """Whether a heading numbered `cur` can come after one numbered `prev`: the next or second next at some level
+    (3.2 after 3.1, 4 after 3.2.1), the first one below (3.2.1 after 3.2), the first one below a heading that was
+    not found, one level down only (4.1 after 3.2, not 4.1.1 after 3), or the first appendix (A, A.1)."""
+    if cur in ((*prev, 1), (*prev, "A")):
+        return True
+    if len(cur) > 1 and cur[-1] in (1, "A") and _follows_at_level(prev, cur[:-1]):  # one heading above it missed
+        return True
+    return _follows_at_level(prev, cur)
+
+
+def _follows_at_level(prev: tuple, cur: tuple) -> bool:
+    """Whether `cur` is the first one below `prev`, the next or second next at its own level, or the first
+    appendix: `_follows` without a missing heading."""
+    if cur in ((*prev, 1), (*prev, "A")):
+        return True
+    k = len(cur) - 1  # the next one at cur's level: the same parent, and one or two further on
+    if k < len(prev) and cur[:k] == prev[:k]:
+        a, b = prev[k], cur[k]
+        if isinstance(a, int) and isinstance(b, int):
+            step = b - a
+        elif isinstance(a, str) and isinstance(b, str):
+            step = ord(b) - ord(a)
+        else:
+            step = 0
+        if 1 <= step <= 2:
+            return True
+    return isinstance(prev[0], int) and cur in (("A",), ("A", 1))
+
+
+def _pdf_headings(paras: list[list[_Line]], texts: list[str], em: float) -> tuple[dict[int, int], set[int]]:
+    """Which paragraphs are headings, and their outline level; and which paragraphs are the wrapped last line of the
+    heading above (set in its style right below it, not numbered itself), to be joined to it.
+
+    A heading is a paragraph of up to three lines, not a table row, set in another size or font than the text (a
+    larger size, bold, small capitals). A numbered one (3, 3.2.1, A.1, II) has the level its number has parts (up to 6; under Roman numerals, a capital
+    letter is a subsection, as IEEE numbers them).
+    The numbered candidates kept are the longest run in which each follows the one before (3.2 after 3.1 or 3, 4
+    after 3.2.1, A after any number; one number may be missing), so a stray number (a line of a formula, a table
+    of contents) does not interrupt the outline; an entry of a table of contents (dot leaders or a page number at
+    the end, next to other such entries) is never one. The style most numbered headings of a level share is that
+    level's style: a numbered heading set otherwise is text, and an unnumbered one (Abstract, References) is a
+    heading of the first level if it shares that level's style, is short, has a word in it, and does not end with
+    a full stop. Run-in headings (a bold first word of a paragraph) stay text.
+    """
+    body = Counter((round(ln.size * 2) / 2, ln.font) for ls in paras for ln in ls if not ln.table).most_common(1)
+
+    def style(i: int) -> tuple[float, str] | None:
+        ls = paras[i]
+        if ls[0].table or len(ls) > 3 or len(texts[i]) > 200:
+            return None
+        st = Counter((round(ln.size * 2) / 2, ln.font) for ln in ls).most_common(1)[0][0]
+        if body and (st == body[0][0] or st[0] < body[0][0][0]):  # the text's own style, or smaller (a formula)
+            return None
+        return st
+
+    styles = {i: st for i in range(len(paras)) if (st := style(i)) is not None}
+    found: dict[int, str] = {}
+    appendix: set[int] = set()  # "Appendix A": never a lettered subsection
+    for i in styles:
+        m = RE_HEADING_NUMBER.match(texts[i])
+        if not m or not RE_TITLE_START.match(m.group("title")) or not RE_WORDS.search(m.group("title")):
+            continue
+        contents = [RE_CONTENTS_ENTRY.search(texts[j]) and RE_HEADING_NUMBER.match(texts[j]) for j in (i - 1, i + 1)
+                    if 0 <= j < len(texts)]  # fmt: skip
+        if RE_CONTENTS_ENTRY.search(texts[i]) and any(contents):
+            continue
+        found[i] = m.group("num")
+        if texts[i].lstrip().lower().startswith("appendix"):
+            appendix.add(i)
+    roman = any(n in ("II", "III", "IV") for n in found.values())  # else I, V and X are letters
+    numbered: dict[int, tuple] = {}
+    section: int | None = None  # under Roman numerals (IEEE), A and B are the subsections of the last one
+    for i in sorted(found):
+        num = _heading_number(found[i], roman)
+        if roman and isinstance(num[0], int):
+            section = num[0]
+        elif roman and section is not None and len(num) == 1 and i not in appendix:
+            num = (section, num[0])
+        numbered[i] = num
+    by_depth: dict[int, Counter] = {}
+    for i, num in numbered.items():
+        by_depth.setdefault(len(num), Counter())[styles[i]] += 1
+    # a level's style: the largest one that at least two of its numbers share (a numbered list or the references
+    # in italics may outnumber the headings, but are set no larger than the text), else its only one
+    level_style = {
+        d: max((st for st, n in c.items() if n >= 2 or len(c) == 1), key=lambda st: (st[0], c[st]), default=None)
+        for d, c in by_depth.items()
+    }
+    fits = [i for i in sorted(numbered) if level_style[len(numbered[i])] == styles[i]]
+    # the longest run of numbers that follow one another (a longest path; headings are few)
+    best: dict[int, tuple[int, int | None]] = {}
+    for k, i in enumerate(fits):
+        best[i] = (1, None)
+        for j in fits[:k]:
+            if best[j][0] + 1 > best[i][0] and _follows(numbered[j], numbered[i]):
+                best[i] = (best[j][0] + 1, j)
+    levels: dict[int, int] = {}
+    at = max(best, key=lambda i: (best[i][0], -i), default=None)
+    while at is not None:
+        levels[at] = min(len(numbered[at]), 6)
+        at = best[at][1]
+    for i in styles:
+        text = texts[i].strip()
+        if (
+            i not in numbered
+            and styles[i] == level_style.get(1)
+            and (i - 1 not in levels or styles.get(i - 1) != styles[i])  # not a heading's wrapped line
+            and RE_TITLE_START.match(text)
+            and len(text.split()) <= 6
+            and RE_WORDS.search(text)
+            and not text.endswith(".")
+            and not RE_CONTENTS_ENTRY.search(text)
+        ):
+            levels[i] = 1
+    wrapped = {
+        i + 1
+        for i in levels
+        if i + 1 not in levels
+        and styles.get(i + 1) == styles[i]
+        and len(paras[i]) + len(paras[i + 1]) <= 3
+        and paras[i + 1][0].page == paras[i][-1].page
+        and not RE_HEADING_NUMBER.match(texts[i + 1])
+    }
+    return levels, wrapped
 
 
 def _line_gap(text_lines: list[_Line], em: float) -> float:
