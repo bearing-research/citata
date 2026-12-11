@@ -6,7 +6,18 @@ from types import SimpleNamespace
 
 import pytest
 
-from citata.convert import ConversionError, _gutter, _Line, _regions, convert, fix_chars, paragraphs
+from citata.convert import (
+    HYPHEN_JOIN,
+    ConversionError,
+    _dehyphenate,
+    _follows,
+    _gutter,
+    _Line,
+    _regions,
+    convert,
+    fix_chars,
+    paragraphs,
+)
 from citata.split import split
 
 docx = pytest.importorskip("docx")
@@ -563,3 +574,54 @@ def test_pdf_roman_numbered_sections_with_lettered_subsections():
     assert [t for t in text.splitlines()[1:] if t != "Text."] == [
         "# I. Introduction", "# II. Model", "## A. Setup", "## B. Solution", "# III. Results", "## A. Data",
     ]  # fmt: skip
+
+
+def test_html_headings_second_review_cases(tmp_path):
+    """A section titled by a lone first heading of the page counts no level; headings in divs beside an unrelated
+    section take their tags' levels; a footnote stays with its own section; a section with no heading of its own
+    adds no level; a hidden heading first in a section does not hide the next one."""
+    cases = {
+        "<main><section><h1>Title</h1><p>x</p><section><h2>Intro</h2><p>y</p></section></section></main>": [
+            "Title", "x", "# Intro", "y",
+        ],
+        "<div><h2>A</h2><p>x</p><h3>B</h3><p>y</p></div><section><p>z</p></section>": ["# A", "x", "## B", "y", "z"],
+        "<section><h2>A</h2><p>Text<span class='ltx_note_outer'>Note.</span> more</p>"
+        "<section><h3>B</h3><p>y</p></section></section>": ["# A", "Text more", "Note.", "## B", "y"],
+        "<section><h2>Intro</h2><p>x</p><section><section><h4>Deep</h4><p>y</p></section></section></section>": [
+            "# Intro", "x", "## Deep", "y",
+        ],
+        "<section><h2 aria-hidden='true'>Hidden</h2><h2>Results</h2><p>x</p></section>": ["# Results", "x"],
+    }  # fmt: skip
+    for k, (body, expected) in enumerate(cases.items()):
+        page = tmp_path / f"p{k}.html"
+        page.write_text(f"<html><body>{body}</body></html>")
+        c = convert(page, headings=True)
+        assert c.text.splitlines() == expected, body
+        assert split(c.text, "headings").ok
+
+
+def test_pdf_heading_numbers_skip_one_level_at_most():
+    assert _follows((3,), (4, 1))
+    assert not _follows((3,), (4, 1, 1))
+    assert _follows((3, 1), (3, 2, 1))
+
+
+def test_pdf_ieee_appendix_stays_top_level():
+    big, small = (12.0, "Times-Bold"), (10.0, "Times-Italic")
+    rows = [("I. Introduction", big), ("II. Model", big), ("A. Setup", small), ("B. Solution", small),
+            ("Appendix A Proofs", big)]  # fmt: skip
+    lines = [_paper_line(1, 10, "A line of front matter as wide as the text"), _paper_line(1, 25, "Second line")]
+    lines.append(_paper_line(1, 40, "and a short one.", x1=200))
+    for k, (t, style) in enumerate(rows):
+        lines += [_paper_line(1, 60 + 60 * k, t, style, x1=250), _paper_line(1, 90 + 60 * k, "Text.", x1=200)]
+    text = paragraphs(lines, em=10, page_width=595, page_height=842, headings=True)
+    assert [t for t in text.splitlines()[1:] if t != "Text."] == [
+        "# I. Introduction", "# II. Model", "## A. Setup", "## B. Solution", "# Appendix A Proofs",
+    ]  # fmt: skip
+
+
+def test_pdf_dehyphenation_keeps_a_hyphen_the_text_uses():
+    j = HYPHEN_JOIN
+    assert _dehyphenate([f"we re-{j}cover the value", "and re-cover it", "then recover"])[0] == "we re-cover the value"
+    assert _dehyphenate([f"volatil-{j}ity is high", "volatility"])[0] == "volatility is high"
+    assert _dehyphenate([f"long-{j}range"])[0] == "long-range"

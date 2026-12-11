@@ -144,7 +144,7 @@ def convert(
         bool,
         typer.Option(
             "--headings",
-            help="HTML only: mark headings with Markdown's # by outline level, for the headings splitter profile.",
+            help="HTML and PDF: mark headings with Markdown's # by outline level, for the headings profile.",
         ),
     ] = False,
 ) -> None:

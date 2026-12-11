@@ -387,12 +387,14 @@ def html_to_text(path: Path, root: str | None = None, headings: bool = False) ->
                     skipped.add(child.tag)
             elif child in levels and not collapsing:
                 flush()
+                emit_notes()
                 title = one_line(child)
                 if title:
                     lines.append(f"{'#' * levels[child]} {title}")
                 emit_notes()
             elif child.tag == "tr":
                 flush()
+                emit_notes()
                 cells = [
                     one_line(c) for c in child if isinstance(c.tag, str) and c.tag in ("td", "th") and not dropped(c)
                 ]
@@ -405,6 +407,7 @@ def html_to_text(path: Path, root: str | None = None, headings: bool = False) ->
                 emit_notes()
             elif child.tag == "pre":
                 flush()
+                emit_notes()
                 if child.text:
                     buf.append(child.text)
                 walk(child)
@@ -412,6 +415,7 @@ def html_to_text(path: Path, root: str | None = None, headings: bool = False) ->
                 emit_notes()
             elif child.tag in HTML_BLOCK:
                 flush()
+                emit_notes()
                 if child.text:
                     buf.append(child.text)
                 walk(child)
@@ -479,14 +483,15 @@ def _math_text(el) -> str:
 def _outline(start, dropped) -> dict:
     """The outline level of each heading element under `start` that opens a part of the text.
 
-    Where the text is cut into <section> elements (as LaTeXML's papers and most generated pages are), a heading's
-    level is how many sections it sits in, and only the first heading of a section is its title: headings set
-    inside a section's blocks (LaTeXML's theorem and proof labels) stay text. Headings outside any section are
-    level 1 if they sit directly in the root or in one of its blocks (an abstract), else text.
-    Without sections, the heading tags give the level, counted among the tags the page uses (h2 and h4 alone
-    become 1 and 2). Either way a lone <h1> before everything else is the document's title: it stays a plain line,
-    so the parts under it do not all carry it in their paths. Headings and sections in what the conversion drops
-    (menus, hidden elements) or in a table cell do not count; levels stop at 6, Markdown's deepest."""
+    Where the text is cut into <section> elements with headings (as LaTeXML's papers and most generated pages
+    are), the first heading inside a section, and in none of its inner sections, is that section's title, and its
+    level is how many titled sections it sits in (a wrapper section without a heading of its own does not count);
+    other headings in a section (LaTeXML's theorem and proof labels) stay text. Headings outside any section are
+    level 1 if they sit directly in the root or in one of its blocks (an abstract), else text. Without titled
+    sections, the heading tags give the level, counted among the tags the page uses (h2 and h4 alone become 1
+    and 2). Either way a lone <h1> before every other heading is the document's title: it stays a plain line, so
+    the parts under it do not all carry it in their paths. Headings in what the conversion drops (menus, hidden
+    elements) or in a table cell do not count; levels stop at 6, Markdown's deepest."""
 
     def kept(el) -> bool:
         for a in (el, *el.iterancestors()):
@@ -496,30 +501,37 @@ def _outline(start, dropped) -> dict:
                 return False
         return True
 
+    def sections_around(el) -> list:
+        """The <section> elements an element sits in, innermost first, up to the root."""
+        out = []
+        for a in el.iterancestors():
+            if a is start:
+                break
+            if a.tag == "section":
+                out.append(a)
+        return out
+
     heads = [h for h in start.iter("h1", "h2", "h3", "h4", "h5", "h6") if h is not start and kept(h)]
     h1 = [h for h in heads if h.tag == "h1"]
     title = h1[0] if len(h1) == 1 and heads[0] is h1[0] else None
     heads = [h for h in heads if h is not title]
-    levels: dict = {}
-    sections = [s for s in start.iter("section") if s is not start and kept(s)]
-    if sections:
-        for h in heads:
-            depth, inner = 0, None
-            for a in h.iterancestors():
-                if a is start:
-                    break
-                if a.tag == "section":
-                    depth += 1
-                    inner = inner if inner is not None else a
-            if inner is None:
-                parent = h.getparent()
-                if parent is start or parent.getparent() is start:
-                    levels[h] = 1
-            elif next(inner.iter("h1", "h2", "h3", "h4", "h5", "h6")) is h:
-                levels[h] = min(depth, 6)
-    else:
+    titles: dict = {}  # section -> its title heading
+    for h in heads:
+        around = sections_around(h)
+        if around and around[0] not in titles:
+            titles[around[0]] = h
+    if not titles:
         used = sorted({int(h.tag[1]) for h in heads})
-        levels = {h: used.index(int(h.tag[1])) + 1 for h in heads}
+        return {h: min(used.index(int(h.tag[1])) + 1, 6) for h in heads}
+    levels: dict = {}
+    for h in heads:
+        around = sections_around(h)
+        if not around:
+            parent = h.getparent()
+            if parent is start or parent.getparent() is start:
+                levels[h] = 1
+        elif titles.get(around[0]) is h:
+            levels[h] = min(sum(1 for sec in around if sec in titles), 6)
     return levels
 
 
@@ -776,19 +788,23 @@ RE_LATIN_WORD = re.compile(r"[A-Za-z]+")
 
 def _dehyphenate(texts: list[str]) -> list[str]:
     """A word broken at a line end (volatil- / ity) is joined again where the whole word occurs elsewhere in the
-    text; otherwise the hyphen stays (long- / range is long-range). English typesetting breaks words; a hyphen it
-    cannot tell from a word's own is kept."""
+    text and the hyphenated form does not (long- / range stays long-range, and so does re- / cover where re-cover
+    occurs too). English typesetting breaks words; a hyphen it cannot tell from a word's own is kept. Only text
+    away from the broken words counts as elsewhere."""
     if not any(HYPHEN_JOIN in t for t in texts):
         return texts
-    words = {w.lower() for t in texts for w in RE_LATIN_WORD.findall(t.replace(HYPHEN_JOIN, " "))}
+    away = " ".join(RE_HYPHENATED.sub(" ", t) for t in texts)
+    words = {w.lower() for w in RE_LATIN_WORD.findall(away)}
+    hyphenated = {w.lower() for w in RE_HYPHENATED_WORD.findall(away)}
 
     def join(m: re.Match) -> str:
-        whole = m.group(1) + m.group(2)
-        return whole if whole.lower() in words else f"{m.group(1)}-{m.group(2)}"
+        whole, broken = m.group(1) + m.group(2), f"{m.group(1)}-{m.group(2)}"
+        return whole if whole.lower() in words and broken.lower() not in hyphenated else broken
 
     return [RE_HYPHENATED.sub(join, t).replace(HYPHEN_JOIN, "") for t in texts]
 
 
+RE_HYPHENATED_WORD = re.compile(r"[A-Za-z]+-[A-Za-z]+")
 RE_CJK = re.compile(r"[\u3000-\u303f\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af\uff00-\uffef]")
 # A numbered heading: 3, 3.2, 3.2.1, A, A.1, II (with "Appendix" or a trailing full stop allowed), then a title
 # that starts with a letter.
@@ -814,13 +830,18 @@ def _roman(num: str) -> int:
 def _follows(prev: tuple, cur: tuple) -> bool:
     """Whether a heading numbered `cur` can come after one numbered `prev`: the next or second next at some level
     (3.2 after 3.1, 4 after 3.2.1), the first one below (3.2.1 after 3.2), the first one below a heading that was
-    not found (4.1 after 3.2), or the first appendix (A, A.1)."""
+    not found, one level down only (4.1 after 3.2, not 4.1.1 after 3), or the first appendix (A, A.1)."""
     if cur in ((*prev, 1), (*prev, "A")):
         return True
-    base = cur
-    while len(base) > 1 and base[-1] in (1, "A"):
-        base = base[:-1]
-    if base != cur and _follows(prev, base):
+    if len(cur) > 1 and cur[-1] in (1, "A") and _follows_at_level(prev, cur[:-1]):  # one heading above it missed
+        return True
+    return _follows_at_level(prev, cur)
+
+
+def _follows_at_level(prev: tuple, cur: tuple) -> bool:
+    """Whether `cur` is the first one below `prev`, the next or second next at its own level, or the first
+    appendix: `_follows` without a missing heading."""
+    if cur in ((*prev, 1), (*prev, "A")):
         return True
     k = len(cur) - 1  # the next one at cur's level: the same parent, and one or two further on
     if k < len(prev) and cur[:k] == prev[:k]:
@@ -864,6 +885,7 @@ def _pdf_headings(paras: list[list[_Line]], texts: list[str], em: float) -> tupl
 
     styles = {i: st for i in range(len(paras)) if (st := style(i)) is not None}
     found: dict[int, str] = {}
+    appendix: set[int] = set()  # "Appendix A": never a lettered subsection
     for i in styles:
         m = RE_HEADING_NUMBER.match(texts[i])
         if not m or not RE_TITLE_START.match(m.group("title")) or not RE_WORDS.search(m.group("title")):
@@ -873,6 +895,8 @@ def _pdf_headings(paras: list[list[_Line]], texts: list[str], em: float) -> tupl
         if RE_CONTENTS_ENTRY.search(texts[i]) and any(contents):
             continue
         found[i] = m.group("num")
+        if texts[i].lstrip().lower().startswith("appendix"):
+            appendix.add(i)
     roman = any(n in ("II", "III", "IV") for n in found.values())  # else I, V and X are letters
     numbered: dict[int, tuple] = {}
     section: int | None = None  # under Roman numerals (IEEE), A and B are the subsections of the last one
@@ -880,7 +904,7 @@ def _pdf_headings(paras: list[list[_Line]], texts: list[str], em: float) -> tupl
         num = _heading_number(found[i], roman)
         if roman and isinstance(num[0], int):
             section = num[0]
-        elif roman and section is not None and len(num) == 1:
+        elif roman and section is not None and len(num) == 1 and i not in appendix:
             num = (section, num[0])
         numbered[i] = num
     by_depth: dict[int, Counter] = {}
