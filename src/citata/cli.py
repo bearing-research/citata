@@ -131,7 +131,8 @@ def check(
 def convert(
     file: ExistingFile,
     output: Annotated[
-        Path | None, typer.Option("--output", "-o", help="Where to write the text; default: FILE with .txt.")
+        Path | None,
+        typer.Option("--output", "-o", help="Where to write the text; default: FILE with .txt (.md with --headings)."),
     ] = None,
     root: Annotated[
         str | None,
@@ -139,6 +140,13 @@ def convert(
             help="HTML only: the id or tag name of the element that holds the text (default: <main>, else <body>)."
         ),
     ] = None,
+    headings: Annotated[
+        bool,
+        typer.Option(
+            "--headings",
+            help="HTML only: mark headings with Markdown's # by outline level, for the headings splitter profile.",
+        ),
+    ] = False,
 ) -> None:
     r"""Convert a Word (.docx), PDF or HTML file to text, one paragraph per line, for a person to proofread and load.
 
@@ -146,12 +154,12 @@ def convert(
     text layer, Word's automatic numbering). Never overwrites a file."""
     from citata import convert as conversion
 
-    out = output or file.with_suffix(".txt")
+    out = output or file.with_suffix(".md" if headings else ".txt")
     if out.exists():
         typer.echo(f"refused: {out} exists", err=True)
         raise typer.Exit(2)
     try:
-        c = conversion.convert(file, root)
+        c = conversion.convert(file, root, headings)
     except ImportError as e:
         typer.echo(f"refused: conversion needs the convert extra (pip install 'citata[convert]'): {e}", err=True)
         raise typer.Exit(2) from None

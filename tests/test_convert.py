@@ -365,3 +365,201 @@ def test_html_pre_sectioning_headers_and_hidden_cells(tmp_path):
     assert convert(page).text == (
         "Chapter 16.04\n16.04.010 Purpose.\n16.04.020 Definitions.\nRoof\t25\nOrd. 1 \u00a7 1, 2020.\n"
     )
+
+
+def test_html_headings_from_sections(tmp_path):
+    """A page cut into <section> elements, as LaTeXML writes a paper: levels from the sections, the title and labels
+    set inside a section's blocks stay text, formulas as TeX, a footnote after its paragraph, LaTeXML's marks and
+    back-links left out, and lines that would read as Markdown escaped."""
+    page = tmp_path / "paper.html"
+    page.write_text(
+        "<html><body><nav>Menu</nav><article class='ltx_document'><h1>Order books</h1>"
+        "<div class='ltx_authors'>A. Author</div>"
+        "<div class='ltx_abstract'><h6>Abstract</h6><p>We study spreads.</p></div>"
+        "<section><h2><span class='ltx_tag'>1 </span>Introduction</h2>"
+        "<p>Depth<span class='ltx_note'><sup class='ltx_note_mark'>1</sup><span class='ltx_note_outer'>"
+        "<span class='ltx_note_content'><sup class='ltx_note_mark'>1</sup><span class='ltx_tag ltx_tag_note'>1</span>"
+        "Resting volume.</span></span></span> matters at "
+        "<math alttext='\\sigma_{t}' display='inline'><mi>σ</mi></math> and $5.</p>"
+        "<p># of trades is a count.</p><pre>```\nx = 1\n```</pre>"
+        "<section><h3>1.1 Data</h3><p>Daily data.</p>"
+        "<div class='ltx_theorem'><h6 class='ltx_runin'>Theorem 1.</h6><p>Spreads are positive.</p></div>"
+        "<table class='ltx_equation'><tr><td></td><td><math alttext='\\displaystyle s=a-b,'><mi>s</mi></math>"
+        "</td><td></td><td>(1)</td></tr></table>"
+        "<section><h5>Robustness.</h5><p>Other years.</p></section></section></section>"
+        "<section><h2>References</h2><ul><li>[1] A. Author (2020) Depth. <span class='ltx_bibblock ltx_bib_cited'>"
+        "Cited by: §1.</span></li></ul></section></article></body></html>"
+    )
+    c = convert(page, "article", headings=True)
+    assert c.text.splitlines() == [
+        "Order books",
+        "A. Author",
+        "# Abstract",
+        "We study spreads.",
+        "# 1 Introduction",
+        "Depth matters at \\(\\sigma_{t}\\) and $5.",
+        "1 Resting volume.",
+        "\\# of trades is a count.",
+        "\\```",
+        "x = 1",
+        "\\```",
+        "## 1.1 Data",
+        "Daily data.",
+        "Theorem 1.",
+        "Spreads are positive.",
+        "\\[s=a-b,\\] (1)",
+        "### Robustness.",
+        "Other years.",
+        "# References",
+        "[1] A. Author (2020) Depth.",
+    ]
+    assert c.warnings == []
+    r = split(c.text, "headings")
+    assert r.ok, r.problems
+    assert [s.path for s in r.provisions] == [
+        "Abstract",
+        "1 Introduction",
+        "1 Introduction/1.1 Data",
+        "1 Introduction/1.1 Data/Robustness.",
+        "References",
+    ]
+    # without --headings the same page has no marks, and nothing is escaped
+    plain = convert(page, "article").text.splitlines()
+    assert "Introduction" not in plain and "1 Introduction" in plain and "# of trades is a count." in plain
+
+
+def test_html_headings_by_tag(tmp_path):
+    """Without sections the tags give the levels, counted among the tags the page uses; a heading's lines are
+    joined; a formula without TeX keeps its characters."""
+    page = tmp_path / "flat.html"
+    page.write_text(
+        "<html><body><h2>Methods</h2><p>Text <math><mi>x</mi><mo>+</mo><mi>y</mi></math>.</p>"
+        "<h4>Sample<br>selection</h4><p>More.</p><h2>Results</h2><h1>Second top heading</h1></body></html>"
+    )
+    c = convert(page, headings=True)
+    assert c.text == (
+        "## Methods\nText x+y.\n### Sample selection\nMore.\n## Results\n# Second top heading\n"
+    )  # two <h1>: neither is a title
+    assert split(c.text, "headings").problems == ["heading 'Methods' jumps from level 0 to 2"]
+    with pytest.raises(ConversionError, match="HTML and PDF files only"):
+        convert(tmp_path / "a.docx", headings=True)
+
+
+BODY = (10.0, "Times-Roman")
+
+
+def _paper_line(page: int, top: float, text: str, style: tuple[float, str] = BODY, x1: float = 505) -> _Line:
+    return _Line(page, 90, x1, top, top + style[0], text, size=style[0], font=style[1])
+
+
+def test_pdf_headings_of_a_paper():
+    """Numbered headings set apart from the text, and unnumbered ones set like the first level, are marked; a
+    contents list, a numbered list in the text's own style and a formula line are not; a heading wrapped onto a
+    second line is joined; a word broken at a line end is joined where the whole word occurs elsewhere."""
+    big, mid = (14.0, "Times-Bold"), (12.0, "Times-Bold")
+    lines = [
+        _paper_line(1, 40, "Order books and spreads", (17.0, "Times-Bold"), x1=400),
+        _paper_line(1, 70, "Contents", big, x1=200),
+        _paper_line(1, 100, "1 Introduction . . . . . . . . 1", x1=300),
+        _paper_line(1, 120, "2 Data . . . . . . . . . . . . 2", x1=300),
+        _paper_line(1, 150, "Abstract", big, x1=200),
+        _paper_line(1, 180, "Spreads narrow when depth rises; we measure the volatil-"),
+        _paper_line(1, 195, "ity of spreads and their long-", x1=505),
+        _paper_line(1, 210, "range dependence.", x1=200),
+        _paper_line(1, 240, "1 Introduction", big, x1=200),
+        _paper_line(1, 270, "Volatility matters.", x1=200),
+        _paper_line(1, 300, "1. A numbered point in the text.", x1=300),
+        _paper_line(1, 330, "2 Data and the sample of order books used in", big),
+        _paper_line(1, 350, "this paper", big, x1=200),
+        _paper_line(1, 380, "2.1 Sample", mid, x1=200),
+        _paper_line(1, 410, "Daily data.", x1=200),
+        _paper_line(1, 440, "T Σ", (12.0, "CMMI12"), x1=150),
+        _paper_line(1, 470, "2.2 Filters", mid, x1=200),
+        _paper_line(1, 500, "Quotes are filtered.", x1=200),
+        _paper_line(1, 530, "References", big, x1=200),
+        _paper_line(1, 560, "[1] A. Author. Depth. 2020.", x1=300),
+    ]
+    text = paragraphs(lines, em=10, page_width=595, page_height=842, headings=True)
+    assert text.splitlines() == [
+        "Order books and spreads",
+        "# Contents",
+        "1 Introduction . . . . . . . . 1",
+        "2 Data . . . . . . . . . . . . 2",
+        "# Abstract",
+        "Spreads narrow when depth rises; we measure the volatility of spreads and their long-range dependence.",
+        "# 1 Introduction",
+        "Volatility matters.",
+        "1. A numbered point in the text.",
+        "# 2 Data and the sample of order books used in this paper",
+        "## 2.1 Sample",
+        "Daily data.",
+        "T Σ",
+        "## 2.2 Filters",
+        "Quotes are filtered.",
+        "# References",
+        "[1] A. Author. Depth. 2020.",
+    ]
+    r = split(text, "headings")
+    assert r.ok, r.problems
+    assert [p.path for p in r.provisions][2:5] == [
+        "1 Introduction",
+        "2 Data and the sample of order books used in this paper",
+        "2 Data and the sample of order books used in this paper/2.1 Sample",
+    ]
+    # without headings nothing is marked, and the hyphens are decided the same way
+    plain = paragraphs(lines, em=10, page_width=595, page_height=842).splitlines()
+    assert "1 Introduction" in plain and not any(t.startswith("#") for t in plain)
+
+
+def test_pdf_heading_numbers_must_follow():
+    """The longest run of numbers that follow one another wins: a heading whose number was not found (4) leaves its
+    first subsection (4.1) in place, and stray numbers in a heading's style that break the order are text."""
+    big = (14.0, "Times-Bold")
+    rows = ["1 Introduction", "2 Model", "3 Results", "4.1 Robustness", "4.2 Other years", "9 Stray", "5 Conclusion"]
+    lines = [
+        _paper_line(1, 10, "A line of front matter as wide as the text"),
+        _paper_line(1, 25, "A second line as wide"),
+        _paper_line(1, 40, "and a short one.", x1=200),
+    ]
+    for k, t in enumerate(rows):
+        style = big if "." not in t.split()[0] else (12.0, "Times-Bold")
+        lines += [_paper_line(1, 60 + 60 * k, t, style, x1=250), _paper_line(1, 90 + 60 * k, "Text.", x1=200)]
+    text = paragraphs(lines, em=10, page_width=595, page_height=842, headings=True)
+    assert [t for t in text.splitlines()[1:] if t != "Text."] == [
+        "# 1 Introduction", "# 2 Model", "# 3 Results", "## 4.1 Robustness", "## 4.2 Other years", "9 Stray",
+        "# 5 Conclusion",
+    ]  # fmt: skip
+
+
+def test_html_headings_review_cases(tmp_path):
+    """A footnote in a table cell goes after the row; a heading in a table cell or a dropped menu is text and does
+    not count for the levels; a row that would open a code fence is escaped; a formula without TeX shows only its
+    presented characters; levels stop at 6."""
+    page = tmp_path / "p.html"
+    page.write_text(
+        "<html><body><nav><h3>Menu</h3></nav><h2>A</h2><p>x</p><h4>B</h4>"
+        "<table><tr><td>Cell<span class='ltx_note_outer'>Note one.</span></td><td><p>Two</p></td></tr>"
+        "<tr><td><h2>Scope</h2><p>Text</p></td></tr><tr><td></td><td>```</td></tr></table>"
+        "<p><math><semantics><mrow><mi>x</mi><mo>+</mo><mi>y</mi></mrow><annotation-xml encoding='MathML-Content'>"
+        "<apply><plus/><ci>x</ci><ci>y</ci></apply></annotation-xml></semantics></math></p></body></html>"
+    )
+    c = convert(page, headings=True)
+    assert c.text.splitlines() == ["# A", "x", "## B", "Cell\tTwo", "Note one.", "Scope Text", "\\\t```", "x+y"]
+    assert split(c.text, "headings").ok
+    deep = tmp_path / "deep.html"
+    deep.write_text("<html><body>" + "".join(f"<section><h2>L{k}</h2>" for k in range(1, 9)) + "</body></html>")
+    assert convert(deep, headings=True).text.splitlines()[-1] == "###### L8"
+
+
+def test_pdf_roman_numbered_sections_with_lettered_subsections():
+    big, small = (12.0, "Times-Bold"), (10.0, "Times-Italic")
+    rows = [("I. Introduction", big), ("II. Model", big), ("A. Setup", small), ("B. Solution", small),
+            ("III. Results", big), ("A. Data", small)]  # fmt: skip
+    lines = [_paper_line(1, 10, "A line of front matter as wide as the text"), _paper_line(1, 25, "Second line")]
+    lines.append(_paper_line(1, 40, "and a short one.", x1=200))
+    for k, (t, style) in enumerate(rows):
+        lines += [_paper_line(1, 60 + 60 * k, t, style, x1=250), _paper_line(1, 90 + 60 * k, "Text.", x1=200)]
+    text = paragraphs(lines, em=10, page_width=595, page_height=842, headings=True)
+    assert [t for t in text.splitlines()[1:] if t != "Text."] == [
+        "# I. Introduction", "# II. Model", "## A. Setup", "## B. Solution", "# III. Results", "## A. Data",
+    ]  # fmt: skip

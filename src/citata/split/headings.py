@@ -1,5 +1,5 @@
-"""Plain headings, for documents with no numbering of their own: Markdown, or Word and HTML converted to
-Markdown at load time.
+"""Plain headings, for documents with no numbering of their own: Markdown, or HTML and PDF converted to Markdown
+by `citata convert --headings` (papers, guides).
 
 A provision is a heading with the text under it, down to the next heading of any level. Its path is the chain of
 heading titles from the top (`Methods/Sample`), so it survives sections being inserted before it; a title that
