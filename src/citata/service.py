@@ -388,7 +388,7 @@ class Service:
         }
         references = []
         for pid, kind, i, label in self._references(found, versions, skip):
-            hit = self._hit(pid, [label, expand.digit_form(label) or label], match="reference")
+            hit = self._hit(pid, expand.digit_forms(label), match="reference")
             hit["via"] = {"reference": kind, "seed": found[i][0]}
             references.append(hit)
             skip.add(pid)  # listed once: the term hits leave it out
@@ -457,12 +457,15 @@ class Service:
             per_seed.append(flat[at : at + len(t)])
             at += len(t)
         # Bounds the counting: each seed's distinct tokens in turn, so that every seed contributes, rare ones too.
+        # The question's tokens count only where a seed holds them: elsewhere they play no part in the ranking.
         per = [list(dict.fromkeys(t for s in sents for t in s if expand.eligible(t))) for sents in per_seed]
-        vocab = set(q_tokens)
+        held_any = {t for sents in per_seed for s in sents for t in s}
+        vocab = set()
         for r in range(max((len(x) for x in per), default=0)):
             for x in per:
                 if r < len(x) and len(vocab) < MAX_VOCAB:
                     vocab.add(x[r])
+        vocab |= set(q_tokens) & held_any
         n, df = fts.doc_freq(cur, ck, c["tokenizer"], self.s.as_of, sorted(vocab))
         # A token held by no provision in force but the seeds can find nothing new.
         held = Counter(  # seeds are distinct provisions (kb_expand drops a seed given twice)
@@ -530,10 +533,10 @@ class Service:
                         add(pid, "cites", i, path)
             if not expand.numbered(p["path"]):
                 continue
-            forms = {"a": p["path"], "b": expand.digit_form(p["path"]) or p["path"]}
+            forms = {"f": expand.digit_forms(p["path"])}  # 第二十八条, 第28条, 第２８条
             rows = self.conn.execute(
                 """SELECT provision_id, body FROM kb.provision WHERE version_id = %(v)s
-                      AND (strpos(body, %(a)s) > 0 OR strpos(body, %(b)s) > 0) ORDER BY ordinal""",
+                      AND EXISTS (SELECT 1 FROM unnest(%(f)s::text[]) f WHERE strpos(body, f) > 0) ORDER BY ordinal""",
                 {"v": v["version_id"], **forms},
             ).fetchall()
             for r in rows:
@@ -551,7 +554,7 @@ class Service:
                 """SELECT p.provision_id, p.body FROM kb.provision p JOIN kb.versions_on(%(d)s) v USING (version_id)
                      JOIN kb.work w ON w.work_id = v.work_id
                     WHERE w.corpus_key = ANY(%(r)s) AND v.work_id <> %(w)s
-                      AND (strpos(p.body, %(a)s) > 0 OR strpos(p.body, %(b)s) > 0)
+                      AND EXISTS (SELECT 1 FROM unnest(%(f)s::text[]) f WHERE strpos(p.body, f) > 0)
                       AND EXISTS (SELECT 1 FROM unnest(%(own)s::text[]) t WHERE strpos(p.body, t) > 0)
                     ORDER BY w.cite_key, p.ordinal""",
                 {"d": self.s.as_of, "r": readable, "w": work["work_id"], "own": own, **forms},

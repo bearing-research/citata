@@ -144,3 +144,17 @@ def test_a_token_is_searched_as_it_was_counted(kb_bm25):
         assert df["开放"] == 1
         for t in tokens:
             assert len(fts.token_search(cur, "law", "pdb:jieba", t, on, 100)) == df[t], t
+
+
+def test_a_stem_is_matched_as_the_index_holds_it(kb_bm25):
+    """Stemming a stem can change it (agreed: agre, then agr); a token is counted and searched as it is held."""
+    with connect(kb_bm25) as conn:
+        cur = conn.cursor()
+        on = dt.date(2025, 6, 30)
+        tokens = sorted(
+            {t for s in fts.text_tokens(cur, "pdb:english", "en", ["Spreads narrow when depth rises."]) for t in s}
+        )
+        _, df = fts.doc_freq(cur, "paper_english", "pdb:english", on, tokens)
+        assert all(df[t] == 1 for t in tokens), df
+        for t in tokens:
+            assert len(fts.token_search(cur, "paper_english", "pdb:english", t, on, 100)) == df[t], t

@@ -239,3 +239,43 @@ def test_a_number_after_a_title_not_held_is_not_followed(law_conn, load_dam, tmp
     )
     load.confirm(law_conn, "OTH", dt.date(2025, 1, 1), "librarian")
     assert service(law_conn, dt.date(2025, 6, 30)).kb_expand(["OTH#第一条"], "甲")["references"] == []
+
+
+def test_a_title_inside_a_longer_title_is_not_taken_for_it():
+    t = "依照社会保险法第十条和保险法第十一条办理。"
+    assert expand.cited_title(t, t.index("第十条"), {"保险法"}) == expand.UNKNOWN
+    assert expand.cited_title(t, t.index("第十一条"), {"保险法"}) == "保险法"
+
+
+def test_that_law_is_not_the_same_work():
+    t = "《证券法》另有规定的，适用该法第八十条。"
+    assert expand.cited_title(t, t.index("第八十条")) == expand.UNKNOWN
+
+
+def test_a_new_clause_does_not_carry_the_title():
+    t = "违反《会计法》第四十二条，第十条另有规定的除外。"
+    assert expand.cited_title(t, t.index("第十条")) is None
+
+
+def test_numbers_that_are_not_provisions():
+    assert expand.mentions("应符合表3.1的规定", "3.1") == []
+    assert expand.mentions("取3.1倍", "3.1") == []
+    assert expand.mentions("按3.1节执行", "3.1") == [1]
+    assert not expand.numbered("2024-01-15")
+    assert expand.digit_forms("第二十八条") == ["第二十八条", "第28条", "第２８条"]
+
+
+def test_full_width_digits_are_followed(law_conn, load_dam, tmp_path, service):
+    f = tmp_path / "wide.txt"
+    f.write_text("示例全角办法\n\n第一条　填写清单。\n\n第二条　违反第１条的，责令改正。\n", "utf-8")
+    load.load_version(
+        law_conn, "law", "WID", "示例全角办法", f, dt.date(2025, 1, 1), effective_from=dt.date(2025, 1, 1)
+    )
+    load.confirm(law_conn, "WID", dt.date(2025, 1, 1), "librarian")
+    r = service(law_conn, dt.date(2025, 6, 30)).kb_expand(["WID#第一条"], "清单")
+    assert [(h["citation"], h["via"]["reference"]) for h in r["references"]] == [("WID@2025-01-01#第二条", "cited_by")]
+
+
+def test_a_long_question_leaves_the_seed_terms(svc):
+    q = "经办人员多久内要交档案" + "".join(chr(0x4E00 + i) for i in range(0, 6000, 2))
+    assert "移交" in [t["term"] for t in svc.kb_expand(["DAM#第四条"], q)["terms"]]

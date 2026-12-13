@@ -320,6 +320,17 @@ def _pdb_match(terms: list[list[str]], name: str, params: dict, match: str = "al
     return (" OR " if match == "any" else " AND ").join(ands) if ands else None
 
 
+def _pdb_term(token: str, name: str, params: dict, key: str = "t") -> str:
+    """The condition for one token exactly as the ParadeDB index holds it (`===`: not cut or stemmed again, since
+    stemming a stem can change it), in the heading path or the body; its value added to params."""
+    if name == "jieba":
+        heading, body = "s.heading_path", "s.body"
+    else:
+        heading, body = f"s.heading_path::pdb.alias('heading_{name}')", f"s.body::pdb.alias('body_{name}')"
+    params[key] = token
+    return f"({heading} === %({key})s OR {body} === %({key})s)"
+
+
 def pdb_sql(
     terms: list[list[str]], corpus_key: str, tokenizer: str, as_of, filters: dict, limit: int, match: str = "all"
 ):
@@ -463,8 +474,8 @@ def text_tokens(cur, tokenizer: str, language: str, texts: list[str]) -> list[li
 
 
 def doc_freq(cur, corpus_key: str, tokenizer: str, as_of, tokens: list[str]) -> tuple[int, dict[str, int]]:
-    """The number of provisions of a corpus in force on as_of, and for each token the number whose heading path or
-    body holds it, matched as a search for that token alone would match it."""
+    """The number of provisions of a corpus in force on as_of, and for each token (as `text_tokens` gives it) the
+    number whose heading path or body holds it, matched exactly as `token_search` matches it."""
     kind = backend(tokenizer)
     tokens = list(dict.fromkeys(tokens))
     table, alias = ("kb.search_text", "s") if kind == "pdb" else ("kb.search_doc", "d")
@@ -492,13 +503,7 @@ def doc_freq(cur, corpus_key: str, tokenizer: str, as_of, tokens: list[str]) -> 
         chunk, cols = tokens[at : at + DF_CHUNK], []
         p = dict(params)
         for k, t in enumerate(chunk):
-            q: dict = {}
-            cond = _pdb_match([[t]], name, q)
-            if cond is None:
-                cols.append(f"0 AS c{k}")
-                continue
-            p[f"w{k}"] = t
-            cols.append(f"(SELECT count(*) {live} AND ({cond.replace('%(t0_0)s', f'%(w{k})s')})) AS c{k}")
+            cols.append(f"(SELECT count(*) {live} AND {_pdb_term(t, name, p, f'w{k}')}) AS c{k}")
         cur.execute("SELECT " + ", ".join(cols), p)
         row = cur.fetchone()
         out.update({t: row[f"c{k}"] for k, t in enumerate(chunk)})
@@ -510,9 +515,7 @@ def token_search(cur, corpus_key: str, tokenizer: str, token: str, as_of, limit:
     not cut, stemmed or widened with synonyms again, so it matches what `doc_freq` counted. (provision_id, rank)."""
     params: dict = {"c": corpus_key, "d": as_of, "n": limit}
     if backend(tokenizer) == "pdb":
-        cond = _pdb_match([[token]], _pdb_name(tokenizer), params)
-        if cond is None:
-            return []
+        cond = _pdb_term(token, _pdb_name(tokenizer), params)
         sql = f"""SELECT s.provision_id, pdb.score(s.provision_id) AS rank
                     FROM kb.search_text s JOIN kb.provision p USING (provision_id)
                     JOIN kb.versions_on(%(d)s) v USING (version_id)

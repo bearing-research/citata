@@ -116,13 +116,24 @@ def interleave(lists: list[list[int]], skip: set[int], limit: int) -> list[tuple
 
 RE_LEGAL_PATH = re.compile(r"第[零〇一二三四五六七八九十百千]+条(?:之[一二三四五六七八九十]+)?")
 RE_DOTTED_PATH = re.compile(r"(?:\d+|[A-Z])(?:[.-]\d+[A-Za-z]?)+")  # 3.1.2, 16.04.010, 51-50-0107, A.0.1
+RE_DATE = re.compile(r"\d{4}[.-]\d{1,2}[.-]\d{1,2}")
 
 
 def numbered(path: str) -> bool:
     """Whether a provision's path is a number that text can cite: an article (第十条, 第六条之一), or a number with at
     least two parts (3.1.2, 16.04.010, 51-50-0107). A lone integer (a chapter 3) is not: every 3 in a text would
     cite it. Heading chains are not either."""
-    return bool(RE_LEGAL_PATH.fullmatch(path) or RE_DOTTED_PATH.fullmatch(path))
+    return bool(RE_LEGAL_PATH.fullmatch(path) or (RE_DOTTED_PATH.fullmatch(path) and not RE_DATE.fullmatch(path)))
+
+
+FULL_WIDTH = str.maketrans("0123456789", "０１２３４５６７８９")
+
+
+def digit_forms(path: str) -> list[str]:
+    """The ways text may write a provision's number: the path itself and, for an article, in digits and in
+    full-width digits (第二十八条, 第28条, 第２８条)."""
+    d = digit_form(path)
+    return list(dict.fromkeys([path, *([d, d.translate(FULL_WIDTH)] if d else [])]))
 
 
 def digit_form(path: str) -> str | None:
@@ -136,21 +147,36 @@ def digit_form(path: str) -> str | None:
         return None
 
 
+# A number that names something other than a provision: a table, figure or formula (表3.1, 图2), a multiple or a
+# share (1.5倍, 2.5%), or a date (2024-01-15).
+RE_NOT_PROVISION_BEFORE = re.compile(r"(?:表|图|式|附表|附图|Table|Figure|Fig\.|Eq\.|Equation)\s*$")
+RE_NOT_PROVISION_AFTER = re.compile(r"\s*(?:倍|%|％|‰|年|月|日|times\b)")
+
+
 def mentions(text: str, path: str) -> list[int]:
     """Where text cites the provision numbered `path`: each start, other than the text's own label at its start,
     with no digit or numeral joined on either side."""
     pat = re.compile(rf"(?<![{NUMERAL}.A-Za-z]){re.escape(path)}(?![{NUMERAL}]|\.\d|之)")
-    return [m.start() for m in pat.finditer(text) if m.start() > 0]
+    return [
+        m.start()
+        for m in pat.finditer(text)
+        if m.start() > 0
+        and not RE_NOT_PROVISION_BEFORE.search(text[: m.start()])
+        and not RE_NOT_PROVISION_AFTER.match(text, m.end())
+    ]
 
 
 # A citation just before another, joined to it (《证券法》第二十条、第二十一条): the later one names the same work.
 RE_CITATION_BEFORE = re.compile(
     r"(?:第[零〇一二三四五六七八九十百千]+条(?:之[一二三四五六七八九十]+)?(?:第[零〇一二三四五六七八九十百千]+款)?"
-    r"(?:第[（(]?[零〇一二三四五六七八九十百千]+[）)]?项)?|(?:\d+|[A-Z])(?:[.-]\d+[A-Za-z]?)+)\s*[、，,和及或至与]\s*$"
+    r"(?:第[（(]?[零〇一二三四五六七八九十百千]+[）)]?项)?|(?:\d+|[A-Z])(?:[.-]\d+[A-Za-z]?)+)\s*[、和及或至与]\s*$"
 )
 # The same work named in words (本法第三条), and the end of a title written plainly (民法典第一百四十三条): Chinese
 # legal usage. A plainly written title the knowledge base does not hold is told apart from the same work by these.
-RE_THIS_WORK = re.compile(r"(?:本|该)(?:法|条例|准则|办法|细则|规定|决定|解释|规则|标准|规范)$")
+# 该法 ("that law") points back to a law named before it, not to the same work: it counts as a title not held.
+RE_THIS_WORK = re.compile(r"本(?:法|条例|准则|办法|细则|规定|决定|解释|规则|标准|规范)$")
+# What may stand before a title written plainly: the title starts there, so 保险法 is not read inside 社会保险法.
+RE_BEFORE_TITLE = re.compile(r"(?:^|[^\u4e00-\u9fff]|依照|依据|根据|按照|参照|适用|违反|对照|执行|和|与|及|或)$")
 RE_TITLE_END = re.compile(r"[\u4e00-\u9fff]{2,}(?:法|法典|条例|准则|办法|细则|规定|决定|解释|规则|标准|规范)$")
 UNKNOWN = "\0unknown"  # cited_title's answer for a title the knowledge base does not hold
 
@@ -166,9 +192,9 @@ def cited_title(text: str, at: int, titles: Collection[str] = ()) -> str | None:
     m = re.search(r"《([^《》]+)》$", before)
     if m:
         return m.group(1)
-    known = max((t for t in titles if before.endswith(t)), key=len, default=None)
+    known = [t for t in titles if before.endswith(t) and RE_BEFORE_TITLE.search(before[: len(before) - len(t)])]
     if known:
-        return known
+        return max(known, key=len)
     if RE_THIS_WORK.search(before):
         return None
     return UNKNOWN if RE_TITLE_END.search(before) else None
