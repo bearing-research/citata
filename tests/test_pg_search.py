@@ -120,3 +120,41 @@ def test_numbers_match_however_written(svc):
     # The text says 三十日内; the index and the query are both normalised (citata.normalize).
     for q in ("三十日 移交", "30日 移交", "３０日 移交"):
         assert [h["citation"] for h in svc().kb_search(q, match="all")["hits"]] == ["DAM@2024-12-01#第四条"], q
+
+
+def test_expansion_on_dictionary_words(svc):
+    r = svc().kb_expand(["DAM#第四条"], "经办人员多久内要交档案")
+    terms = [t["term"] for t in r["terms"]]
+    assert "移交" in terms and "经办" not in terms  # jieba's words; the question's own are left out
+    hit = next(h for h in r["hits"] if h["citation"] == "DAM@2024-12-01#第五条")
+    assert hit["via"]["term"] == "移交"
+
+
+def test_expansion_on_an_aliased_field(svc):
+    r = svc().kb_expand(["OB_ENGLISH#Results"], "what happens to spreads")
+    assert all(t["term"] != "spread" for t in r["terms"])
+
+
+def test_a_token_is_searched_as_it_was_counted(kb_bm25):
+    with connect(kb_bm25) as conn:
+        cur = conn.cursor()
+        on = dt.date(2025, 6, 30)
+        tokens = sorted({t for s in fts.text_tokens(cur, "pdb:jieba", "zh", ["电子档案应当以开放格式保存"]) for t in s})
+        _, df = fts.doc_freq(cur, "law", "pdb:jieba", on, tokens)
+        assert df["开放"] == 1
+        for t in tokens:
+            assert len(fts.token_search(cur, "law", "pdb:jieba", t, on, 100)) == df[t], t
+
+
+def test_a_stem_is_matched_as_the_index_holds_it(kb_bm25):
+    """Stemming a stem can change it (agreed: agre, then agr); a token is counted and searched as it is held."""
+    with connect(kb_bm25) as conn:
+        cur = conn.cursor()
+        on = dt.date(2025, 6, 30)
+        tokens = sorted(
+            {t for s in fts.text_tokens(cur, "pdb:english", "en", ["Spreads narrow when depth rises."]) for t in s}
+        )
+        _, df = fts.doc_freq(cur, "paper_english", "pdb:english", on, tokens)
+        assert all(df[t] == 1 for t in tokens), df
+        for t in tokens:
+            assert len(fts.token_search(cur, "paper_english", "pdb:english", t, on, 100)) == df[t], t

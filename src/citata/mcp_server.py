@@ -14,7 +14,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
 from citata.db import connect
-from citata.service import NotFound, Service, Session
+from citata.service import InvalidArgument, NotFound, Service, Session
 
 FORMS = (
     "Citations look like KEY@YYYY-MM-DD#PATH (one provision of one version), KEY#PATH (the version in force "
@@ -41,7 +41,7 @@ def build(session: Session, conn) -> MCPServer:
     def call(fn, *a):
         try:
             return fn(*a)
-        except NotFound as e:
+        except (NotFound, InvalidArgument) as e:
             raise ToolError(str(e)) from e
 
     @server.tool(
@@ -62,6 +62,23 @@ def build(session: Session, conn) -> MCPServer:
         match: Literal["auto", "all", "any"] = "auto",
     ) -> dict:
         return call(svc.kb_search, query, corpus, filters, limit, match)
+
+    @server.tool(
+        description=(
+            "Follow a question to its next provision. Give the citations of provisions you have read and judged to "
+            "answer part of the question (seeds), and the question. Returns the seeds' words that are rare in the "
+            "corpus and sit in sentences sharing words with the question (terms, best first), and provisions in "
+            "force that hold those words, which you have not been given (each with the term and seed that found "
+            "it). Use it when an answer needs a second provision that shares words with the first but not with the "
+            "question: the penalty for a duty, a definition, an exception, a procedure the first one points to. "
+            "Nothing here judges relevance: read the hits and choose. exclude lists citations you have already "
+            "seen, so that new ones are returned."
+        )
+    )
+    def kb_expand(
+        seeds: list[str], question: str, limit: int = 10, terms: int = 20, exclude: list[str] | None = None
+    ) -> dict:
+        return call(svc.kb_expand, seeds, question, limit, terms, exclude)
 
     @server.tool(
         description=(

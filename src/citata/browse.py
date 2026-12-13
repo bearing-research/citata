@@ -3,7 +3,7 @@ included), provisions with the outline they sit in, the source file against its 
 versions' articles, links, and how a search cuts and matches a query.
 
 Read only. Every view is written to kb.access_log (action `browse`), and corpus read rules apply as everywhere
-else. Unlike the four tools it shows versions not yet confirmed, so it is offered only to the group named by
+else. Unlike the five tools it shows versions not yet confirmed, so it is offered only to the group named by
 CITATA_BROWSE_GROUP ('all' for everyone signed in); unset, browsing is off.
 
 The pages are in `citata.web`; this module only reads.
