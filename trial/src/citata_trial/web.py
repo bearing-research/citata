@@ -12,10 +12,12 @@ import time
 import zipfile
 from collections.abc import Iterator
 from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Annotated, Any
 from urllib.parse import urlsplit
 
+import psycopg
 from fastapi import Depends, FastAPI, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
@@ -65,16 +67,26 @@ def create_app(settings: Settings | None = None, model: Model | None = None) -> 
             return s.lang
         now = time.monotonic()
         if chosen["lang"] is None or now - chosen["at"] > LANG_TTL:
-            chosen["lang"], chosen["at"] = i18n.choose(s.lang, kb.languages()), now
+            try:
+                chosen["lang"] = i18n.choose(s.lang, kb.languages())
+            except psycopg.Error:  # the knowledge base unreachable: keep the last choice, try again after LANG_TTL
+                log.exception("cannot read the corpora's languages")
+                chosen["lang"] = chosen["lang"] or i18n.choose(s.lang, [])
+            chosen["at"] = now
         return chosen["lang"]
 
+    request_lang: ContextVar[str | None] = ContextVar("request_lang", default=None)
+
+    def current() -> str:
+        """This request's language, fixed when it arrived, so one page never comes out in two."""
+        return request_lang.get() or lang()
+
     def msg(key: str, **kw) -> str:
-        return i18n.text(lang(), key, **kw)
+        return i18n.text(current(), key, **kw)
 
     templates.env.globals["t"] = msg  # every page's wording
-    templates.env.globals["lang"] = lang
-    templates.env.globals["site"] = lambda name: s.site.get(name, lang())  # the deployment's wording
-    templates.env.globals["site_starters"] = s.site.starters
+    templates.env.globals["lang"] = current
+    templates.env.globals["site"] = lambda name: s.site.get(name, current())  # the deployment's wording
     templates.env.filters["local"] = lambda d: d.astimezone(TZ)  # a stored time in the testers' time zone
     tasks: set[asyncio.Task] = set()
     loop: list[asyncio.AbstractEventLoop] = []  # the app's event loop, set at start-up; answers run on it
@@ -105,6 +117,15 @@ def create_app(settings: Settings | None = None, model: Model | None = None) -> 
             if origin and urlsplit(origin).netloc != request.headers.get("host"):
                 return Response(msg("err.cross_site"), status_code=403)
         return await call_next(request)
+
+    @app.middleware("http")
+    async def with_language(request: Request, call_next):
+        """Choose the language once per request, off the event loop (it may read the corpora)."""
+        token = request_lang.set(await asyncio.to_thread(lang))
+        try:
+            return await call_next(request)
+        finally:
+            request_lang.reset(token)
 
     @app.exception_handler(SignInNeeded)
     def sign_in_needed(request: Request, exc: SignInNeeded):
@@ -221,6 +242,7 @@ def create_app(settings: Settings | None = None, model: Model | None = None) -> 
                 )
 
         try:
+            instructions = await asyncio.to_thread(lambda: s.site.get("instructions", lang()))  # lang() may query
             out = await agent.run(
                 s,
                 get_model(),
@@ -230,7 +252,7 @@ def create_app(settings: Settings | None = None, model: Model | None = None) -> 
                 prompt,
                 history,
                 on_step,
-                s.site.get("instructions", lang()),
+                instructions,
             )
         except asyncio.CancelledError:
             await asyncio.to_thread(write, store.fail_answer, answer_id, "cancelled")
