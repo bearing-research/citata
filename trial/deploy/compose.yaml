@@ -32,7 +32,13 @@ services:
       TRIAL_SITE: /etc/citata-trial/site.toml
     volumes:
       - objects:/objects
-      - ./site.toml:/etc/citata-trial/site.toml:ro  # the prompt and wording: copy site.example.toml
+      # the prompt and wording: copy site.example.toml; compose refuses to start without it
+      - type: bind
+        source: ./site.toml
+        target: /etc/citata-trial/site.toml
+        read_only: true
+        bind:
+          create_host_path: false
 
   caddy:
     image: caddy:2
