@@ -11,7 +11,7 @@ import logging
 import time
 import zipfile
 from collections.abc import Iterator
-from contextlib import asynccontextmanager
+from contextlib import ExitStack, asynccontextmanager
 from contextvars import ContextVar
 from decimal import Decimal
 from pathlib import Path
@@ -25,9 +25,8 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic_ai.models import Model
 
-from citata_trial import agent, auth, export, i18n, store
+from citata_trial import agent, auth, db, export, i18n, store
 from citata_trial.config import TZ, Settings, from_env
-from citata_trial.db import connect
 from citata_trial.kb import KB, NotFound
 
 log = logging.getLogger("citata_trial")
@@ -65,13 +64,25 @@ def meter(a: dict, msg) -> str:
     return msg("q.meter_sep").join(parts)
 
 
+HEALTH_TIMEOUT = 3  # seconds the health check waits to connect to a database
 LINK_COOKIE = "trial_link"  # a new invite code, on its way from the POST that made it to the admin page
 
 
 def create_app(settings: Settings | None = None, model: Model | None = None) -> FastAPI:
     """The app. Tests pass settings and a scripted model; in production both come from the environment."""
     s = settings or from_env()
-    kb = KB(s.kb_dsn)
+    trial_pool = db.pool(s.trial_dsn, s.db_pool, "trial")  # pages and polls
+    # running answers write their steps through a pool of their own, one connection per slot, so busy pages can
+    # never make an answer wait for a connection (and fail)
+    answer_pool = db.pool(s.trial_dsn, s.max_running, "trial-answers")
+    kb = KB(db.pool(s.kb_dsn, s.db_pool, "citata"))  # pages and searches
+    answer_kb = KB(db.pool(s.kb_dsn, s.max_running, "citata-answers"))  # running answers' quote checks, likewise
+    # answers running at once, all testers together: each holds a tool server process and model calls, so the
+    # rest wait here (status "running", shown as queued) rather than overload the machine or the model's limits
+    slots = asyncio.Semaphore(s.max_running)
+    queued: set[int] = set()  # answers waiting for a slot
+    closing = asyncio.Event()  # set when the app stops: answers still waiting for a slot are not started
+    saving: set[asyncio.Future] = set()  # finished answers being stored: the pools stay open until they are
     templates = Jinja2Templates(directory=HERE / "templates")
     chosen: dict[str, Any] = {"lang": None, "at": 0.0}
 
@@ -112,14 +123,25 @@ def create_app(settings: Settings | None = None, model: Model | None = None) -> 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         loop[:] = [asyncio.get_running_loop()]
-        with connect(s.trial_dsn) as conn:
-            n = store.fail_stale(conn)
-            if n:
-                log.warning("marked %d unfinished answers as failed", n)
-        yield
-        for t in tasks:
-            t.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
+        with ExitStack() as pools:
+            for p in (trial_pool, answer_pool, kb.pool, answer_kb.pool):
+                p.open()
+                pools.callback(p.close)  # closed last, after the answers below are marked
+            with trial_pool.connection() as conn:
+                n = store.fail_stale(conn)
+                if n:
+                    log.warning("marked %d unfinished answers as failed", n)
+            yield
+            # Stopping: answers already running get TRIAL_SHUTDOWN_GRACE seconds to finish (a restart for an update
+            # need not lose them; compose's stop_grace_period must be longer); waiting ones are not started.
+            closing.set()
+            if tasks:
+                log.info("waiting up to %.0f s for %d answers", s.shutdown_grace, len(tasks))
+                await asyncio.wait(set(tasks), timeout=s.shutdown_grace)
+            for t in tasks:
+                t.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            await asyncio.gather(*saving, return_exceptions=True)
 
     app = FastAPI(title="citata trial", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
     app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
@@ -135,7 +157,10 @@ def create_app(settings: Settings | None = None, model: Model | None = None) -> 
 
     @app.middleware("http")
     async def with_language(request: Request, call_next):
-        """Choose the language once per request, off the event loop (it may read the corpora)."""
+        """Choose the language once per request, off the event loop (it may read the corpora). Not for the health
+        check, which must not wait on a knowledge base that is down."""
+        if request.url.path == "/healthz":
+            return await call_next(request)
         token = request_lang.set(await asyncio.to_thread(lang))
         try:
             return await call_next(request)
@@ -155,7 +180,7 @@ def create_app(settings: Settings | None = None, model: Model | None = None) -> 
         return JSONResponse({"error": str(exc)}, status_code=404)
 
     def get_conn() -> Iterator[Any]:
-        with connect(s.trial_dsn) as conn:
+        with trial_pool.connection() as conn:
             yield conn
 
     Conn = Annotated[Any, Depends(get_conn)]
@@ -218,6 +243,20 @@ def create_app(settings: Settings | None = None, model: Model | None = None) -> 
     def robots():
         return Response("User-agent: *\nDisallow: /\n", media_type="text/plain")
 
+    @app.get("/healthz")
+    def healthz():
+        """For compose's health check: both databases answer. Each is tried on a connection of its own (not from the
+        pools, so a busy app is not reported as down). Caddy does not serve it outside, and uvicorn does not log it."""
+        down = []
+        for name, dsn in (("trial", s.trial_dsn), ("citata", s.kb_dsn)):
+            try:
+                with psycopg.connect(dsn, connect_timeout=HEALTH_TIMEOUT) as conn:
+                    conn.execute("SELECT 1")
+            except psycopg.Error as e:
+                log.warning("health check: the %s database does not answer: %s", name, type(e).__name__)
+                down.append(name)
+        return JSONResponse({"ok": not down, "down": down}, status_code=503 if down else 200)
+
     # --- home ----------------------------------------------------------------------------------------------------
 
     @app.get("/", response_class=HTMLResponse)
@@ -236,9 +275,26 @@ def create_app(settings: Settings | None = None, model: Model | None = None) -> 
 
     # --- 问答 -----------------------------------------------------------------------------------------------------
 
+    async def take_slot() -> bool:
+        """Wait for a slot to run an answer: True once one is taken, False if the app starts stopping first."""
+        got = asyncio.ensure_future(slots.acquire())
+        stop = asyncio.ensure_future(closing.wait())
+        try:
+            await asyncio.wait({got, stop}, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            stop.cancel()
+            if not got.done():
+                got.cancel()
+        if got.cancelled():
+            return False
+        if closing.is_set():  # both happened: give the slot back
+            slots.release()
+            return False
+        return True
+
     async def run_answer(question: dict, answer_id: int, person: str, prompt: str, history: list | None) -> None:
         def write(fn, *a):
-            with connect(s.trial_dsn) as c:
+            with answer_pool.connection() as c:
                 return fn(c, *a)
 
         async def on_step(step: dict) -> None:
@@ -261,18 +317,30 @@ def create_app(settings: Settings | None = None, model: Model | None = None) -> 
 
         try:
             instructions = await asyncio.to_thread(lambda: s.site.get("instructions", lang()))  # lang() may query
-            out = await agent.run(
-                s,
-                get_model(),
-                kb,
-                person,
-                question["as_of"],
-                prompt,
-                history,
-                on_step,
-                instructions,
-                on_usage,
-            )
+            queued.add(answer_id)
+            try:
+                started = await take_slot()
+            finally:
+                queued.discard(answer_id)
+            if not started:  # the app is stopping: this one never started
+                await asyncio.to_thread(write, store.fail_answer, answer_id, "app restarted")
+                return
+            try:
+                await asyncio.to_thread(write, store.start_answer, answer_id)
+                out = await agent.run(
+                    s,
+                    get_model(),
+                    answer_kb,
+                    person,
+                    question["as_of"],
+                    prompt,
+                    history,
+                    on_step,
+                    instructions,
+                    on_usage,
+                )
+            finally:
+                slots.release()
         except asyncio.CancelledError:
             await asyncio.to_thread(write, store.fail_answer, answer_id, "cancelled")
             raise
@@ -280,9 +348,15 @@ def create_app(settings: Settings | None = None, model: Model | None = None) -> 
             log.exception("answer %s failed", answer_id)
             await asyncio.to_thread(write, store.fail_answer, answer_id, f"{type(e).__name__}: {e}")
             return
-        await asyncio.to_thread(
-            write, store.finish_answer, answer_id, out["text"], out["citations"], out["messages"], out.get("usage")
+        # an answer that has finished is stored even if the app is stopping meanwhile (shielded from the cancel)
+        save = asyncio.ensure_future(
+            asyncio.to_thread(
+                write, store.finish_answer, answer_id, out["text"], out["citations"], out["messages"], out.get("usage")
+            )
         )
+        saving.add(save)
+        save.add_done_callback(saving.discard)
+        await asyncio.shield(save)
 
     def begin(question: dict, t: dict, prompt: str, conn) -> int:
         """A new running answer row, or the reason there cannot be one. Run in a worker thread (blocking)."""
@@ -331,7 +405,7 @@ def create_app(settings: Settings | None = None, model: Model | None = None) -> 
 
     @app.get("/a/{answer_id}/status")
     def answer_status(answer_id: int, t: Tester, conn: Conn):
-        return store.answer_status(conn, answer_id, t["tester_id"])
+        return store.answer_status(conn, answer_id, t["tester_id"]) | {"queued": answer_id in queued}
 
     # --- 搜条文 ---------------------------------------------------------------------------------------------------
 
@@ -383,6 +457,7 @@ def create_app(settings: Settings | None = None, model: Model | None = None) -> 
             outcomes=store.OUTCOMES,
             left=max(0, s.daily_limit - store.asked_today(conn, t["tester_id"])),
             rate_id=rate,
+            queued=queued,
         )
 
     @app.post("/judge")

@@ -1,10 +1,13 @@
+import logging
 import re
 from dataclasses import replace
 from pathlib import Path
 
 import pytest
+from fastapi.testclient import TestClient
 
 from citata_trial import auth, i18n, store
+from citata_trial.web import create_app
 
 
 def test_invite_works_once(settings, trial_conn, signed_in):
@@ -123,3 +126,27 @@ def test_pages_in_english(settings, signed_in):
 def test_pages_in_chinese_for_a_chinese_knowledge_base(signed_in):
     home = signed_in().get("/").text  # auto, and the test knowledge base is Chinese only
     assert 'lang="zh-CN"' in home and "问答" in home
+
+
+def test_health_check_needs_no_sign_in(settings):
+    with TestClient(create_app(settings)) as c:
+        r = c.get("/healthz")
+    assert r.status_code == 200 and r.json() == {"ok": True, "down": []}
+
+
+def test_health_check_reports_a_database_down(settings):
+    bad = replace(settings, kb_dsn="postgresql://nobody@127.0.0.1:1/none", lang="zh")
+    with TestClient(create_app(bad)) as c:
+        r = c.get("/healthz")
+    assert r.status_code == 503 and r.json() == {"ok": False, "down": ["citata"]}
+
+
+def test_health_checks_stay_out_of_the_access_log():
+    from citata_trial.cli import NotHealth
+
+    def record(path: str) -> logging.LogRecord:
+        args = ("127.0.0.1:5000", "GET", path, "1.1", 200)
+        return logging.LogRecord("uvicorn.access", logging.INFO, "", 0, '%s - "%s %s HTTP/%s" %d', args, None)
+
+    f = NotHealth()
+    assert not f.filter(record("/healthz")) and f.filter(record("/q/1"))

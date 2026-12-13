@@ -1,10 +1,19 @@
 # One VM: PostgreSQL 18 with ParadeDB (the citata database and the trial database), the app, and Caddy for HTTPS.
 # Secrets come from deploy/.env (copy .env.example; git ignores .env).
 name: citata-trial
+
+# every container's log rotates: at most 5 files of 10 MB each (docker compose logs reads them)
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: "5"
+
 services:
   db:
     image: paradedb/paradedb:0.27.2-pg18
     restart: unless-stopped
+    logging: *logging
     environment:
       POSTGRES_USER: citata
       POSTGRES_PASSWORD: ${PGPASSWORD:?set PGPASSWORD in deploy/.env}
@@ -21,6 +30,17 @@ services:
       context: ../..
       dockerfile: trial/deploy/Dockerfile
     restart: unless-stopped
+    # uvicorn's 10 s to close requests plus TRIAL_SHUTDOWN_GRACE (60 s) and some slack, so a restart lets running
+    # answers finish; raise TRIAL_STOP_GRACE with TRIAL_SHUTDOWN_GRACE
+    stop_grace_period: ${TRIAL_STOP_GRACE:-80s}
+    logging: *logging
+    # both databases answer (/healthz); docker ps shows it, and `restart` does not act on it
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/healthz', timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      start_period: 30s
+      retries: 3
     depends_on:
       db:
         condition: service_healthy
@@ -40,9 +60,31 @@ services:
         bind:
           create_host_path: false
 
+  # nightly dumps of both databases and the object store into ./backups on the VM (backup.sh); copy that directory
+  # off the VM yourself
+  backup:
+    image: paradedb/paradedb:0.27.2-pg18
+    restart: unless-stopped
+    logging: *logging
+    depends_on:
+      db:
+        condition: service_healthy
+    entrypoint: ["/bin/sh", "/backup.sh"]
+    user: "0"  # writes ./backups, which Docker creates as root on first start
+    environment:
+      PGPASSWORD: ${PGPASSWORD}
+      TZ: ${TRIAL_TZ:-Asia/Shanghai}
+      BACKUP_AT: ${BACKUP_AT:-03:00}
+      BACKUP_KEEP: ${BACKUP_KEEP:-14}
+    volumes:
+      - ./backup.sh:/backup.sh:ro
+      - ./backups:/backups
+      - objects:/objects:ro
+
   caddy:
     image: caddy:2
     restart: unless-stopped
+    logging: *logging
     depends_on: [app]
     environment:
       TRIAL_DOMAIN: ${TRIAL_DOMAIN:?set TRIAL_DOMAIN in deploy/.env}

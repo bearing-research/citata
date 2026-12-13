@@ -41,8 +41,8 @@
     <div class="bubble" {% if loop.last %}id="latest"{% endif %}>{{ a.prompt }}</div>
     {% if a.status == 'running' %}
       <div class="card" data-poll="{{ a.answer_id }}">
-        <p style="margin:0"><span class="spin" aria-hidden="true"></span>{{ t('q.running') }}</p>
-        <p class="quiet meter" style="margin:0" data-elapsed="{{ a.elapsed }}" aria-live="off">{{ meter(a) }}</p>
+        <p style="margin:0"><span class="spin" aria-hidden="true"></span><span class="state">{{ t('q.queued') if a.answer_id in queued else t('q.running') }}</span></p>
+        <p class="quiet meter" style="margin:0" data-elapsed="{{ a.elapsed }}"{% if a.answer_id in queued %} data-queued{% endif %} aria-live="off">{{ meter(a) }}</p>
         <ul class="steps"></ul>
       </div>
     {% elif a.status == 'failed' %}

@@ -7,19 +7,23 @@ import datetime as dt
 from collections.abc import Generator
 from contextlib import contextmanager
 
-from citata.db import connect
 from citata.service import NotFound, Service, Session
+from psycopg_pool import ConnectionPool
 
 __all__ = ["KB", "NotFound"]
 
+LANGUAGES_TIMEOUT = 2.0  # seconds the language lookup waits for a connection
+
 
 class KB:
-    def __init__(self, dsn: str):
-        self.dsn = dsn
+    """citata's Service over a pool of connections to its database (the app opens and closes the pool)."""
+
+    def __init__(self, pool: ConnectionPool):
+        self.pool = pool
 
     @contextmanager
-    def service(self, person: str, as_of: dt.date) -> Generator[Service]:
-        with connect(self.dsn) as conn:
+    def service(self, person: str, as_of: dt.date, timeout: float | None = None) -> Generator[Service]:
+        with self.pool.connection(timeout=timeout) as conn:
             yield Service(conn, Session(person=person, as_of=as_of))
 
     def search(self, person: str, as_of: dt.date, query: str, limit: int = 10) -> dict:
@@ -33,7 +37,8 @@ class KB:
 
     def languages(self) -> list[str]:
         """The languages of the corpora everyone may read (no group), for choosing the app's language."""
-        with self.service("trial-app", dt.date.today()) as svc:
+        # asked on the way into any page: when citata is down, give up soon, not after the pool's full wait
+        with self.service("trial-app", dt.date.today(), LANGUAGES_TIMEOUT) as svc:
             return [c["language"] for c in svc.corpora()]
 
     def contents(self, person: str, as_of: dt.date) -> dict:

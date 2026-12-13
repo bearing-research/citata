@@ -97,6 +97,17 @@ def trial_conn(settings) -> Iterator[psycopg.Connection]:
         yield conn
 
 
+class Client(TestClient):
+    """A TestClient that a test may close itself (to stop the app) before the fixture does."""
+
+    closed = False
+
+    def __exit__(self, *exc) -> None:
+        if not self.closed:
+            self.closed = True
+            super().__exit__(*exc)
+
+
 @pytest.fixture
 def signed_in(settings, trial_conn) -> Iterator[Callable[..., TestClient]]:
     """signed_in(model=None, name='张三', admin=False, settings=None): a TestClient signed in as a new tester (on other
@@ -109,7 +120,7 @@ def signed_in(settings, trial_conn) -> Iterator[Callable[..., TestClient]]:
     ) -> TestClient:
         t = auth.add_tester(trial_conn, name, admin)
         code = auth.invite(trial_conn, t["tester_id"])
-        client = TestClient(create_app(settings or base, model))
+        client = Client(create_app(settings or base, model))
         client.__enter__()
         clients.append(client)
         r = client.post(f"/invite/{code}", follow_redirects=False)

@@ -7,5 +7,7 @@
 		Referrer-Policy same-origin
 		X-Robots-Tag "noindex, nofollow"
 	}
+	# the health check is for compose inside; outside, check the site itself (e.g. /robots.txt)
+	respond /healthz 404
 	reverse_proxy app:8000
 }

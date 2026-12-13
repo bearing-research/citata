@@ -92,6 +92,8 @@ CREATE TABLE IF NOT EXISTS trial.miss (
 -- What the answer's model calls used so far ({requests, input_tokens, output_tokens, cost}; cost in USD as text, absent
 -- when unknown), kept up to date while the answer runs. Added after the first deployments, hence ALTER.
 ALTER TABLE trial.answer ADD COLUMN IF NOT EXISTS usage jsonb;
+-- When the answer got its turn (answers beyond TRIAL_MAX_RUNNING wait first); its time is counted from here.
+ALTER TABLE trial.answer ADD COLUMN IF NOT EXISTS started_at timestamptz;
 
 CREATE INDEX IF NOT EXISTS question_tester ON trial.question (tester_id, created_at);
 CREATE INDEX IF NOT EXISTS answer_question ON trial.answer (question_id);

@@ -9,3 +9,6 @@ trial/tests
 objects
 sources/out
 trial/export
+trial/deploy/backups
+trial/deploy/site.toml
+**/*.dump

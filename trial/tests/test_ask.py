@@ -1,8 +1,10 @@
 """问答 end to end: a scripted model drives citata's real MCP server (a subprocess) and the app checks quotes."""
 
+import asyncio
 import datetime as dt
 import json
 import re
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import replace
@@ -496,3 +498,82 @@ def test_a_provision_read_as_context_counts_as_read():
     )
     other = ToolReturnPart("kb_search", {"citation": "A@2024-01-01#第六条"}, tool_call_id="2")
     assert agent.read_citations([ModelRequest(parts=[ret, other])]) == {"A@2024-01-01#第四条", "A@2024-01-01#第五条"}
+
+
+def test_answers_beyond_the_cap_wait_their_turn(settings, signed_in, trial_conn):
+    gate = {"open": False}
+    base = script()
+
+    async def slow(messages, info):
+        while not gate["open"]:
+            await asyncio.sleep(0.05)
+        return base(messages, info)
+
+    c = signed_in(FunctionModel(slow, model_name="scripted"), settings=replace(settings, max_running=1))
+    q1, q2 = ask(c), ask(c, "另一个问题")
+    aid = int(re.search(r'data-poll="(\d+)"', c.get(f"/q/{q2}").text).group(1))
+    end = time.monotonic() + 30
+    while not c.get(f"/a/{aid}/status").json()["queued"]:  # the second has reached the queue
+        assert time.monotonic() < end, "the second answer never queued"
+        time.sleep(0.1)
+    first, second = (c.get(f"/q/{q}").text for q in (q1, q2))
+    assert "正在查找条文" in first and "前面还有别人的问题在回答" in second
+    assert "data-queued" in second and c.get(f"/a/{aid}/status").json()["elapsed"] == 0  # no clock while it waits
+    gate["open"] = True
+    for q in (q1, q2):
+        assert "原文核对一致" in wait(c, q)
+    # the second answer's time counts from its turn, not from when it was asked
+    row = trial_conn.execute(
+        "SELECT started_at > created_at AS waited FROM trial.answer WHERE answer_id = %s", (aid,)
+    ).fetchone()
+    assert row["waited"]
+
+
+def test_pool_and_cap_settings(monkeypatch):
+    monkeypatch.setenv("TRIAL_MAX_RUNNING", "2")
+    monkeypatch.setenv("TRIAL_DB_POOL", "3")
+    s = config.from_env()
+    assert (s.max_running, s.db_pool) == (2, 3)
+    monkeypatch.setenv("TRIAL_MAX_RUNNING", "0")
+    with pytest.raises(ConfigError):
+        config.from_env()
+    monkeypatch.setenv("TRIAL_MAX_RUNNING", "2")
+    for bad in ("60s", "-1", "inf", "nan"):
+        monkeypatch.setenv("TRIAL_SHUTDOWN_GRACE", bad)
+        with pytest.raises(ConfigError):
+            config.from_env()
+
+
+@pytest.mark.parametrize(("grace", "finished"), [(30.0, True), (0.3, False)])
+def test_stopping_the_app_lets_running_answers_finish(settings, signed_in, trial_conn, grace, finished):
+    gate = {"open": False}
+    base = script()
+
+    async def slow(messages, info):
+        while not gate["open"]:
+            await asyncio.sleep(0.05)
+        return base(messages, info)
+
+    s = replace(settings, max_running=1, shutdown_grace=grace)
+    c = signed_in(FunctionModel(slow, model_name="scripted"), settings=s)
+    q1, q2 = ask(c), ask(c, "另一个问题")
+    a2 = int(re.search(r'data-poll="(\d+)"', c.get(f"/q/{q2}").text).group(1))
+    end = time.monotonic() + 30
+    while not c.get(f"/a/{a2}/status").json()["queued"]:
+        assert time.monotonic() < end
+        time.sleep(0.1)
+    timer = threading.Timer(1.0, lambda: gate.update(open=True))
+    timer.start()
+    try:
+        c.__exit__(None, None, None)  # the app stops while q1 runs and q2 waits (the fixture then leaves it closed)
+    finally:
+        timer.cancel()
+        timer.join()
+    rows = trial_conn.execute(
+        "SELECT q.question_id, a.status, a.error FROM trial.answer a JOIN trial.question q USING (question_id)"
+        " WHERE q.question_id IN (%s, %s) ORDER BY a.answer_id",
+        (q1, q2),
+    ).fetchall()
+    assert rows[0]["status"] == ("done" if finished else "failed")
+    # the waiting one never starts: it is refused as soon as the app starts stopping, not when a slot frees
+    assert rows[1]["status"] == "failed" and rows[1]["error"] == "app restarted"
