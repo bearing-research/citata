@@ -27,10 +27,16 @@ Health: the app's `/healthz` answers 200 when both databases answer and 503 othe
 `https://<TRIAL_DOMAIN>/robots.txt`. Logs: `docker compose logs app`; each container's log is kept to five files of
 10 MB.
 
-Backups: the judgements are the only data that cannot be rebuilt.
+Backups: the `backup` service dumps both databases every night (`BACKUP_AT`, default 03:00 in `TRIAL_TZ`) into
+`trial/deploy/backups/` on the VM and keeps `BACKUP_KEEP_DAYS` (default 14) days of them. The judgements in `trial`
+are the only data that cannot be rebuilt. A dump on the VM's own disk is lost with the VM: copy the directory
+elsewhere (rsync or rclone from another machine, on a schedule). `docker compose run --rm backup now` makes one at
+once. To restore the trial database:
 
 ```
-docker compose exec db pg_dump -U citata -Fc trial > trial-$(date +%F).dump
+docker compose stop app
+docker compose exec -T db pg_restore -U citata -d trial --clean --if-exists < backups/trial-<stamp>.dump
+docker compose start app
 ```
 
 Updating: `git pull`, `docker compose build app && docker compose up -d app`, then
