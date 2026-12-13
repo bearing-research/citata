@@ -23,6 +23,7 @@ from fastapi import Depends, FastAPI, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from psycopg_pool import PoolTimeout
 from pydantic_ai.models import Model
 
 from citata_trial import agent, auth, db, export, i18n, store
@@ -64,6 +65,7 @@ def meter(a: dict, msg) -> str:
     return msg("q.meter_sep").join(parts)
 
 
+HEALTH_TIMEOUT = 3.0  # seconds the health check waits for a database connection
 LINK_COOKIE = "trial_link"  # a new invite code, on its way from the POST that made it to the admin page
 
 
@@ -237,6 +239,20 @@ def create_app(settings: Settings | None = None, model: Model | None = None) -> 
     @app.get("/robots.txt")
     def robots():
         return Response("User-agent: *\nDisallow: /\n", media_type="text/plain")
+
+    @app.get("/healthz")
+    def healthz():
+        """For a health check or an uptime monitor: both databases answer. No sign-in, nothing logged, nothing
+        about the deployment in the reply."""
+        down = []
+        for name, p in (("trial", trial_pool), ("citata", kb.pool)):
+            try:
+                with p.connection(timeout=HEALTH_TIMEOUT) as conn:
+                    conn.execute("SELECT 1")
+            except (psycopg.Error, PoolTimeout):
+                log.exception("health check: the %s database does not answer", name)
+                down.append(name)
+        return JSONResponse({"ok": not down, "down": down}, status_code=503 if down else 200)
 
     # --- home ----------------------------------------------------------------------------------------------------
 
