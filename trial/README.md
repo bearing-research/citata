@@ -14,10 +14,11 @@ The pages are in Chinese when every corpus testers can read is Chinese, and in E
   set, else Pydantic AI's price list, genai-prices; not shown when neither knows the model).
 - **搜条文**: the tester searches citata directly (no model) and marks each hit 能回答 / 部分相关 / 不相关.
 - **收录** (`/kb`): the documents in force, by corpus, with a filter box (citata's `Service.contents`).
-- **Feedback**: one panel at the end of the question: in 问答 the latest answer's rating 对 / 部分对 / 错 and the
-  right answer, in 搜条文 找到了 / 找到一部分 / 没找到 and a comment, and in both where the answer is
+- **Feedback**: one panel at the end of the question, hidden while an answer runs: in 问答 an answer's rating
+  对 / 部分对 / 错 and the right answer (the latest answer; an earlier one through its 评价这个回答 link), in 搜条文
+  找到了 / 找到一部分 / 没找到 and a comment, and in both, with a button of its own, where the answer is
   (`会计法第二十三条`), which citata's citation parser resolves. In 问答 the tester's own search (自己搜一搜) is
-  folded away above it.
+  folded away below it.
 - **Export** (`/admin/export.zip` or `citata-trial export DIR`): `questions.tsv` and `gold.tsv` in the format of
   the search-eval scorer, plus `judgments.tsv`, `misses.tsv` and `answers.tsv`. Testers appear by code (`t01`),
   never by name. A person reviews conflicts before anything becomes gold.

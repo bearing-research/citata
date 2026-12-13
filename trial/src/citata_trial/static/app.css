@@ -51,3 +51,5 @@ table{border-collapse:collapse;width:100%;font-size:14px}td,th{padding:6px 4px;b
 .contents li{display:flex;flex-direction:column;gap:2px;padding:8px 0;border-bottom:1px solid #E2E0D8}
 .contents li[hidden]{display:none}
 details summary{cursor:pointer;padding:6px 0}
+#own section.card{margin-top:8px}
+#own>summary{cursor:pointer}

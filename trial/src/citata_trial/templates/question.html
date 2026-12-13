@@ -30,7 +30,10 @@
   </form>
 {% endmacro %}
 {% block body %}
-{% set done = answers|selectattr('status', 'equalto', 'done')|list %}{% set rated = done[-1] if done else none %}
+{% set done = answers|selectattr('status', 'equalto', 'done')|list %}
+{% set chosen = done|selectattr('answer_id', 'equalto', rate_id)|list %}
+{% set rated = chosen[0] if chosen else (done[-1] if done else none) %}
+{% set running = answers and answers[-1].status == 'running' %}
 <main>
   <p class="quiet" style="margin:0"><a href="/?mode={{ q.mode }}">{{ t('q.new') }}</a> · {{ t('mode.ask') if q.mode == 'ask' else t('mode.search') }} · {{ t('q.as_of', d=q.as_of) }}</p>
 
@@ -44,13 +47,13 @@
       </div>
     {% elif a.status == 'failed' %}
       <p class="err">{{ t('q.failed') }}</p>
-      <p class="quiet meter" style="margin:0">{{ meter(a) }}</p>
+      {% if meter(a) %}<p class="quiet meter" style="margin:0">{{ meter(a) }}</p>{% endif %}
     {% else %}
       <article class="card answer" id="a{{ a.answer_id }}">
         <p class="body">{{ a.text }}</p>
         <p class="quiet" style="margin:0">{{ t('q.model', m=a.model) }}</p>
         <p class="quiet meter" style="margin:0">{{ meter(a) }}</p>
-        {% if a.rating and a.answer_id != rated.answer_id %}<p class="quiet" style="margin:0">{{ t('q.rated', r=t('rating.' ~ a.rating)) }}</p>{% endif %}
+        {% if a.answer_id != rated.answer_id %}<p class="quiet" style="margin:0">{% if a.rating %}{{ t('q.rated', r=t('rating.' ~ a.rating)) }} {% endif %}{% if not running %}<a href="?rate={{ a.answer_id }}#feedback">{{ t('q.rate_this') }}</a>{% endif %}</p>{% endif %}
       </article>
       {% for c in a.citations %}
         <section class="card">
@@ -93,21 +96,18 @@
   {% if q.mode == 'search' %}
     <div class="bubble">{{ q.text }}</div>
     {{ searches() }}
-  {% else %}
-    {# 问答: searching oneself is a side step, folded away until used #}
-    <details class="card" id="own" {% if queries %}open{% endif %}>
-      <summary>{{ t('q.own') }}</summary>
-      {{ searches() }}
-    </details>
   {% endif %}
 
+  {% if not running %}{# hidden while an answer runs: the page reloads when it ends, and would drop what was typed #}
     <section class="card" id="feedback">
       <h3 style="font-weight:500">
         {% if q.mode == 'ask' %}{{ t('q.rate') if rated else t('q.where') }}{% if rated.rating %}<span class="quiet">{{ t('q.rated', r=t('rating.' ~ rated.rating)) }}</span>{% endif %}
         {% else %}{{ t('q.finish') }}{% if q.outcome %}<span class="quiet">{{ t('q.finished', o=t('outcome.' ~ q.outcome)) }}</span>{% endif %}{% endif %}
       </h3>
-      <form id="fb" method="post" action="/q/{{ q.question_id }}/feedback">
-        {% if q.mode == 'ask' %}{% if rated %}
+      {% if q.mode == 'ask' and rated and answers|length > 1 %}<p class="quiet" style="margin:0">{{ t('q.rating_of', p=rated.prompt) }}</p>{% endif %}
+      {% if q.mode == 'search' or rated %}
+      <form method="post" action="/q/{{ q.question_id }}/feedback">
+        {% if q.mode == 'ask' %}
           <input type="hidden" name="answer_id" value="{{ rated.answer_id }}">
           <div class="row" style="flex-wrap:wrap" role="radiogroup" aria-label="{{ t('q.rate_group') }}">
             {% for l in ratings %}
@@ -116,7 +116,7 @@
           </div>
           <label class="quiet" for="correction">{{ t('q.correction') }}</label>
           <textarea id="correction" name="correction" rows="2" maxlength="2000">{{ rated.correction or '' }}</textarea>
-        {% endif %}{% else %}
+        {% else %}
           <div class="row" style="flex-wrap:wrap">
             {% for l in outcomes %}
               <label class="row" style="gap:4px;min-height:44px"><input type="radio" name="outcome" value="{{ l }}" {% if q.outcome == l %}checked{% endif %}>{{ t('outcome.' ~ l) }}</label>
@@ -125,8 +125,11 @@
           <label class="quiet" for="comment">{{ t('q.comment') }}</label>
           <textarea id="comment" name="comment" rows="2" maxlength="2000" placeholder="{{ t('q.comment_ph') }}">{{ q.comment or '' }}</textarea>
         {% endif %}
-        {% if q.mode == 'search' or rated %}<label class="quiet" for="where">{{ t('q.where') }}</label>{% endif %}
+        <button class="primary">{{ t('q.submit_rating') if q.mode == 'ask' else t('q.next') }}</button>
       </form>
+      {% endif %}
+      {# where the answer is: its own small form, so a note never resubmits the rating or finishes the question #}
+      <label class="{{ 'quiet' if q.mode == 'search' or rated else 'sr' }}" for="where" style="margin-top:8px">{{ t('q.where') }}</label>
       {% for m in misses %}
         <div class="row" style="justify-content:space-between">
           <span>{{ m.text }} {% if m.citation %}<span class="ok">→ {{ m.citation }}</span>{% else %}<span class="quiet">{{ t('q.miss_raw') }}</span>{% endif %}</span>
@@ -134,8 +137,19 @@
         </div>
         {% if m.citation %}<details data-ref="{{ m.citation }}"><summary>{{ t('q.check_miss') }}</summary><div class="full"></div></details>{% endif %}
       {% endfor %}
-      <input id="where" form="fb" name="where" type="text" maxlength="200" placeholder="{{ site('where_placeholder') }}">
-      <button form="fb" class="primary">{{ t('q.submit_rating') if q.mode == 'ask' else t('q.next') }}</button>
+      <form method="post" action="/q/{{ q.question_id }}/feedback" class="row">
+        <input id="where" name="where" type="text" required maxlength="200" placeholder="{{ site('where_placeholder') }}">
+        <button class="secondary">{{ t('q.note') }}</button>
+      </form>
     </section>
+  {% endif %}
+
+  {% if q.mode == 'ask' %}
+    {# 问答: searching oneself is a side step, folded away below the feedback until used #}
+    <details class="card" id="own" {% if queries %}open{% endif %}>
+      <summary>{{ t('q.own') }}</summary>
+      {{ searches() }}
+    </details>
+  {% endif %}
 </main>
 {% endblock %}

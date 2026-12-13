@@ -54,7 +54,8 @@ def clean(text: str) -> str:
 
 def meter(a: dict, msg) -> str:
     """An answer's time, model calls, tokens and cost on one line (the same as app.js shows while it runs)."""
-    parts = [msg("q.meter_time", s=f"{a.get('elapsed') or 0:.0f}")]
+    # a failed answer's time may span an app restart, so it is left out
+    parts = [] if a.get("status") == "failed" else [msg("q.meter_time", s=f"{a.get('elapsed') or 0:.0f}")]
     u = a.get("usage") or {}
     if u:
         parts.append(msg("q.meter_calls", n=u.get("requests", 0)))
@@ -364,7 +365,9 @@ def create_app(settings: Settings | None = None, model: Model | None = None) -> 
     # --- the question page --------------------------------------------------------------------------------------
 
     @app.get("/q/{question_id}", response_class=HTMLResponse)
-    def question_page(request: Request, question_id: int, t: Tester, conn: Conn):
+    def question_page(request: Request, question_id: int, t: Tester, conn: Conn, rate: int | None = None):
+        """The question with its answers or searches and the feedback panel (rate: the answer the panel rates, by
+        default the latest finished one)."""
         q = store.question(conn, question_id, t["tester_id"])
         return page(
             request,
@@ -379,6 +382,7 @@ def create_app(settings: Settings | None = None, model: Model | None = None) -> 
             ratings=store.RATINGS,
             outcomes=store.OUTCOMES,
             left=max(0, s.daily_limit - store.asked_today(conn, t["tester_id"])),
+            rate_id=rate,
         )
 
     @app.post("/judge")
@@ -413,32 +417,30 @@ def create_app(settings: Settings | None = None, model: Model | None = None) -> 
         t: Tester,
         conn: Conn,
         answer_id: Annotated[int | None, Form()] = None,
-        rating: Annotated[str | None, Form()] = None,
-        correction: Annotated[str | None, Form(max_length=2000)] = None,
+        rating: Annotated[str, Form()] = "",
+        correction: Annotated[str, Form(max_length=2000)] = "",
         outcome: Annotated[str, Form()] = "",
         comment: Annotated[str, Form(max_length=2000)] = "",
         where: Annotated[str, Form(max_length=200)] = "",
     ):
-        """The one feedback panel: in 问答 a rating of the latest answer and the right answer, in 搜条文 how the search
-        went and a comment; in both, where the answer is (a note, resolved by citata where it can be). A note sent
-        alone is only noted: it neither finishes a 搜条文 question nor touches an answer's rating."""
+        """The one feedback panel. Its rating form: in 问答 an answer's rating and the right answer (answer_id, rating,
+        correction, which replace what was stored), in 搜条文 how the search went and a comment (outcome, comment),
+        which finishes the question. Its note form: where the answer is (where alone), resolved by citata where it
+        can be; a note neither finishes a question nor touches a rating."""
         q = store.question(conn, question_id, t["tester_id"])
-        note_only = bool(where.strip())
+        note_only = bool(where.strip()) and answer_id is None and not (rating or outcome or comment.strip())
         with conn.transaction():
-            if q["mode"] == "ask":
-                if answer_id is not None and (rating is not None or correction is not None):
-                    note_only = False
-                    # the answer must be this question's: rate() checks the tester, this the question
-                    if store.rate(conn, answer_id, t["tester_id"], rating or None, correction or "") != question_id:
-                        raise store.Refused("that answer is not this question's")
-            elif outcome or comment.strip() or not where.strip():
-                note_only = False
+            if q["mode"] == "ask" and answer_id is not None:
+                # the answer must be this question's: rate() checks the tester, this the question
+                if store.rate(conn, answer_id, t["tester_id"], rating or None, correction) != question_id:
+                    raise store.Refused("that answer is not this question's")
+            elif q["mode"] == "search" and not note_only:
                 store.finish(conn, question_id, t["tester_id"], outcome or None, comment)
             if where.strip():
                 add_miss(conn, t, question_id, clean(where))
         if q["mode"] == "search" and not note_only:
             return RedirectResponse("/?mode=search&done=1", status_code=303)
-        return back(question_id, "#feedback")
+        return back(question_id, f"?rate={answer_id}#feedback" if answer_id is not None else "#feedback")
 
     @app.get("/provision", response_class=HTMLResponse)
     def provision(request: Request, ref: str, t: Tester, conn: Conn, on: dt.date | None = None):

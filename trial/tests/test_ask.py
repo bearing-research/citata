@@ -15,6 +15,7 @@ from pydantic_ai.messages import (
     ModelResponse,
     ToolCallPart,
     ToolReturnPart,
+    UserPromptPart,
 )
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
@@ -51,6 +52,21 @@ def script(quote: str = QUOTE, ref: str | None = None) -> Callable[[list[ModelMe
         return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, out)])
 
     return fn
+
+
+def per_prompt(fn: Callable[[list[ModelMessage], AgentInfo], ModelResponse]) -> FunctionModel:
+    """A scripted model that starts its script again at each new prompt (a follow-up), seeing only that turn."""
+
+    def turn(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        start = max(
+            i for i, m in enumerate(messages) if any(isinstance(p, UserPromptPart) for p in getattr(m, "parts", []))
+        )
+        # the prompt can share its request with the earlier turn's last tool return, which is not this turn's
+        first = messages[start]
+        own = replace(first, parts=[p for p in first.parts if not isinstance(p, ToolReturnPart)])
+        return fn([own, *messages[start + 1 :]], info)
+
+    return FunctionModel(turn, model_name="scripted")
 
 
 def scripted(quote: str = QUOTE, ref: str | None = None) -> FunctionModel:
@@ -93,7 +109,7 @@ def test_answer_with_checked_citation(signed_in, grab):
 
 
 def test_one_feedback_panel_and_own_search_folded(signed_in, grab):
-    c = signed_in(scripted())
+    c = signed_in(per_prompt(script()))
     qid = ask(c)
     page = wait(c, qid)
     assert page.count('id="feedback"') == 1 and page.count("这个回答对吗？") == 1
@@ -109,6 +125,16 @@ def test_one_feedback_panel_and_own_search_folded(signed_in, grab):
     assert "已评价：错" in page and "DAM@2024-01-01#第五条" in page
     page = c.post(f"/q/{qid}/search", data={"text": "档案"}).text
     assert '<details class="card" id="own" open>' in page
+    assert page.index('id="feedback"') < page.index('id="own"')  # own search below the panel
+    # an earlier answer can be rated through the same panel
+    first = int(re.findall(r'id="a(\d+)"', page)[0])
+    assert f'href="?rate={first}#feedback"' in page and "评价这个回答" in page
+    page = c.get(f"/q/{qid}?rate={first}").text
+    assert f'name="answer_id" value="{first}"' in page and "评价的是：档案多久要移交？" in page
+    r = c.post(f"/q/{qid}/feedback", data={"answer_id": first, "rating": "partial"}, follow_redirects=False)
+    assert r.headers["location"] == f"/q/{qid}?rate={first}#feedback"
+    page = c.get(f"/q/{qid}").text
+    assert f'name="answer_id" value="{last}"' in page and "已评价：部分对" in page and "已评价：错" in page
 
 
 def test_feedback_refuses_another_questions_answer(signed_in, grab):
@@ -213,7 +239,7 @@ def test_failure_ends_the_answer_only(signed_in):
     c = signed_in(FunctionModel(boom, model_name="scripted"))
     qid = ask(c)
     page = wait(c, qid)
-    assert "这次没有答出来" in page
+    assert "这次没有答出来" in page and "用时" not in page  # a failed answer's time may span a restart
     # with no answer to rate, the panel still takes a note of where the answer is
     assert 'id="feedback"' in page and 'name="answer_id"' not in page and 'name="rating"' not in page
     c.post(f"/q/{qid}/feedback", data={"where": "《示例档案管理办法》第四条"})
@@ -225,8 +251,11 @@ def test_a_note_alone_keeps_the_rating(signed_in, grab):
     qid = ask(c)
     aid = int(grab(r'id="a(\d+)"', wait(c, qid)))
     c.post(f"/q/{qid}/feedback", data={"answer_id": aid, "rating": "right", "correction": "对"})
-    c.post(f"/q/{qid}/feedback", data={"answer_id": aid, "where": "第五条"})
-    assert "已评价：对" in c.get(f"/q/{qid}").text
+    c.post(f"/q/{qid}/feedback", data={"where": "第五条"})
+    page = c.get(f"/q/{qid}").text
+    assert "已评价：对" in page and ">对</textarea>" in page
+    # the note has a form of its own, so noting never resubmits the rating
+    assert '<input id="where" name="where" type="text" required' in page and page.count('name="where"') == 1
 
 
 def test_daily_limit(settings, signed_in):
