@@ -42,7 +42,9 @@ if (poll) {
     const a = await r.json();
     list.replaceChildren(...a.steps.map((s) => {
       const li = document.createElement("li");
-      li.textContent = s.tool === "kb_search" ? fill(M.step_search, { q: s.query, n: (s.hits || []).length })
+      const n = (s.hits || []).length;
+      li.textContent = s.tool === "kb_search" ? fill(M.step_search, { q: s.query, n })
+        : s.tool === "kb_expand" ? fill(M.step_expand, { r: (s.seeds || []).join(M.sep), n })
         : fill(M.step_read, { r: s.ref || s.tool }) + (s.error ? M.step_none : "");
       return li;
     }));

@@ -271,3 +271,21 @@ def test_one_answer_at_a_time_per_question(trial_conn):
         store.new_answer_within(trial_conn, t["tester_id"], qid, "那电子档案呢？", "scripted", 5)
     store.fail_answer(trial_conn, first, "test")
     assert store.new_answer_within(trial_conn, t["tester_id"], qid, "那电子档案呢？", "scripted", 5) is not None
+
+
+def test_a_follow_on_search_shows_in_the_steps(signed_in):
+    base = script()
+
+    def fn(messages, info):
+        done = returns(messages)
+        if len(done) == 2:  # searched and read: follow on from what was read, then answer as usual
+            seed = as_dict(done[-1].content)["citation"]
+            return ModelResponse(parts=[ToolCallPart("kb_expand", {"seeds": [seed], "question": "档案多久要移交？"})])
+        if len(done) == 3:
+            return base(messages[:-2], info)
+        return base(messages, info)
+
+    c = signed_in(FunctionModel(fn, model_name="scripted"))
+    page = wait(c, ask(c))
+    assert f"顺着找：{DAM4}（" in page
+    assert "原文核对一致" in page
