@@ -34,7 +34,7 @@ from fastapi.templating import Jinja2Templates
 
 from citata import browse, objstore, schemas
 from citata.db import connect
-from citata.service import NotFound, Service, Session
+from citata.service import InvalidArgument, NotFound, Service, Session
 
 LABELS = {
     "en": {
@@ -279,6 +279,10 @@ def app() -> FastAPI:
             return _page("Not found", f"<p><a href='/browse'>Browse</a></p><p>{_e(exc)}</p>", 404)
         return JSONResponse({"detail": str(exc)}, status_code=404)
 
+    @api.exception_handler(InvalidArgument)
+    def invalid(request: Request, exc: InvalidArgument) -> JSONResponse:
+        return JSONResponse({"detail": str(exc)}, status_code=400)
+
     @api.exception_handler(browse.BrowseOff)
     def browse_off(request: Request, exc: browse.BrowseOff) -> Response:
         return _page("Not found", f"<p>{_e(exc)}</p>", 404)
@@ -319,6 +323,24 @@ def app() -> FastAPI:
         """Full-text search over provisions in force on `as_of` (kb_search)."""
         filters = {k: v for k, v in (("issuer", issuer), ("doc_type", doc_type), ("work", work)) if v}
         return svc.kb_search(q, corpus, filters, limit, match)
+
+    @api.get(
+        "/api/expand",
+        response_model=schemas.Expansion,
+        response_model_exclude_unset=True,
+        responses=ERRORS,
+        tags=["read"],
+    )
+    def expand(
+        svc: Svc,
+        seed: Annotated[list[str], Query(min_length=1, max_length=10, description="Citations judged useful")],
+        q: Annotated[str, Query(min_length=1, description="The question")],
+        exclude: Annotated[list[str] | None, Query(description="Citations already seen")] = None,
+        limit: Annotated[int, Query(ge=1, le=50)] = 10,
+        terms: Annotated[int, Query(ge=1, le=40)] = 20,
+    ):
+        """Terms from the seeds tied to the question, and the provisions in force they find (kb_expand)."""
+        return svc.kb_expand(seed, q, limit, terms, exclude)
 
     @api.get(
         "/api/provision",

@@ -31,7 +31,10 @@ class Hit(BaseModel):
     effective_from: str | None
     effective_to: str | None
     newer_version_exists: bool
-    match: str = Field(description="'citation' when the query named this provision, else 'full_text'")
+    match: str = Field(
+        description="'citation' when the query named this provision, 'full_text' when the index found it, "
+        "'expansion' or 'reference' when kb_expand found it"
+    )
     rank: float | None = None
 
 
@@ -44,6 +47,40 @@ class SearchResult(BaseModel):
     )
     hits: list[Hit]
     truncated: bool = Field(description="More hits exist than were returned")
+    warnings: list[str] | None = Field(None, description="Present when the search index needs rebuilding")
+
+
+class Via(BaseModel):
+    term: str | None = Field(None, description="The term whose search found this provision (hits)")
+    reference: Literal["cites", "cited_by"] | None = Field(
+        None, description="references: the seed cites this provision by number, or this provision cites the seed"
+    )
+    seed: str = Field(description="The seed the term or reference came from")
+
+
+class ExpansionHit(Hit):
+    via: Via
+
+
+class Term(BaseModel):
+    term: str = Field(description="A token as the index holds it (a bigram, a stemmed word, a dictionary word)")
+    priority: float = Field(description="How strongly the term is tied to the seed and the question; higher first")
+    df: int = Field(description="Provisions in force in the seed's corpus that hold the term")
+    seed: str = Field(description="The seed whose sentences gave the term its priority")
+    found: int = Field(
+        description="Provisions the term found, leaving out the seeds, those excluded and the references; at most 10"
+    )
+
+
+class Expansion(BaseModel):
+    notice: str = Field(description=NOTICE_DOC)
+    as_of: str
+    seeds: list[str] = Field(description="The seeds, as citations of the versions their text was read from")
+    terms: list[Term]
+    references: list[ExpansionHit] = Field(
+        description="Provisions a seed cites by number, and provisions citing a seed by its number"
+    )
+    hits: list[ExpansionHit] = Field(description="The terms' provisions, interleaved, best term first")
     warnings: list[str] | None = Field(None, description="Present when the search index needs rebuilding")
 
 

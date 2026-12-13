@@ -55,6 +55,7 @@ class UnknownMatch(ValueError):
 
 
 WEIGHTS = "{0.1, 0.2, 0.4, 1.0}"  # D, C, B, A
+DF_CHUNK = 100  # document frequencies counted per statement on ParadeDB
 # How a query word is cut for pdb:jieba: whole words only, as ParadeDB advises for queries in search mode.
 JIEBA_QUERY = "pdb.jieba('search_mode=false', 'chinese_convert=t2s')"
 
@@ -319,6 +320,17 @@ def _pdb_match(terms: list[list[str]], name: str, params: dict, match: str = "al
     return (" OR " if match == "any" else " AND ").join(ands) if ands else None
 
 
+def _pdb_term(token: str, name: str, params: dict, key: str = "t") -> str:
+    """The condition for one token exactly as the ParadeDB index holds it (`===`: not cut or stemmed again, since
+    stemming a stem can change it), in the heading path or the body; its value added to params."""
+    if name == "jieba":
+        heading, body = "s.heading_path", "s.body"
+    else:
+        heading, body = f"s.heading_path::pdb.alias('heading_{name}')", f"s.body::pdb.alias('body_{name}')"
+    params[key] = token
+    return f"({heading} === %({key})s OR {body} === %({key})s)"
+
+
 def pdb_sql(
     terms: list[list[str]], corpus_key: str, tokenizer: str, as_of, filters: dict, limit: int, match: str = "all"
 ):
@@ -427,3 +439,94 @@ def matches(cur, tokenizer: str, provision_id: int, text: str) -> bool | None:
     )
     r = cur.fetchone()
     return None if r is None else r["m"]
+
+
+# ----------------------------------------------------------------------------------------------- expanding
+# For kb_expand (`citata.expand`): the tokens of a text as the index cuts them, and how many provisions of a corpus
+# hold each token. Read only.
+
+
+def text_tokens(cur, tokenizer: str, language: str, texts: list[str]) -> list[list[str]]:
+    """The tokens of each text, in order and with repeats, as the index cuts a provision's body: normalised for the
+    corpus's language, then bigrams (cjk_bigram, a lone character only where it stands alone), the configuration's
+    lexemes (pg:<config>: stemmed, stop words dropped), or the body field's tokens (pdb:<name>)."""
+    norm = for_language(language, tokenizer)
+    texts = [norm(t) for t in texts]
+    if not texts:
+        return []
+    kind = backend(tokenizer)
+    if kind == "bigram":
+        return [[t for run in tokenize.runs(text) for t in run] for text in texts]
+    if kind == "pg":
+        cur.execute(
+            """SELECT ARRAY(SELECT u.lexeme FROM unnest(to_tsvector(%(cfg)s::regconfig, x.t)) u
+                              CROSS JOIN LATERAL unnest(u.positions) AS p(pos) ORDER BY p.pos) AS toks
+                 FROM unnest(%(texts)s::text[]) WITH ORDINALITY AS x(t, o) ORDER BY x.o""",
+            {"cfg": tokenizer[3:], "texts": texts},
+        )
+        return [list(r["toks"] or []) for r in cur.fetchall()]
+    expr = _pdb_field(cur, _pdb_name(tokenizer), "body")
+    cur.execute(
+        f"SELECT x.t::{expr}::text[] AS toks FROM unnest(%(texts)s::text[]) WITH ORDINALITY AS x(t, o) ORDER BY x.o",
+        {"texts": texts},
+    )
+    return [list(r["toks"] or []) for r in cur.fetchall()]
+
+
+def doc_freq(cur, corpus_key: str, tokenizer: str, as_of, tokens: list[str]) -> tuple[int, dict[str, int]]:
+    """The number of provisions of a corpus in force on as_of, and for each token (as `text_tokens` gives it) the
+    number whose heading path or body holds it, matched exactly as `token_search` matches it."""
+    kind = backend(tokenizer)
+    tokens = list(dict.fromkeys(tokens))
+    table, alias = ("kb.search_text", "s") if kind == "pdb" else ("kb.search_doc", "d")
+    live = f"""FROM {table} {alias} JOIN kb.provision p USING (provision_id) JOIN kb.versions_on(%(d)s) v USING (version_id)
+               WHERE {alias}.corpus_key = %(c)s"""
+    params: dict = {"c": corpus_key, "d": as_of}
+    if kind != "pdb":
+        live += " AND d.tokenizer = %(tok)s"  # a row made for an earlier tokenizer is not searched
+        params["tok"] = tokenizer
+    cur.execute(f"SELECT count(*) AS n {live}", params)
+    n = cur.fetchone()["n"]
+    if not tokens:
+        return n, {}
+    if kind != "pdb":
+        # Tokens are already lexemes: quoted, they are matched as they are, not cut or stemmed again.
+        cur.execute(
+            f"""SELECT x.t, (SELECT count(*) {live} AND d.tsv @@ x.q::tsquery) AS df
+                  FROM unnest(%(t)s::text[], %(q)s::text[]) AS x(t, q)""",
+            {**params, "t": tokens, "q": [tokenize.quote(t) for t in tokens]},
+        )
+        return n, {r["t"]: r["df"] for r in cur.fetchall()}
+    name = _pdb_name(tokenizer)
+    out = {}
+    for at in range(0, len(tokens), DF_CHUNK):  # one statement for many counts: fewer round trips
+        chunk, cols = tokens[at : at + DF_CHUNK], []
+        p = dict(params)
+        for k, t in enumerate(chunk):
+            cols.append(f"(SELECT count(*) {live} AND {_pdb_term(t, name, p, f'w{k}')}) AS c{k}")
+        cur.execute("SELECT " + ", ".join(cols), p)
+        row = cur.fetchone()
+        out.update({t: row[f"c{k}"] for k, t in enumerate(chunk)})
+    return n, out
+
+
+def token_search(cur, corpus_key: str, tokenizer: str, token: str, as_of, limit: int) -> list[dict]:
+    """Provisions of one corpus in force on as_of that hold one token as the index holds it (from `text_tokens`):
+    not cut, stemmed or widened with synonyms again, so it matches what `doc_freq` counted. (provision_id, rank)."""
+    params: dict = {"c": corpus_key, "d": as_of, "n": limit}
+    if backend(tokenizer) == "pdb":
+        cond = _pdb_term(token, _pdb_name(tokenizer), params)
+        sql = f"""SELECT s.provision_id, pdb.score(s.provision_id) AS rank
+                    FROM kb.search_text s JOIN kb.provision p USING (provision_id)
+                    JOIN kb.versions_on(%(d)s) v USING (version_id)
+                   WHERE s.corpus_key = %(c)s AND {cond}
+                   ORDER BY rank DESC, s.provision_id LIMIT %(n)s"""
+    else:
+        params |= {"q": tokenize.quote(token), "tok": tokenizer}
+        sql = f"""SELECT d.provision_id, ts_rank_cd('{WEIGHTS}', d.tsv, %(q)s::tsquery, 1) AS rank
+                    FROM kb.search_doc d JOIN kb.provision p USING (provision_id)
+                    JOIN kb.versions_on(%(d)s) v USING (version_id)
+                   WHERE d.corpus_key = %(c)s AND d.tokenizer = %(tok)s AND d.tsv @@ %(q)s::tsquery
+                   ORDER BY rank DESC, d.provision_id LIMIT %(n)s"""
+    cur.execute(sql, params)
+    return cur.fetchall()

@@ -137,7 +137,7 @@ def test_mcp_over_stdio(env):
             return tools, search, get, missing
 
     tools, search, get, missing = asyncio.run(go())
-    assert tools == {"kb_search", "kb_get", "kb_versions", "kb_related"}
+    assert tools == {"kb_search", "kb_expand", "kb_get", "kb_versions", "kb_related"}
     assert not search.is_error and not get.is_error
     assert _data(search)["hits"][0]["citation"].startswith("DAM@2024-12-01#")
     assert _data(get)["citation"] == "DAM@2024-12-01#第四条"

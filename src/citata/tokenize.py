@@ -54,7 +54,7 @@ def runs(text: str) -> list[list[str]]:
     return [[t for t, _ in p] for p in phrases(text)]
 
 
-def _quote(lexeme: str) -> str:
+def quote(lexeme: str) -> str:
     return "'" + lexeme.replace("\\", "\\\\").replace("'", "''") + "'"
 
 
@@ -95,7 +95,7 @@ def tsvector_literal(parts: list[tuple[str, str]]) -> str:
     """A tsvector literal for weighted text: parts are (weight A-D, text). Positions follow reading order, with a
     gap between runs so a phrase never matches across them."""
     lex, _ = _lexemes(parts)
-    return " ".join(f"{_quote(k)}:{','.join(v[:MAX_POSITIONS_PER_LEXEME])}" for k, v in lex.items())
+    return " ".join(f"{quote(k)}:{','.join(v[:MAX_POSITIONS_PER_LEXEME])}" for k, v in lex.items())
 
 
 def limit_exceeded(parts: list[tuple[str, str]]) -> str | None:
@@ -114,9 +114,9 @@ def limit_exceeded(parts: list[tuple[str, str]]) -> str | None:
 
 def _phrase(tokens: list[tuple[str, int]]) -> str:
     """A tsquery phrase: each token at its distance from the one before (<-> is <1>)."""
-    out = _quote(tokens[0][0])
+    out = quote(tokens[0][0])
     for (_, a), (t, b) in zip(tokens, tokens[1:], strict=False):
-        out += (" <-> " if b - a == 1 else f" <{b - a}> ") + _quote(t)
+        out += (" <-> " if b - a == 1 else f" <{b - a}> ") + quote(t)
     return "(" + out + ")"
 
 
@@ -125,7 +125,7 @@ def tsquery_literal(terms: list[list[str]], any_token: bool = False) -> str | No
     its synonyms) matches as a phrase. With any_token, any token of any alternative of any term matches (OR), for
     text typed as a sentence. None if nothing in the query can be searched."""
     if any_token:
-        tokens = dict.fromkeys(_quote(t) for alts in terms for alt in alts for run in runs(alt) for t in run)
+        tokens = dict.fromkeys(quote(t) for alts in terms for alt in alts for run in runs(alt) for t in run)
         return " | ".join(tokens) or None
     ands = []
     for alts in terms:

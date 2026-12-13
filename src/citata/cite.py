@@ -60,7 +60,9 @@ def _cn(digits: str) -> str:
         return digits
 
 
-def _arabic_articles(s: str) -> str:
+def arabic_articles(s: str) -> str:
+    """Article, paragraph, item, chapter and section numbers written in digits (第28条) in Chinese numerals, as
+    `legal_zh` stores paths (第二十八条)."""
     s = re.sub(r"第(\d+)(条|款|项|章|节)", lambda m: f"第{_cn(m.group(1))}{m.group(2)}", s)
     return re.sub(r"条之(\d+)", lambda m: f"条之{_cn(m.group(1))}", s)
 
@@ -87,7 +89,7 @@ def parse(text: str) -> Citation | None:
         for p in (m.group("path") or "").split("/"):
             # Only a component that is a legal reference is rewritten (第1条 -> 第一条, as legal_zh stores it);
             # anything else, such as a Markdown heading "第1章 Results", is a stored path as written.
-            q = _arabic_articles(p)
+            q = arabic_articles(p)
             lp = _legal_path(q) if RE_LEGAL.match(q) else None
             d = None if lp else RE_DECIMAL.fullmatch(p)
             if d and "." in d.group(1):
@@ -100,7 +102,7 @@ def parse(text: str) -> Citation | None:
         title, rest = t.group(1).strip(), t.group(2).replace(" ", "")
         if not rest:
             return Citation(title=title)
-        rest = _arabic_articles(rest)
+        rest = arabic_articles(rest)
         m = RE_LEGAL.match(rest)
         if m:
             return Citation(title=title, path=_legal_path(rest) or [])
@@ -112,14 +114,14 @@ def parse(text: str) -> Citation | None:
     # KEY 5.3.2, KEY 第十八条, or a bare title followed by a legal reference (某某法第十八条).
     head, _, tail = s.partition(" ")
     if tail:
-        tail = _arabic_articles(tail.replace(" ", ""))
+        tail = arabic_articles(tail.replace(" ", ""))
         if RE_LEGAL.match(tail):
             return Citation(work=head, path=_legal_path(tail) or [])
         d = RE_DECIMAL.fullmatch(tail)
         if d and "." in d.group(1):
             return Citation(work=head, path=[d.group(1), *RE_PART.findall(d.group(2))])
         return None
-    s2 = _arabic_articles(s)
+    s2 = arabic_articles(s)
     m2 = RE_LEGAL.search(s2)
     if m2 and m2.start() > 0:
         return Citation(title=s2[: m2.start()], path=_legal_path(s2) or [])
