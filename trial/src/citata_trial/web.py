@@ -53,13 +53,16 @@ def create_app(settings: Settings | None = None, model: Model | None = None) -> 
     kb = KB(s.kb_dsn)
     templates = Jinja2Templates(directory=HERE / "templates")
     templates.env.globals["site"] = s.site  # the deployment's wording, in every page
+    templates.env.filters["local"] = lambda d: d.astimezone(TZ)  # a stored time in the testers' time zone
     tasks: set[asyncio.Task] = set()
+    loop: list[asyncio.AbstractEventLoop] = []  # the app's event loop, set at start-up; answers run on it
 
     def get_model() -> Model:
         return model if model is not None else agent.build_model(s)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        loop[:] = [asyncio.get_running_loop()]
         with connect(s.trial_dsn) as conn:
             n = store.fail_stale(conn)
             if n:
@@ -202,35 +205,49 @@ def create_app(settings: Settings | None = None, model: Model | None = None) -> 
             return
         await asyncio.to_thread(write, store.finish_answer, answer_id, out["text"], out["citations"], out["messages"])
 
-    def start(question: dict, t: dict, prompt: str, history: list | None, conn) -> int:
-        answer_id = store.new_answer_within(
-            conn, t["tester_id"], question["question_id"], prompt, s.model or "unknown", s.daily_limit
-        )
+    def begin(question: dict, t: dict, prompt: str, conn) -> int:
+        """A new running answer row, or the reason there cannot be one. Run in a worker thread (blocking)."""
+        try:
+            answer_id = store.new_answer_within(
+                conn, t["tester_id"], question["question_id"], prompt, s.model or "unknown", s.daily_limit
+            )
+        except store.Busy:
+            raise HTTPException(409, "上一个回答还没完成") from None
         if answer_id is None:
             raise HTTPException(429, "今天的提问次数已用完，明天再来。搜条文不受限制。")
-        task = asyncio.get_running_loop().create_task(run_answer(question, answer_id, t["code"], prompt, history))
-        tasks.add(task)
-        task.add_done_callback(tasks.discard)
         return answer_id
 
+    def launch(question: dict, answer_id: int, t: dict, prompt: str, history: list | None) -> None:
+        """Run the answer on the app's event loop; called from a worker thread once the answer row is committed."""
+
+        def spawn() -> None:
+            task = asyncio.create_task(run_answer(question, answer_id, t["code"], prompt, history))
+            tasks.add(task)
+            task.add_done_callback(tasks.discard)
+
+        loop[0].call_soon_threadsafe(spawn)
+
+    # ask and followup are plain functions, so FastAPI runs their blocking database calls in a worker thread and
+    # the event loop (polling, other testers, running answers) never waits on them.
+
     @app.post("/ask")
-    async def ask(t: Tester, conn: Conn, text: Annotated[str, Form(min_length=1, max_length=2000)]):
+    def ask(t: Tester, conn: Conn, text: Annotated[str, Form(min_length=1, max_length=2000)]):
         text = clean(text)
         with conn.transaction():  # a question refused by the daily limit is not kept
             qid = store.new_question(conn, t["tester_id"], text, "ask", s.day)
-            start(store.question(conn, qid, t["tester_id"]), t, text, None, conn)
+            q = store.question(conn, qid, t["tester_id"])
+            answer_id = begin(q, t, text, conn)
+        launch(q, answer_id, t, text, None)
         return back(qid)
 
     @app.post("/q/{question_id}/followup")
-    async def followup(
-        question_id: int, t: Tester, conn: Conn, text: Annotated[str, Form(min_length=1, max_length=2000)]
-    ):
+    def followup(question_id: int, t: Tester, conn: Conn, text: Annotated[str, Form(min_length=1, max_length=2000)]):
         q = store.question(conn, question_id, t["tester_id"])
         if q["mode"] != "ask":
             raise store.Refused("follow-ups are for 问答")
-        if any(a["status"] == "running" for a in store.answers(conn, question_id)):
-            raise HTTPException(409, "上一个回答还没完成")
-        start(q, t, clean(text), store.last_messages(conn, question_id), conn)
+        text = clean(text)
+        answer_id = begin(q, t, text, conn)  # refuses while the last answer runs, so the history below is complete
+        launch(q, answer_id, t, text, store.last_messages(conn, question_id))
         return back(question_id, "#latest")
 
     @app.get("/a/{answer_id}/status")
@@ -242,12 +259,12 @@ def create_app(settings: Settings | None = None, model: Model | None = None) -> 
         answer_id: int,
         t: Tester,
         conn: Conn,
-        question_id: Annotated[int, Form()],
         rating: Annotated[str, Form()] = "",
         correction: Annotated[str, Form(max_length=2000)] = "",
         where: Annotated[str, Form(max_length=200)] = "",
     ):
-        store.rate(conn, answer_id, t["tester_id"], rating or None, correction)
+        # the note goes with the answer's own question, not one named by the form
+        question_id = store.rate(conn, answer_id, t["tester_id"], rating or None, correction)
         if where.strip():
             add_miss(conn, t, question_id, where.strip())
         return back(question_id, f"#a{answer_id}")
@@ -279,7 +296,7 @@ def create_app(settings: Settings | None = None, model: Model | None = None) -> 
         question_id: int, t: Tester, conn: Conn, text: Annotated[str, Form(min_length=1, max_length=2000)]
     ):
         run_search(conn, t, store.question(conn, question_id, t["tester_id"]), clean(text))
-        return back(question_id, "#latest")
+        return back(question_id, "#latest-search")
 
     # --- the question page --------------------------------------------------------------------------------------
 
@@ -389,14 +406,20 @@ def create_app(settings: Settings | None = None, model: Model | None = None) -> 
         new = auth.add_tester(conn, name)
         return show_link(auth.invite(conn, new["tester_id"]))
 
+    def known_tester(conn, tester_id: int) -> None:
+        if conn.execute("SELECT 1 FROM trial.tester WHERE tester_id = %s", (tester_id,)).fetchone() is None:
+            raise store.Refused("no such tester")
+
     @app.post("/admin/testers/{tester_id}/invite")
     def new_invite(tester_id: int, t: Admin, conn: Conn):
+        known_tester(conn, tester_id)
         return show_link(auth.invite(conn, tester_id))
 
     @app.post("/admin/testers/{tester_id}/active")
     def set_active(tester_id: int, t: Admin, conn: Conn, active: Annotated[bool, Form()]):
         if tester_id == t["tester_id"] and not active:
             raise HTTPException(400, "不能停用自己")
+        known_tester(conn, tester_id)
         auth.set_active(conn, tester_id, active)
         return RedirectResponse("/admin", status_code=303)
 

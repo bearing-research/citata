@@ -1,5 +1,6 @@
 """问答 end to end: a scripted model drives citata's real MCP server (a subprocess) and the app checks quotes."""
 
+import datetime as dt
 import json
 import time
 from collections.abc import Callable
@@ -10,9 +11,11 @@ import pytest
 from pydantic_ai.messages import ModelMessage, ModelResponse, ToolCallPart, ToolReturnPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
+from citata_trial import auth, store
 from citata_trial.config import ConfigError, Site, load_site
 
 DAM4 = "DAM@2024-01-01#第四条"
+AS_OF = dt.date(2024, 6, 1)
 QUOTE = "经办人员应当将档案移交档案管理人员"
 
 
@@ -257,3 +260,14 @@ def test_a_bad_site_file_is_refused(tmp_path, text, error):
 def test_the_example_site_file_is_the_default():
     example = Path(__file__).resolve().parents[1] / "deploy" / "site.example.toml"
     assert load_site(example) == Site()
+
+
+def test_one_answer_at_a_time_per_question(trial_conn):
+    t = auth.add_tester(trial_conn, "王五")
+    qid = store.new_question(trial_conn, t["tester_id"], "档案多久要移交？", "ask", AS_OF)
+    first = store.new_answer_within(trial_conn, t["tester_id"], qid, "档案多久要移交？", "scripted", 5)
+    assert first is not None
+    with pytest.raises(store.Busy):
+        store.new_answer_within(trial_conn, t["tester_id"], qid, "那电子档案呢？", "scripted", 5)
+    store.fail_answer(trial_conn, first, "test")
+    assert store.new_answer_within(trial_conn, t["tester_id"], qid, "那电子档案呢？", "scripted", 5) is not None

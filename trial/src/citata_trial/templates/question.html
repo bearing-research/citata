@@ -50,7 +50,6 @@
         </details>
       {% endif %}
       <form class="card" method="post" action="/a/{{ a.answer_id }}/rate">
-        <input type="hidden" name="question_id" value="{{ q.question_id }}">
         <h3 style="font-weight:500">这个回答对吗？{% if a.rating %}<span class="quiet">（已评价：{{ ratings[a.rating] }}）</span>{% endif %}</h3>
         <div class="row" style="flex-wrap:wrap" role="radiogroup" aria-label="评价回答">
           {% for l in ['对', '部分对', '错'] %}
@@ -76,7 +75,7 @@
 
   {% if q.mode == 'search' %}<div class="bubble">{{ q.text }}</div>{% endif %}
   {% for qr in queries %}
-    <h2 style="margin:8px 0 0;font-size:15px" {% if loop.last and q.mode == 'search' %}id="latest"{% endif %}>搜索：{{ qr.text }}</h2>
+    <h2 style="margin:8px 0 0;font-size:15px" {% if loop.last %}id="latest-search"{% endif %}>搜索：{{ qr.text }}</h2>
     {% if qr.match_mode == 'any' %}<p class="note">没有同时包含全部词语的条文；以下条文只包含其中一部分。</p>{% endif %}
     {% for h in qr.hits %}
       <section class="card">
@@ -94,7 +93,7 @@
 
   <form method="post" action="/q/{{ q.question_id }}/search" class="row">
     <label for="again" class="quiet" style="flex:none">{{ '换个说法' if queries else '自己搜一搜' }}</label>
-    <input id="again" name="text" type="search" required maxlength="2000" placeholder="例：应收 不函证 理由">
+    <input id="again" name="text" type="search" required maxlength="2000" placeholder="{{ site.search_placeholder }}">
     <button class="secondary">搜索</button>
   </form>
 

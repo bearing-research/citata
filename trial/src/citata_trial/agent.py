@@ -26,7 +26,8 @@ class RunIncomplete(Exception):
     """The model run ended without an answer."""
 
 
-# never keys or passwords; libpq's connection settings, so a CITATA_DSN that leaves them to the environment works
+# never the model's key; libpq's connection settings (PGPASSWORD too), so a CITATA_DSN that leaves them to the
+# environment works for the MCP subprocess as it does for the app
 ENV_PASSED = (
     "PATH",
     "HOME",
@@ -39,6 +40,7 @@ ENV_PASSED = (
     "PGDATABASE",
     "PGSERVICE",
     "PGPASSFILE",
+    "PGPASSWORD",
     "PGSSLMODE",
     "PGSSLROOTCERT",
 )

@@ -5,7 +5,6 @@ a fixture opens it closes or drops."""
 from __future__ import annotations
 
 import datetime as dt
-import os
 import re
 import shutil
 import sys
@@ -61,9 +60,8 @@ def make_db(pg: str) -> Iterator[Callable[[], str]]:
 def kb_dsn(make_db, tmp_path_factory) -> Iterator[str]:
     """A citata database with corpus `law` and the invented regulation DAM, confirmed."""
     dsn = make_db()
-    old = os.environ.get("CITATA_OBJECTS")
-    os.environ["CITATA_OBJECTS"] = str(tmp_path_factory.mktemp("objects"))
-    try:
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setenv("CITATA_OBJECTS", str(tmp_path_factory.mktemp("objects")))
         with kb_connect(dsn) as conn:
             install_schema(conn)
             load.add_corpus(conn, "law", "测试法规", "zh", "cjk_bigram", "legal_zh")
@@ -72,11 +70,6 @@ def kb_dsn(make_db, tmp_path_factory) -> Iterator[str]:
             )
             load.confirm(conn, "DAM", dt.date(2024, 1, 1), "librarian")
         yield dsn
-    finally:
-        if old is None:
-            os.environ.pop("CITATA_OBJECTS", None)
-        else:
-            os.environ["CITATA_OBJECTS"] = old
 
 
 @pytest.fixture

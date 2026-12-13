@@ -7,14 +7,22 @@ import os
 import tomllib
 from dataclasses import dataclass, field, fields
 from pathlib import Path
-from zoneinfo import ZoneInfo
-
-# The testers' day, for the daily limit and the default as_of (TRIAL_TZ, an IANA zone name).
-TZ = ZoneInfo(os.environ.get("TRIAL_TZ") or "Asia/Shanghai")
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 
 class ConfigError(RuntimeError):
     """A setting is missing or malformed."""
+
+
+def _zone(name: str) -> ZoneInfo:
+    try:
+        return ZoneInfo(name)
+    except (ZoneInfoNotFoundError, ValueError) as err:
+        raise ConfigError(f"bad setting TRIAL_TZ={name!r}: not an IANA time zone name") from err
+
+
+# The testers' day, for the daily limit and the default as_of (TRIAL_TZ, an IANA zone name).
+TZ = _zone(os.environ.get("TRIAL_TZ") or "Asia/Shanghai")
 
 
 DEFAULT_INSTRUCTIONS = """你是帮助用户查找条文依据的助手。

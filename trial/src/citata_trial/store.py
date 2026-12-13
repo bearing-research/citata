@@ -73,11 +73,21 @@ def new_answer(conn, question_id: int, prompt: str, model: str) -> int:
     ).fetchone()["answer_id"]
 
 
+class Busy(Exception):
+    """The question's previous answer is still running."""
+
+
 def new_answer_within(conn, tester_id: int, question_id: int, prompt: str, model: str, limit: int) -> int | None:
-    """A new running answer, unless the tester has had `limit` today (failed ones do not count). The check and the
-    insert hold a per-tester lock, so two requests at once cannot both pass."""
+    """A new running answer, unless the tester has had `limit` today (failed ones do not count; returns None) or the
+    question's last answer is still running (raises Busy). The checks and the insert hold a per-tester lock, so two
+    requests at once cannot both pass."""
     with conn.transaction():
         conn.execute("SELECT pg_advisory_xact_lock(%s, %s)", (0x7472, tester_id))
+        running = conn.execute(
+            "SELECT 1 FROM trial.answer WHERE question_id = %s AND status = 'running'", (question_id,)
+        ).fetchone()
+        if running:
+            raise Busy(question_id)
         if asked_today(conn, tester_id) >= limit:
             return None
         return new_answer(conn, question_id, prompt, model)
@@ -178,17 +188,20 @@ def judge(
     return grade
 
 
-def rate(conn, answer_id: int, tester_id: int, label: str | None, correction: str) -> None:
+def rate(conn, answer_id: int, tester_id: int, label: str | None, correction: str) -> int:
+    """Rate a finished answer of the tester's; returns the answer's question id."""
     if label is not None and label not in RATINGS:
         raise Refused("unknown rating")
-    n = conn.execute(
+    row = conn.execute(
         """UPDATE trial.answer a SET rating = %s, correction = nullif(%s, '')
              FROM trial.question q
-            WHERE a.answer_id = %s AND q.question_id = a.question_id AND q.tester_id = %s AND a.status = 'done'""",
+            WHERE a.answer_id = %s AND q.question_id = a.question_id AND q.tester_id = %s AND a.status = 'done'
+        RETURNING a.question_id""",
         (RATINGS.get(label) if label else None, correction.strip()[:2000], answer_id, tester_id),
-    ).rowcount
-    if n != 1:
+    ).fetchone()
+    if row is None:
         raise Refused("no such answer for this tester")
+    return row["question_id"]
 
 
 def add_miss(conn, question_id: int, tester_id: int, text: str, citation: str | None) -> None:

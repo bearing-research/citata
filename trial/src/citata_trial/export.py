@@ -8,6 +8,8 @@ import csv
 import io
 from collections import defaultdict
 
+from citata_trial.config import TZ
+
 FILES = ("questions.tsv", "gold.tsv", "judgments.tsv", "misses.tsv", "answers.tsv")
 
 
@@ -79,7 +81,7 @@ def export(conn) -> dict[str, str]:
             j["citation"],
             j["grade"],
             code[j["question_id"]],
-            j["updated_at"].date().isoformat(),
+            j["updated_at"].astimezone(TZ).date().isoformat(),  # the testers' day, not the server's
         ]
         for j in judgments
     ]
