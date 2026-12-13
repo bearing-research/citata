@@ -39,6 +39,7 @@ def test_help_lists_commands():
         "relate",
         "synonym",
         "synonyms",
+        "names",
         "reindex",
         "mcp",
         "serve",
@@ -134,6 +135,10 @@ def test_workflow(dsn, texts, tmp_path):
     )
     assert "3 pairs added" in run("synonyms", "law", syn, "--by", "librarian").output
     assert "0 pairs added" in run("synonyms", "law", syn, "--by", "librarian").output
+    names = tmp_path / "names.tsv"
+    names.write_text("work\tpath\tname\tsource\nDAM\t第四条\t档案移交时限条款\t测试用名称表\n", encoding="utf-8")
+    assert "1 names added" in run("names", names, "--by", "librarian").output
+    assert "0 names added" in run("names", names, "--by", "librarian").output
     assert "provisions indexed" in run("reindex", "--corpus", "law").output
     run("end", "DAM", "2024-12-01", "--on", "2027-01-01", "--reason", "repealed")
     assert "store matches the database" in run("verify").output
@@ -205,6 +210,12 @@ def test_refusals_exit_2(dsn, texts, tmp_path):
     bad.write_bytes("移交\t交接\n".encode("gb18030"))
     r = run("synonyms", "law", bad, "--by", "librarian", code=2)
     assert "not UTF-8" in r.output and "Traceback" not in r.output
+    bad.write_text("DAM\t第九十九条\t无此条\t测试\nNOPE\t第一条\t无此法\t测试\nDAM\t第一条\n", encoding="utf-8")
+    r = run("names", bad, "--by", "librarian", code=2)
+    assert "line 3" in r.output and "Traceback" not in r.output
+    bad.write_text("DAM\t第九十九条\t无此条\t测试\nNOPE\t第一条\t无此法\t测试\n", encoding="utf-8")
+    r = run("names", bad, "--by", "librarian", code=2)
+    assert "no provision '第九十九条'" in r.output and "no work 'NOPE'" in r.output
     run(
         "corpus", "add", "x", "--title", "T", "--language", "zh", "--tokenizer", "nope", "--profile", "legal_zh", code=2
     )

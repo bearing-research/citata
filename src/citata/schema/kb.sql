@@ -114,6 +114,20 @@ CREATE TABLE kb.synonym (
     CHECK (term <> equivalent)
 );
 
+-- Names a provision is known by that its text does not contain, such as the crime names the courts give the articles
+-- of a criminal code. A search for the name finds the provision; kb_get shows them. Kept by work and path, so a name
+-- follows the article into the work's later versions; each row says where the name comes from. A search aid, like a
+-- synonym: not append-only.
+CREATE TABLE kb.provision_name (
+    work_id  bigint NOT NULL REFERENCES kb.work,
+    path     text NOT NULL CHECK (path <> ''),
+    name     text NOT NULL CHECK (name <> '' AND name !~ '^\s|\s$'),
+    source   text NOT NULL CHECK (source <> ''),
+    added_by text NOT NULL,
+    added_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (work_id, path, name)
+);
+
 -- A link between two works, or between two provisions.
 CREATE TABLE kb.relation (
     relation_id       bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,

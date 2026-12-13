@@ -61,6 +61,31 @@ def test_synonyms_widen_search(svc):
     assert [h["citation"] for h in svc().kb_search("数字档案 开放格式")["hits"]] == ["DAM@2024-12-01#第六条"]
 
 
+def test_a_name_finds_its_provision_first(svc):
+    r = svc().kb_search("档案移交时限条款 是什么")
+    first = r["hits"][0]
+    assert first["citation"] == "DAM@2024-12-01#第四条" and first["match"] == "name"
+    assert first["names"] == ["档案移交时限条款"]
+    assert [h["citation"] for h in r["hits"]].count("DAM@2024-12-01#第四条") == 1
+    # a word that is at least half of the name finds it; a shorter one does not
+    assert svc().kb_search("移交时限条款")["hits"][0]["match"] == "name"
+    assert all(h["match"] != "name" for h in svc().kb_search("时限")["hits"])
+    # the name follows the article into the version in force
+    assert svc(dt.date(2026, 8, 1)).kb_search("档案移交时限条款")["hits"][0]["citation"] == "DAM@2026-05-01#第四条"
+    # filters and read rules apply: SECRET's article has the same name, in a corpus only 'legal' reads
+    assert svc().kb_search("档案移交时限条款", filters={"doc_type": "规程"})["hits"] == []
+    assert "SECRET@2024-12-01#第四条" not in [h["citation"] for h in svc().kb_search("档案移交时限条款")["hits"]]
+    named = [
+        h["citation"] for h in svc(groups=("legal",)).kb_search("档案移交时限条款")["hits"] if h["match"] == "name"
+    ]
+    assert sorted(named) == ["DAM@2024-12-01#第四条", "SECRET@2024-12-01#第四条"]
+
+
+def test_get_shows_a_provisions_names(svc):
+    assert svc().kb_get("DAM@2024-12-01#第四条")["names"] == [{"name": "档案移交时限条款", "source": "测试用名称表"}]
+    assert svc().kb_get("DAM@2024-12-01#第五条")["names"] == []
+
+
 def test_search_filters_and_corpus(svc):
     s = svc()
     assert s.kb_search("仓库", corpus="std")["hits"]

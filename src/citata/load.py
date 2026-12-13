@@ -307,3 +307,51 @@ def _json(d: dict):
     from psycopg.types.json import Jsonb
 
     return Jsonb(d)
+
+
+def read_names(text: str) -> list[tuple[str, str, str, str]]:
+    """Rows of a provision-name list: tab-separated work (cite key), path, name, source, one name a line; a header
+    line starting with `work` and lines starting with # are skipped. Refused, with every bad line named, if a line
+    does not have four fields."""
+    rows, problems = [], []
+    for n, line in enumerate(text.splitlines(), 1):
+        if not line.strip() or line.lstrip().startswith("#") or line.split("\t")[0] == "work":
+            continue
+        f = [x.strip() for x in line.split("\t")]
+        if len(f) != 4 or not all(f):
+            problems.append(f"line {n}: needs four fields (work, path, name, source), separated by tabs")
+            continue
+        rows.append((f[0], f[1], f[2], f[3]))
+    if problems:
+        raise LoadRefused("the name list has bad lines", problems)
+    return rows
+
+
+def add_names(conn, rows: list[tuple[str, str, str, str]], by: str) -> int:
+    """Add names for provisions (work cite key, path, name, source) in one transaction. Refused, nothing added, if
+    a work does not exist or none of its versions has the path. A name already there for the provision is kept
+    with its first source. Returns the number added."""
+    problems = []
+    n = 0
+    with conn.transaction():
+        for work, path, name, source in rows:
+            w = conn.execute(
+                """SELECT w.work_id, EXISTS (SELECT 1 FROM kb.provision p JOIN kb.version v USING (version_id)
+                                              WHERE v.work_id = w.work_id AND p.path = %s) AS has_path
+                     FROM kb.work w WHERE w.cite_key = %s""",
+                (path, work),
+            ).fetchone()
+            if w is None:
+                problems.append(f"no work {work!r}")
+            elif not w["has_path"]:
+                problems.append(f"{work} has no provision {path!r}")
+            else:
+                r = conn.execute(
+                    """INSERT INTO kb.provision_name (work_id, path, name, source, added_by)
+                       VALUES (%s, %s, %s, %s, %s) ON CONFLICT DO NOTHING""",
+                    (w["work_id"], path, name, source, by),
+                )
+                n += r.rowcount
+        if problems:
+            raise LoadRefused("names for provisions that do not exist", list(dict.fromkeys(problems)))
+    return n

@@ -278,6 +278,22 @@ def synonyms(
 
 
 @app.command()
+def names(
+    file: Annotated[Path, typer.Argument(exists=True, dir_okay=False)],
+    by: Annotated[str, typer.Option()],
+) -> None:
+    """Add names that provisions are known by but do not contain (such as crime names) from a file: work, path,
+    name and source, separated by tabs, one name a line. A search for a name finds its provision."""
+    with _refusals(), connect() as conn:
+        try:
+            text = file.read_text(encoding="utf-8-sig")
+        except UnicodeDecodeError as e:
+            raise load.LoadRefused(f"{file.name} is not UTF-8") from e
+        n = load.add_names(conn, load.read_names(text), by)
+    typer.echo(f"{n} names added")
+
+
+@app.command()
 def reindex(corpus: Annotated[str | None, typer.Option(help="Only this corpus.")] = None) -> None:
     """Rebuild the full-text index."""
     with _refusals(), connect() as conn:

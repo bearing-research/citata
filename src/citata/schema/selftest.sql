@@ -36,6 +36,13 @@ SELECT pg_temp.must_fail('a read rule naming two groups',
     $$INSERT INTO kb.corpus (corpus_key, title, language, tokenizer, splitter_profile, read_rule)
       VALUES ('two', 'x', 'zh', 'jieba', 'legal_zh', 'legal,staff')$$);
 
+SELECT pg_temp.must_fail('a provision name with a space at the end',
+    $$INSERT INTO kb.provision_name (work_id, path, name, source, added_by)
+      SELECT work_id, '第一条', '测试罪 ', '测试', 'x' FROM kb.work WHERE cite_key = 'TESTLAW'$$);
+SELECT pg_temp.must_fail('a provision name without a source',
+    $$INSERT INTO kb.provision_name (work_id, path, name, source, added_by)
+      SELECT work_id, '第一条', '测试罪', '', 'x' FROM kb.work WHERE cite_key = 'TESTLAW'$$);
+
 SELECT pg_temp.must_fail('a cite key with @',
     $$INSERT INTO kb.work (corpus_key, cite_key, title) VALUES ('law', 'BAD@KEY', 'x')$$);
 
