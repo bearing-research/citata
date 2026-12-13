@@ -115,7 +115,7 @@ def interleave(lists: list[list[int]], skip: set[int], limit: int) -> list[tuple
 
 
 RE_LEGAL_PATH = re.compile(r"第[零〇一二三四五六七八九十百千]+条(?:之[一二三四五六七八九十]+)?")
-RE_DOTTED_PATH = re.compile(r"\d+(?:[.-]\d+[A-Za-z]?)+")
+RE_DOTTED_PATH = re.compile(r"(?:\d+|[A-Z])(?:[.-]\d+[A-Za-z]?)+")  # 3.1.2, 16.04.010, 51-50-0107, A.0.1
 
 
 def numbered(path: str) -> bool:
@@ -139,18 +139,39 @@ def digit_form(path: str) -> str | None:
 def mentions(text: str, path: str) -> list[int]:
     """Where text cites the provision numbered `path`: each start, other than the text's own label at its start,
     with no digit or numeral joined on either side."""
-    pat = re.compile(rf"(?<![{NUMERAL}.]){re.escape(path)}(?![{NUMERAL}]|\.\d|之)")
+    pat = re.compile(rf"(?<![{NUMERAL}.A-Za-z]){re.escape(path)}(?![{NUMERAL}]|\.\d|之)")
     return [m.start() for m in pat.finditer(text) if m.start() > 0]
+
+
+# A citation just before another, joined to it (《证券法》第二十条、第二十一条): the later one names the same work.
+RE_CITATION_BEFORE = re.compile(
+    r"(?:第[零〇一二三四五六七八九十百千]+条(?:之[一二三四五六七八九十]+)?(?:第[零〇一二三四五六七八九十百千]+款)?"
+    r"(?:第[（(]?[零〇一二三四五六七八九十百千]+[）)]?项)?|(?:\d+|[A-Z])(?:[.-]\d+[A-Za-z]?)+)\s*[、，,和及或至与]\s*$"
+)
+# The same work named in words (本法第三条), and the end of a title written plainly (民法典第一百四十三条): Chinese
+# legal usage. A plainly written title the knowledge base does not hold is told apart from the same work by these.
+RE_THIS_WORK = re.compile(r"(?:本|该)(?:法|条例|准则|办法|细则|规定|决定|解释|规则|标准|规范)$")
+RE_TITLE_END = re.compile(r"[\u4e00-\u9fff]{2,}(?:法|法典|条例|准则|办法|细则|规定|决定|解释|规则|标准|规范)$")
+UNKNOWN = "\0unknown"  # cited_title's answer for a title the knowledge base does not hold
 
 
 def cited_title(text: str, at: int, titles: Collection[str] = ()) -> str | None:
     """The title a citation at `at` names, if it follows one directly (《...》第二十八条, or one of `titles` written
-    plainly: 企业所得税法第二十六条), else None: the citation is then to the same work."""
+    plainly: 企业所得税法第二十六条), or follows such a citation in a list (、第二十一条); UNKNOWN if it follows
+    what looks like a title that is not in `titles` (民法典第一百四十三条); else None: the citation is then to
+    the same work."""
     before = text[:at].rstrip()
+    while m := RE_CITATION_BEFORE.search(before):
+        before = before[: m.start()].rstrip()
     m = re.search(r"《([^《》]+)》$", before)
     if m:
         return m.group(1)
-    return max((t for t in titles if before.endswith(t)), key=len, default=None)
+    known = max((t for t in titles if before.endswith(t)), key=len, default=None)
+    if known:
+        return known
+    if RE_THIS_WORK.search(before):
+        return None
+    return UNKNOWN if RE_TITLE_END.search(before) else None
 
 
 def citations(text: str) -> list[str]:

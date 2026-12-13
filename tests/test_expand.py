@@ -7,7 +7,7 @@ import pytest
 from citata import expand, load
 from citata import search as fts
 from citata.db import connect
-from citata.service import NotFound
+from citata.service import InvalidArgument, NotFound
 
 
 @pytest.fixture
@@ -86,11 +86,11 @@ def test_expansion_on_a_stemming_configuration(svc):
 
 
 def test_expansion_errors(svc, kb, service):
-    with pytest.raises(NotFound):
+    with pytest.raises(InvalidArgument):
         svc.kb_expand([], "q")
     with pytest.raises(NotFound):
         svc.kb_expand(["DAM"], "q")  # a work, not a provision
-    with pytest.raises(NotFound):
+    with pytest.raises(InvalidArgument):
         svc.kb_expand(["DAM#第一条"] * 11, "q")
     with pytest.raises(NotFound):
         svc.kb_expand(["SECRET#第四条"], "q")  # a corpus this session may not read
@@ -214,3 +214,28 @@ def test_a_token_is_searched_as_it_was_counted(kb):
             assert any(df.values())
             for t in tokens:
                 assert len(fts.token_search(cur, corpus, tok, t, on, 100)) == df[t], t
+
+
+def test_a_list_of_numbers_after_a_title_names_that_work():
+    t = "依照《证券法》第二十条、第二十一条和本法第三条，以及民法典第一百四十三条办理。"
+    assert expand.cited_title(t, t.index("第二十一条")) == "证券法"
+    assert expand.cited_title(t, t.index("第三条")) is None  # 本法: the same work
+    assert expand.cited_title(t, t.index("第一百四十三条")) == expand.UNKNOWN  # a title not held
+    assert expand.cited_title(t, t.index("第一百四十三条"), {"民法典"}) == "民法典"
+    assert expand.numbered("A.0.1") and expand.mentions("见附录A.0.1。", "A.0.1") == [3]
+
+
+def test_a_seed_given_twice_counts_once(svc):
+    once = svc.kb_expand(["DAM#第四条"], "经办人员多久内要交档案")
+    twice = svc.kb_expand(["DAM#第四条", "DAM@2024-12-01#第四条"], "经办人员多久内要交档案")
+    assert twice["seeds"] == once["seeds"] and twice["terms"] == once["terms"]
+
+
+def test_a_number_after_a_title_not_held_is_not_followed(law_conn, load_dam, tmp_path, service):
+    f = tmp_path / "other.txt"
+    f.write_text("示例他法办法\n\n第一条　依照民法典第二条、第三条办理。\n\n第二条　甲。\n\n第三条　乙。\n", "utf-8")
+    load.load_version(
+        law_conn, "law", "OTH", "示例他法办法", f, dt.date(2025, 1, 1), effective_from=dt.date(2025, 1, 1)
+    )
+    load.confirm(law_conn, "OTH", dt.date(2025, 1, 1), "librarian")
+    assert service(law_conn, dt.date(2025, 6, 30)).kb_expand(["OTH#第一条"], "甲")["references"] == []

@@ -14,7 +14,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
 from citata.db import connect
-from citata.service import NotFound, Service, Session
+from citata.service import InvalidArgument, NotFound, Service, Session
 
 FORMS = (
     "Citations look like KEY@YYYY-MM-DD#PATH (one provision of one version), KEY#PATH (the version in force "
@@ -41,7 +41,7 @@ def build(session: Session, conn) -> MCPServer:
     def call(fn, *a):
         try:
             return fn(*a)
-        except NotFound as e:
+        except (NotFound, InvalidArgument) as e:
             raise ToolError(str(e)) from e
 
     @server.tool(

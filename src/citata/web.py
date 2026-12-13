@@ -34,7 +34,7 @@ from fastapi.templating import Jinja2Templates
 
 from citata import browse, objstore, schemas
 from citata.db import connect
-from citata.service import NotFound, Service, Session
+from citata.service import InvalidArgument, NotFound, Service, Session
 
 LABELS = {
     "en": {
@@ -278,6 +278,10 @@ def app() -> FastAPI:
         if request.url.path.startswith("/browse"):
             return _page("Not found", f"<p><a href='/browse'>Browse</a></p><p>{_e(exc)}</p>", 404)
         return JSONResponse({"detail": str(exc)}, status_code=404)
+
+    @api.exception_handler(InvalidArgument)
+    def invalid(request: Request, exc: InvalidArgument) -> JSONResponse:
+        return JSONResponse({"detail": str(exc)}, status_code=400)
 
     @api.exception_handler(browse.BrowseOff)
     def browse_off(request: Request, exc: browse.BrowseOff) -> Response:

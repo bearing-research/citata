@@ -34,7 +34,7 @@ MAX_SEEDS = 10
 MAX_TERMS = 40
 PER_TERM = 10  # provisions kept for each term, after the seeds and those already seen are dropped
 MAX_REFERENCES = 20
-MAX_VOCAB = 400  # seed tokens whose document frequency is counted, the most frequent first
+MAX_VOCAB = 2000  # seed tokens whose document frequency is counted, taken from each seed in turn
 CANDIDATES = 3  # terms ranked for each one asked for, since some find nothing new
 _MATCHINGS: dict[tuple, lineage.Matching] = {}  # see Service._matching
 _MATCHINGS_LOCK = threading.Lock()
@@ -43,6 +43,10 @@ _MATCHING_NOW: dict[tuple, threading.Lock] = {}  # one lock per pairing being wo
 
 class NotFound(Exception):
     pass
+
+
+class InvalidArgument(ValueError):
+    """A tool was called with arguments it cannot take (no seeds, too many)."""
 
 
 @dataclass
@@ -333,9 +337,9 @@ class Service:
         best word first. The seeds and the provisions in `exclude` (citations the caller has already seen) are left
         out. No model is involved: the caller judges, citata ranks words and searches."""
         if not seeds:
-            raise NotFound("kb_expand needs at least one seed citation")
+            raise InvalidArgument("kb_expand needs at least one seed citation")
         if len(seeds) > MAX_SEEDS:
-            raise NotFound(f"kb_expand takes at most {MAX_SEEDS} seeds, not {len(seeds)}")
+            raise InvalidArgument(f"kb_expand takes at most {MAX_SEEDS} seeds, not {len(seeds)}")
         limit = max(1, min(int(limit), MAX_LIMIT))
         terms = max(1, min(int(terms), MAX_TERMS))
         found = []  # (citation, corpus_key, provision)
@@ -346,6 +350,8 @@ class Service:
                 raise NotFound(f"{ref!r} names a work or version, not a provision")
             if _pinpoint(work, p, pin) is None:
                 raise NotFound(f"{_citation({**work, **v, 'path': p['path']})} has no {'/'.join(pin)}")
+            if any(q["provision_id"] == p["provision_id"] for _, _, q in found):
+                continue  # the same provision given twice, perhaps in two forms
             found.append((_citation({**work, **v, "path": p["path"]}), work["corpus_key"], p))
             versions.append((work, v))
         skip = {p["provision_id"] for _, _, p in found}
@@ -382,7 +388,7 @@ class Service:
         }
         references = []
         for pid, kind, i, label in self._references(found, versions, skip):
-            hit = self._hit(pid, [label], match="reference")
+            hit = self._hit(pid, [label, expand.digit_form(label) or label], match="reference")
             hit["via"] = {"reference": kind, "seed": found[i][0]}
             references.append(hit)
             skip.add(pid)  # listed once: the term hits leave it out
@@ -450,11 +456,16 @@ class Service:
         for t in texts:
             per_seed.append(flat[at : at + len(t)])
             at += len(t)
-        counts = Counter(tok for s in flat for tok in s if expand.eligible(tok))
-        vocab = {tok for tok, _ in counts.most_common(MAX_VOCAB)} | set(q_tokens)  # bounds the counting
+        # Bounds the counting: each seed's distinct tokens in turn, so that every seed contributes, rare ones too.
+        per = [list(dict.fromkeys(t for s in sents for t in s if expand.eligible(t))) for sents in per_seed]
+        vocab = set(q_tokens)
+        for r in range(max((len(x) for x in per), default=0)):
+            for x in per:
+                if r < len(x) and len(vocab) < MAX_VOCAB:
+                    vocab.add(x[r])
         n, df = fts.doc_freq(cur, ck, c["tokenizer"], self.s.as_of, sorted(vocab))
         # A token held by no provision in force but the seeds can find nothing new.
-        held = Counter(
+        held = Counter(  # seeds are distinct provisions (kb_expand drops a seed given twice)
             t
             for (_, p), sents in zip(mine, per_seed, strict=True)
             if p["provision_id"] in live
@@ -475,14 +486,16 @@ class Service:
         out: list[tuple[int, str, int, str]] = []
         seen = set(skip)
         readable = self._readable()
-        named: dict[str, int] = {}  # title or short title of each readable work, to its work id
+        holders: dict[str, set[int]] = {}  # title or short title of each readable work, to the works that have it
         for r in self.conn.execute(
-            """SELECT work_id, title, attrs->>'short_title' AS short FROM kb.work WHERE corpus_key = ANY(%s)""",
+            "SELECT work_id, title, attrs->>'short_title' AS short FROM kb.work WHERE corpus_key = ANY(%s)",
             (readable,),
         ).fetchall():
             for t in (r["title"], r["short"]):
                 if t:
-                    named.setdefault(t, r["work_id"])
+                    holders.setdefault(t, set()).add(r["work_id"])
+        # A title several works share names none of them: a citation under it is followed nowhere.
+        named = {t: next(iter(ws)) if len(ws) == 1 else None for t, ws in holders.items()}
 
         def add(pid: int, kind: str, i: int, label: str) -> None:
             if pid not in seen and len(out) < MAX_REFERENCES:
@@ -511,7 +524,7 @@ class Service:
                         if path in mine:
                             add(mine[path], "cites", i, path)
                         continue
-                    other = named.get(title)
+                    other = named.get(title)  # None for a title shared by several works, or one not held
                     pid = in_force(other, path) if other else None
                     if pid is not None:
                         add(pid, "cites", i, path)
@@ -525,7 +538,11 @@ class Service:
             ).fetchall()
             for r in rows:
                 text = arabic_articles(r["body"])
-                if any(expand.cited_title(text, at, named) is None for at in expand.mentions(text, p["path"])):
+                own_titles = {t for t, w in named.items() if w == work["work_id"]}
+                if any(
+                    (t := expand.cited_title(text, at, named)) is None or t in own_titles
+                    for at in expand.mentions(text, p["path"])
+                ):
                     add(r["provision_id"], "cited_by", i, p["path"])
             own = [t for t, w in named.items() if w == work["work_id"]]
             if not own:

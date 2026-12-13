@@ -59,6 +59,7 @@ def test_api_expand(client):
     r = client.get("/api/expand", params={**params, "exclude": ["DAM#第五条"]}, headers=H).json()
     assert "DAM@2024-12-01#第五条" not in [h["citation"] for h in r["hits"]]
     assert client.get("/api/expand", params={"q": "x"}, headers=H).status_code == 422
+    assert client.get("/api/expand", params={**params, "seed": ["DAM#第一条"] * 11}, headers=H).status_code == 422
     assert client.get("/api/expand", params={**params, "seed": ["SECRET#第四条"]}, headers=H).status_code == 404
 
 
