@@ -91,6 +91,9 @@ class Settings:
     model: str = ""  # the model's name at the provider, e.g. a Qwen model
     model_base_url: str = ""  # an OpenAI-compatible endpoint
     model_api_key: str = field(default="", repr=False)
+    # False for models that refuse a forced tool call (tool_choice "required"), such as Claude Sonnet and Opus 5.5
+    # through Anthropic's OpenAI-compatible endpoint: the answer tool is then offered with tool_choice "auto"
+    forced_tool_choice: bool = True
     daily_limit: int = 30  # 问答 questions per tester per day
     citata_cmd: str = "citata"  # the citata command, which runs the MCP server
     secure_cookies: bool = True  # False only for local development over http
@@ -114,6 +117,7 @@ def from_env() -> Settings:
             model=e.get("TRIAL_MODEL", ""),
             model_base_url=e.get("TRIAL_MODEL_BASE_URL", ""),
             model_api_key=e.get("TRIAL_MODEL_API_KEY", ""),
+            forced_tool_choice=e.get("TRIAL_MODEL_FORCED_TOOL_CHOICE", "1").lower() not in ("0", "false", "no"),
             daily_limit=int(e.get("TRIAL_DAILY_LIMIT", "30")),
             citata_cmd=e.get("TRIAL_CITATA_CMD", "citata"),
             secure_cookies=e.get("TRIAL_SECURE_COOKIES", "1").lower() not in ("0", "false", "no"),

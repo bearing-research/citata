@@ -92,13 +92,14 @@ def export(conn) -> dict[str, str]:
     for r in queries:
         if r["answer_id"]:
             model_q[r["answer_id"]].append(_flat(r["text"]))
-    arows = [["id", "model", "searches", "citations", "quotes_found", "rating", "correction", "comment"]] + [
+    arows = [["id", "model", "searches", "citations", "quotes_found", "read", "rating", "correction", "comment"]] + [
         [
             qid[a["question_id"]],
             a["model"],
             "|".join(model_q[a["answer_id"]]),
             " ".join(c.get("citation") or c.get("ref", "") for c in a["citations"]),
             " ".join({True: "1", False: "0"}.get(c.get("quote_found"), "-") for c in a["citations"]),
+            " ".join({True: "1", False: "0"}.get(c.get("read"), "-") for c in a["citations"]),
             a["rating"] or "",
             _flat(a["correction"]),
             _flat(next(q["comment"] for q in qs if q["question_id"] == a["question_id"])),

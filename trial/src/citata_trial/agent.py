@@ -13,9 +13,16 @@ from typing import Any
 
 from fastmcp.client import Client
 from pydantic import BaseModel, Field
-from pydantic_ai import Agent, UsageLimits
+from pydantic_ai import Agent, ModelRetry, RunContext, UsageLimits
 from pydantic_ai.mcp import MCPToolset, StdioTransport
-from pydantic_ai.messages import ERROR_OUTCOMES, ModelMessagesTypeAdapter, ToolCallPart, ToolReturnPart
+from pydantic_ai.messages import (
+    ERROR_OUTCOMES,
+    ModelMessage,
+    ModelMessagesTypeAdapter,
+    ModelRequest,
+    ToolCallPart,
+    ToolReturnPart,
+)
 from pydantic_ai.models import Model
 
 from citata_trial.config import Settings
@@ -63,7 +70,10 @@ def build_model(s: Settings) -> Model:
     from pydantic_ai.models.openai import OpenAIChatModel
     from pydantic_ai.providers.openai import OpenAIProvider
 
-    return OpenAIChatModel(s.model, provider=OpenAIProvider(base_url=s.model_base_url, api_key=s.model_api_key))
+    provider = OpenAIProvider(base_url=s.model_base_url, api_key=s.model_api_key)
+    # A profile set here is merged over the provider's own profile for the model, so only this one key changes
+    profile = None if s.forced_tool_choice else {"supports_forced_tool_choice": False}
+    return OpenAIChatModel(s.model, provider=provider, profile=profile)
 
 
 def toolset(s: Settings, person: str, as_of: dt.date) -> MCPToolset:
@@ -73,6 +83,22 @@ def toolset(s: Settings, person: str, as_of: dt.date) -> MCPToolset:
     # keep_alive=False: the subprocess ends with the answer, not whenever the transport is garbage collected
     transport = StdioTransport(s.citata_cmd, args, env=env, keep_alive=False)
     return MCPToolset(Client(transport), max_retries=2)
+
+
+def read_citations(messages: list[ModelMessage]) -> set[str]:
+    """The provisions whose whole text a kb_get call returned to the model, its context included."""
+    out: set[str] = set()
+    for m in messages:
+        if not isinstance(m, ModelRequest):
+            continue
+        for part in m.parts:
+            if not isinstance(part, ToolReturnPart) or part.tool_name != "kb_get" or part.outcome in ERROR_OUTCOMES:
+                continue
+            got = _result_dict(part.content) or {}
+            for p in [got, *got.get("context", [])]:
+                if isinstance(p, dict) and isinstance(p.get("citation"), str):
+                    out.add(p["citation"])
+    return out
 
 
 def _result_dict(content: Any) -> dict | None:
@@ -100,7 +126,28 @@ async def run(
 ) -> dict:
     """Answer one prompt. on_step gets each tool call as it happens ({tool, query|seeds|ref, hits?, error?}). Returns
     {text, citations, messages}; each citation is checked against citata (resolves, quote_found)."""
-    agent = Agent(model, output_type=Reply, instructions=instructions)
+    agent = Agent(model, output_type=Reply, instructions=instructions, retries={"tools": 1, "output": 2})
+
+    sent_back = False  # whether this answer's citations have been sent back once to be read
+
+    @agent.output_validator
+    async def read_first(ctx: RunContext, reply: Reply) -> Reply:
+        """Once per answer, send back citations of provisions the model has seen only in search snippets: a snippet
+        is cut, and the words left out may be the exception. What is still unread after that is marked, not refused."""
+        nonlocal sent_back
+        if sent_back:
+            return reply
+        read = read_citations(ctx.messages)
+        unread = await asyncio.to_thread(lambda: unread_refs(kb, person, as_of, [c.ref for c in reply.citations], read))
+        if unread:
+            sent_back = True
+            raise ModelRetry(
+                "You cited provisions whose whole text you have not read: "
+                + ", ".join(unread)
+                + ". Read each with kb_get, then answer again, citing only what the text you read supports."
+            )
+        return reply
+
     calls: dict[str, dict] = {}
     async with agent.iter(
         prompt,
@@ -146,23 +193,39 @@ async def run(
     if result is None:
         raise RunIncomplete("the run ended without a result")
     reply: Reply = result.output
+    read = read_citations(result.all_messages())
     return {
         "text": reply.text,
         "citations": await asyncio.to_thread(
-            lambda: [check(kb, person, as_of, c.ref, c.quote) for c in reply.citations]
+            lambda: [check(kb, person, as_of, c.ref, c.quote, read) for c in reply.citations]
         ),
         "messages": json.loads(ModelMessagesTypeAdapter.dump_json(result.all_messages())),
     }
 
 
-def check(kb: KB, person: str, as_of: dt.date, ref: str, quote: str) -> dict:
-    """A citation as the model gave it, checked by citata: does it resolve, is the quote in the provision."""
+def unread_refs(kb: KB, person: str, as_of: dt.date, refs: list[str], read: set[str]) -> list[str]:
+    """The refs that resolve to a provision the model has not read whole (a ref that does not resolve is left to
+    check, which reports it)."""
+    out = []
+    for ref in dict.fromkeys(refs):
+        if ref in read:
+            continue
+        c = kb.check(person, as_of, ref, None)
+        if c.get("resolves") and c.get("citation") not in read:
+            out.append(ref)
+    return out
+
+
+def check(kb: KB, person: str, as_of: dt.date, ref: str, quote: str, read: set[str] = frozenset()) -> dict:
+    """A citation as the model gave it, checked by citata: does it resolve, is the quote in the provision, and did
+    the model read the provision's whole text (kb_get) or only a search snippet."""
     c = kb.check(person, as_of, ref, quote)
     found = c.get("quote_found") and len("".join(quote.split())) >= MIN_QUOTE
     out = {"ref": ref, "quote": quote, "resolves": c.get("resolves", False), "quote_found": bool(found)}
     if out["resolves"]:
         p = kb.get(person, as_of, c["citation"])
         out |= {
+            "read": c["citation"] in read,
             "citation": c["citation"],
             "title": p["work"]["title"],
             "heading_path": p["heading_path"],

@@ -50,7 +50,8 @@ def build(session: Session, conn) -> MCPServer:
             "librarian has added); put a phrase in double quotes. If no provision has every word, provisions with any "
             "of them are returned instead, best first, and match_mode says 'any' (match='all' or 'any' "
             "forces one). Short keyword queries work better than sentences. A query that is a citation returns that provision "
-            f"first. Corpora: {listing}. filters may set issuer, doc_type or work (a citation key). Returns hits with "
+            "first, and so does a name a provision is known by but does not contain, such as a crime name (match "
+            f"'name', with the names). Corpora: {listing}. filters may set issuer, doc_type or work (a citation key). Returns hits with "
             "citation key, heading path, snippet, effective range and whether a newer version exists."
         )
     )

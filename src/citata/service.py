@@ -14,6 +14,7 @@ from __future__ import annotations
 import datetime as dt
 import re
 import threading
+import unicodedata
 from collections import Counter
 from dataclasses import dataclass, field, replace
 
@@ -265,6 +266,10 @@ class Service:
                     hits.append(self._hit(p["provision_id"], None, match="citation"))
             except NotFound:
                 pass
+        named = self._named(query, targets, filters)
+        for pid, names in named.items():
+            if pid != exact:
+                hits.append({**self._hit(pid, names, match="name"), "names": names})
 
         tokenizers = {
             r["corpus_key"]: r["tokenizer"]
@@ -290,7 +295,7 @@ class Service:
 
         used = "all" if match == "auto" else match
         found = run(used)
-        if match == "auto" and not found and not hits:
+        if match == "auto" and not found and exact is None:  # a name hit is no reason to give up on the words
             used = "any"
             found = run(used)
         found.sort(key=lambda r: (-r["rank"], r["provision_id"]))
@@ -309,7 +314,7 @@ class Service:
             )
         )
         for r in found:
-            if r["provision_id"] != exact:
+            if r["provision_id"] != exact and r["provision_id"] not in named:
                 hits.append(self._hit(r["provision_id"], words, match="full_text", rank=r["rank"]))
         truncated = len(hits) > limit
         out = {
@@ -574,6 +579,45 @@ class Service:
         self._current.add(corpus_key)
         return False
 
+    def _named(self, query: str, targets: list[str], filters: dict) -> dict[int, list[str]]:
+        """Provisions in force with a name (kb.provision_name) the query holds, compared after NFKC and case folding.
+        A name in a script written without spaces (Chinese, Japanese, Korean) matches anywhere in the query, and so
+        does a query word that is at least half of it: 职务侵占 finds 职务侵占罪, 侵占 alone does not. Any other name
+        matches only as whole words. Whole names first, then longer names first."""
+        q = unicodedata.normalize("NFKC", query).casefold()
+        squashed = _squash(q)
+        words = [w for w in (_squash(x) for x in query_words(q)) if len(w) >= 2]
+        spaced = " " + " ".join(re.findall(r"\w+", q)) + " "
+        rows = self.conn.execute(
+            r"""WITH n AS (
+                   SELECT n.*, lower(normalize(n.name, NFKC)) AS norm,
+                          n.name ~ '[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af\uf900-\ufaff]' AS unspaced
+                     FROM kb.provision_name n
+               ), m AS (
+                   SELECT n.*,
+                          CASE WHEN unspaced THEN strpos(%(q)s, regexp_replace(norm, '\s', '', 'g')) > 0
+                               ELSE strpos(%(s)s, ' ' || trim(regexp_replace(norm, '\W+', ' ', 'g')) || ' ') > 0
+                          END AS whole
+                     FROM n
+               )
+               SELECT p.provision_id, m.name, m.whole, w.cite_key, w.issuer, w.doc_type
+                 FROM m
+                 JOIN kb.work w USING (work_id)
+                 JOIN kb.versions_on(%(d)s) v ON v.work_id = m.work_id
+                 JOIN kb.provision p ON p.version_id = v.version_id AND p.path = m.path
+                WHERE w.corpus_key = ANY(%(c)s)
+                  AND (m.whole OR m.unspaced AND EXISTS (
+                           SELECT 1 FROM unnest(%(w)s::text[]) x
+                            WHERE strpos(m.norm, x) > 0 AND 2 * length(x) >= length(m.norm)))
+                ORDER BY m.whole DESC, length(m.name) DESC, p.provision_id, m.name""",
+            {"q": squashed, "s": spaced, "w": words, "d": self.s.as_of, "c": targets},
+        ).fetchall()
+        out: dict[int, list[str]] = {}
+        for r in rows:
+            if _passes(r, filters):
+                out.setdefault(r["provision_id"], []).append(r["name"])
+        return out
+
     def _hit(self, provision_id: int, words: list[str] | None, match: str, rank: float | None = None) -> dict:
         r = self.conn.execute(
             """SELECT p.*, v.version_date, v.effective_from, v.effective_to, v.end_reason, v.work_id,
@@ -613,6 +657,10 @@ class Service:
             "version": self._version_info(work, v),
             "heading_path": p["heading_path"],
             "text": p["body"],
+            "names": self.conn.execute(
+                """SELECT name, source FROM kb.provision_name WHERE work_id = %s AND path = %s ORDER BY name""",
+                (work["work_id"], p["path"]),
+            ).fetchall(),
             "assets": self.conn.execute(
                 "SELECT kind, caption, content, object_hash FROM kb.asset WHERE provision_id = %s ORDER BY ordinal",
                 (p["provision_id"],),

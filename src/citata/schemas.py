@@ -32,10 +32,11 @@ class Hit(BaseModel):
     effective_to: str | None
     newer_version_exists: bool
     match: str = Field(
-        description="'citation' when the query named this provision, 'full_text' when the index found it, "
-        "'expansion' or 'reference' when kb_expand found it"
+        description="'citation' when the query named this provision, 'name' when it held a name the provision is "
+        "known by, 'full_text' when the index found it, 'expansion' or 'reference' when kb_expand found it"
     )
     rank: float | None = None
+    names: list[str] | None = Field(None, description="With match 'name': the names the query matched")
 
 
 class SearchResult(BaseModel):
@@ -151,6 +152,11 @@ class SupersededBy(BaseModel):
     text_changed: bool | None
 
 
+class Name(BaseModel):
+    name: str = Field(description="A name the provision is known by but does not contain, such as a crime name")
+    source: str = Field(description="Where the name comes from")
+
+
 class Provision(BaseModel):
     notice: str = Field(description=NOTICE_DOC)
     as_of: str
@@ -159,6 +165,7 @@ class Provision(BaseModel):
     version: VersionInfo
     heading_path: str
     text: str
+    names: list[Name] = Field(default_factory=list)
     assets: list[Asset]
     pinpoint: Pinpoint | None = None
     context: list[Neighbour] | None = None

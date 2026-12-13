@@ -205,7 +205,7 @@ def service() -> Iterator[Callable[..., Service]]:
 def kb(make_db) -> str:
     """A loaded knowledge base, shared by read-only tests:
     law: a test regulation in two versions (in force 2025-01-01, then 2026-07-01), confirmed;
-    std: a test building standard; paper: a Markdown paper in a corpus without dates or confirmation;
+    std: a test building standard; DAM and SECRET 第四条 are named 档案移交时限条款; paper: a Markdown paper in a corpus without dates or confirmation;
     restricted: a corpus only the group 'legal' may read."""
     dsn = make_db()
     with connect(dsn) as conn:
@@ -238,6 +238,12 @@ def kb(make_db) -> str:
         load.confirm(conn, "SECRET", dt.date(2024, 12, 1), "librarian")
         load.add_relation(conn, "interprets", "WH1@2025-03-01#3.1.2", "DAM@2024-12-01#第六条")
         load.add_synonym(conn, "law", "电子档案", "数字档案", "librarian")
+        names = [
+            ("DAM", "第四条", "档案移交时限条款", "测试用名称表"),
+            ("SECRET", "第四条", "档案移交时限条款", "测试用名称表"),
+            ("OB2025", "Results", "Book Storage", "a list written for the tests"),
+        ]
+        load.add_names(conn, names, "librarian")
         conn.execute(
             """INSERT INTO kb.external_link (system, object_kind, object_id, provision_id, added_by)
                SELECT 'checker', 'rule', 'R-17', p.provision_id, 'librarian'

@@ -32,6 +32,7 @@
           {% if not c.resolves %}<p class="bad">{{ t('q.missing', p=c.problem) }}</p>
           {% elif c.quote_found %}<p class="ok">{{ t('q.quote_ok') }}</p>
           {% else %}<p class="bad">{{ t('q.quote_bad') }}</p>{% endif %}
+          {% if c.resolves and c.read is false %}<p class="bad">{{ t('q.not_read') }}</p>{% endif %}
           {% if c.text %}<details><summary>{{ t('q.full') }}</summary><p class="body">{{ c.text }}</p></details>{% endif %}
           {% if c.citation %}{{ judge('cite', a.answer_id, c.citation, grades.cite) }}{% endif %}
         </section>

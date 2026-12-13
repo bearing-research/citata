@@ -8,10 +8,16 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from pydantic_ai.messages import ModelMessage, ModelResponse, ToolCallPart, ToolReturnPart
+from pydantic_ai.messages import (
+    ModelMessage,
+    ModelRequest,
+    ModelResponse,
+    ToolCallPart,
+    ToolReturnPart,
+)
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
-from citata_trial import auth, store
+from citata_trial import agent, auth, config, store
 from citata_trial.config import ConfigError, Site, load_site
 
 DAM4 = "DAM@2024-01-01#第四条"
@@ -156,7 +162,7 @@ def test_export_includes_answers(signed_in, trial_conn, grab):
     )
     files = export.export(trial_conn)
     pid = f"p{qid:04d}"
-    assert f"{pid}\tscripted\t档案 移交\t{DAM4}\t1\tpartial\t还要看第五条\t" in files["answers.tsv"]
+    assert f"{pid}\tscripted\t档案 移交\t{DAM4}\t1\t1\tpartial\t还要看第五条\t" in files["answers.tsv"]
     assert f"{pid}\t《示例档案管理办法》第五条\tDAM@2024-01-01#第五条" in files["misses.tsv"]
     assert "DAM#第五条" in files["gold.tsv"]
 
@@ -294,3 +300,76 @@ def test_a_follow_on_search_shows_in_the_steps(signed_in, missing):
     else:
         assert f"顺着找：{DAM4}（" in page and f"顺着找：{DAM4}（0 条）" not in page  # 移交 leads on to 第五条
     assert "原文核对一致" in page
+
+
+@pytest.mark.parametrize(("value", "forced"), [(None, True), ("1", True), ("0", False), ("false", False)])
+def test_a_forced_tool_choice_can_be_turned_off(monkeypatch, value, forced):
+    """Claude Sonnet and Opus 5.5 refuse tool_choice "required", which an output tool asks for by default."""
+    monkeypatch.setenv("TRIAL_MODEL", "some-model")
+    monkeypatch.setenv("TRIAL_MODEL_BASE_URL", "https://models.example/v1/")
+    monkeypatch.setenv("TRIAL_MODEL_API_KEY", "not-a-key")
+    if value is None:
+        monkeypatch.delenv("TRIAL_MODEL_FORCED_TOOL_CHOICE", raising=False)
+    else:
+        monkeypatch.setenv("TRIAL_MODEL_FORCED_TOOL_CHOICE", value)
+    s = config.from_env()
+    assert s.forced_tool_choice is forced
+    assert agent.build_model(s).profile.get("supports_forced_tool_choice") is forced
+
+
+def snippet_citer(read_on_retry: bool) -> FunctionModel:
+    """Search, then cite the first hit from its snippet without reading it; when sent back, read it or not."""
+
+    def fn(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        done = returns(messages)
+        answered = info.output_tools[0].name
+        sent_back = any(p.tool_name == answered for p in done)  # an answer came back, refused
+        if not done:
+            return ModelResponse(parts=[ToolCallPart("kb_search", {"query": "档案 移交"})])
+        if sent_back and read_on_retry and done[-1].tool_name != "kb_get":
+            return ModelResponse(parts=[ToolCallPart("kb_get", {"ref": DAM4})])
+        out = {"text": "业务结束后三十日内移交。[1]", "citations": [{"ref": DAM4, "quote": QUOTE}]}
+        return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, out)])
+
+    return FunctionModel(fn, model_name="scripted")
+
+
+def test_a_citation_from_a_snippet_is_sent_back_to_be_read(signed_in, trial_conn):
+    c = signed_in(snippet_citer(read_on_retry=True))
+    qid = ask(c)
+    page = wait(c, qid)
+    assert "原文核对一致" in page and "只看了检索摘要" not in page
+    row = trial_conn.execute("SELECT citations FROM trial.answer WHERE question_id = %s", (qid,)).fetchone()
+    assert [x["read"] for x in row["citations"]] == [True]
+
+
+def test_a_citation_still_unread_is_marked(signed_in):
+    c = signed_in(snippet_citer(read_on_retry=False))
+    page = wait(c, ask(c))
+    assert "原文核对一致" in page and "模型没有读这一条的全文，只看了检索摘要" in page
+
+
+def test_the_read_check_runs_after_another_retry(signed_in):
+    """An answer refused for another reason first (a malformed citation list) is still checked for unread citations."""
+    base = snippet_citer(read_on_retry=False).function
+    calls = []
+
+    def fn(messages, info):
+        calls.append(1)
+        if len(returns(messages)) == 1:  # the first answer is malformed
+            return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, {"text": "x", "citations": "bad"})])
+        return base(messages, info)
+
+    c = signed_in(FunctionModel(fn, model_name="scripted"))
+    page = wait(c, ask(c))
+    assert "只看了检索摘要" in page and len(calls) == 4  # search, malformed, sent back, answer
+
+
+def test_a_provision_read_as_context_counts_as_read():
+    ret = ToolReturnPart(
+        "kb_get",
+        {"citation": "A@2024-01-01#第四条", "context": [{"citation": "A@2024-01-01#第五条"}, {"text": "x"}]},
+        tool_call_id="1",
+    )
+    other = ToolReturnPart("kb_search", {"citation": "A@2024-01-01#第六条"}, tool_call_id="2")
+    assert agent.read_citations([ModelRequest(parts=[ret, other])]) == {"A@2024-01-01#第四条", "A@2024-01-01#第五条"}
