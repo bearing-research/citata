@@ -1,4 +1,5 @@
-"""The trial app's pages (FastAPI, Jinja2, a little plain JavaScript, nothing from a CDN). Chinese only.
+"""The trial app's pages (FastAPI, Jinja2, a little plain JavaScript, nothing from a CDN), in Chinese or English
+(i18n: TRIAL_LANG, or Chinese when every corpus is Chinese).
 
 Every page needs a signed-in tester (an invite link starts the session). 问答 starts the model in a background task
 and the page polls for its steps; 搜条文 calls citata directly. Judgements are small form posts."""
@@ -7,6 +8,7 @@ import asyncio
 import datetime as dt
 import io
 import logging
+import time
 import zipfile
 from collections.abc import Iterator
 from contextlib import asynccontextmanager
@@ -20,27 +22,30 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic_ai.models import Model
 
-from citata_trial import agent, auth, export, store
+from citata_trial import agent, auth, export, i18n, store
 from citata_trial.config import TZ, Settings, from_env
 from citata_trial.db import connect
 from citata_trial.kb import KB, NotFound
 
 log = logging.getLogger("citata_trial")
 HERE = Path(__file__).resolve().parent
-HIT_LABELS = tuple(store.GRADES["hit"])
-CITE_LABELS = tuple(store.GRADES["cite"])
 SEARCH_LIMIT = 10
+LANG_TTL = 60  # seconds between looks at the corpora's languages (auto)
 
 
 class SignInNeeded(Exception):
     pass
 
 
+class Blank(Exception):
+    """A form field held only white space."""
+
+
 def clean(text: str) -> str:
-    """Form text without surrounding white space; nothing left is refused, as an empty form is."""
+    """Form text without surrounding white space; nothing left is refused (422), as an empty form is."""
     text = text.strip()
     if not text:
-        raise HTTPException(422, "请填写内容")
+        raise Blank()
     return text
 
 
@@ -52,7 +57,24 @@ def create_app(settings: Settings | None = None, model: Model | None = None) -> 
     s = settings or from_env()
     kb = KB(s.kb_dsn)
     templates = Jinja2Templates(directory=HERE / "templates")
-    templates.env.globals["site"] = s.site  # the deployment's wording, in every page
+    chosen: dict[str, Any] = {"lang": None, "at": 0.0}
+
+    def lang() -> str:
+        """The app's language: TRIAL_LANG, or from the corpora's languages, looked at once a minute."""
+        if s.lang != "auto":
+            return s.lang
+        now = time.monotonic()
+        if chosen["lang"] is None or now - chosen["at"] > LANG_TTL:
+            chosen["lang"], chosen["at"] = i18n.choose(s.lang, kb.languages()), now
+        return chosen["lang"]
+
+    def msg(key: str, **kw) -> str:
+        return i18n.text(lang(), key, **kw)
+
+    templates.env.globals["t"] = msg  # every page's wording
+    templates.env.globals["lang"] = lang
+    templates.env.globals["site"] = lambda name: s.site.get(name, lang())  # the deployment's wording
+    templates.env.globals["site_starters"] = s.site.starters
     templates.env.filters["local"] = lambda d: d.astimezone(TZ)  # a stored time in the testers' time zone
     tasks: set[asyncio.Task] = set()
     loop: list[asyncio.AbstractEventLoop] = []  # the app's event loop, set at start-up; answers run on it
@@ -72,7 +94,7 @@ def create_app(settings: Settings | None = None, model: Model | None = None) -> 
             t.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
 
-    app = FastAPI(title="条文试用台", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
+    app = FastAPI(title="citata trial", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
     app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
 
     @app.middleware("http")
@@ -81,12 +103,16 @@ def create_app(settings: Settings | None = None, model: Model | None = None) -> 
         if request.method == "POST":
             origin = request.headers.get("origin") or request.headers.get("referer")
             if origin and urlsplit(origin).netloc != request.headers.get("host"):
-                return Response("跨站请求被拒绝", status_code=403)
+                return Response(msg("err.cross_site"), status_code=403)
         return await call_next(request)
 
     @app.exception_handler(SignInNeeded)
     def sign_in_needed(request: Request, exc: SignInNeeded):
         return templates.TemplateResponse(request, "signin.html", {}, status_code=401)
+
+    @app.exception_handler(Blank)
+    def blank(request: Request, exc: Blank):
+        return JSONResponse({"detail": msg("err.blank")}, status_code=422)
 
     @app.exception_handler(store.Refused)
     def refused(request: Request, exc: store.Refused):
@@ -108,7 +134,7 @@ def create_app(settings: Settings | None = None, model: Model | None = None) -> 
 
     def get_admin(t: Tester) -> dict:
         if not t["is_admin"]:
-            raise HTTPException(403, "仅管理员可用")
+            raise HTTPException(403, msg("err.admin_only"))
         return t
 
     Admin = Annotated[dict, Depends(get_admin)]
@@ -195,7 +221,17 @@ def create_app(settings: Settings | None = None, model: Model | None = None) -> 
                 )
 
         try:
-            out = await agent.run(s, get_model(), kb, person, question["as_of"], prompt, history, on_step)
+            out = await agent.run(
+                s,
+                get_model(),
+                kb,
+                person,
+                question["as_of"],
+                prompt,
+                history,
+                on_step,
+                s.site.get("instructions", lang()),
+            )
         except asyncio.CancelledError:
             await asyncio.to_thread(write, store.fail_answer, answer_id, "cancelled")
             raise
@@ -212,9 +248,9 @@ def create_app(settings: Settings | None = None, model: Model | None = None) -> 
                 conn, t["tester_id"], question["question_id"], prompt, s.model or "unknown", s.daily_limit
             )
         except store.Busy:
-            raise HTTPException(409, "上一个回答还没完成") from None
+            raise HTTPException(409, msg("err.busy")) from None
         if answer_id is None:
-            raise HTTPException(429, "今天的提问次数已用完，明天再来。搜条文不受限制。")
+            raise HTTPException(429, msg("err.limit"))
         return answer_id
 
     def launch(question: dict, answer_id: int, t: dict, prompt: str, history: list | None) -> None:
@@ -312,11 +348,9 @@ def create_app(settings: Settings | None = None, model: Model | None = None) -> 
             queries=store.queries(conn, question_id, "tester"),
             judged=store.judgments(conn, question_id),
             misses=store.misses(conn, question_id),
-            hit_labels=HIT_LABELS,
-            cite_labels=CITE_LABELS,
             grades=store.GRADES,
-            ratings={v: k for k, v in store.RATINGS.items()},
-            outcomes={v: k for k, v in store.OUTCOMES.items()},
+            ratings=store.RATINGS,
+            outcomes=store.OUTCOMES,
             left=max(0, s.daily_limit - store.asked_today(conn, t["tester_id"])),
         )
 
@@ -368,7 +402,7 @@ def create_app(settings: Settings | None = None, model: Model | None = None) -> 
         try:
             p = kb.get(t["code"], on or s.day, ref)
         except NotFound:
-            return HTMLResponse("<p>没有找到这一条。</p>", status_code=404)
+            return HTMLResponse(f"<p>{msg('err.not_found')}</p>", status_code=404)
         return templates.TemplateResponse(request, "provision.html", {"p": p})
 
     # --- what the knowledge base holds ---------------------------------------------------------------------------
@@ -427,7 +461,7 @@ def create_app(settings: Settings | None = None, model: Model | None = None) -> 
     @app.post("/admin/testers/{tester_id}/active")
     def set_active(tester_id: int, t: Admin, conn: Conn, active: Annotated[bool, Form()]):
         if tester_id == t["tester_id"] and not active:
-            raise HTTPException(400, "不能停用自己")
+            raise HTTPException(400, msg("err.self"))
         known_tester(conn, tester_id)
         auth.set_active(conn, tester_id, active)
         return RedirectResponse("/admin", status_code=303)

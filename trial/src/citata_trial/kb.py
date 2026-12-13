@@ -31,6 +31,11 @@ class KB:
         with self.service(person, as_of) as svc:
             return svc.kb_get(ref)
 
+    def languages(self) -> list[str]:
+        """The languages of the corpora everyone may read (no group), for choosing the app's language."""
+        with self.service("trial-app", dt.date.today()) as svc:
+            return [c["language"] for c in svc.corpora()]
+
     def contents(self, person: str, as_of: dt.date) -> dict:
         """Each readable corpus with the documents in force on as_of."""
         with self.service(person, as_of) as svc:

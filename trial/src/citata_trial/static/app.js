@@ -1,4 +1,7 @@
 // Judging buttons, lazy full text, and polling a running answer. No libraries.
+// The wording comes from the page (#messages), in the app's language.
+const M = JSON.parse(document.getElementById("messages").textContent);
+const fill = (s, vals) => s.replace(/\{(\w+)\}/g, (_, k) => vals[k]);
 document.addEventListener("click", async (e) => {
   const b = e.target.closest("button[data-judge]");
   if (!b) return;
@@ -9,7 +12,7 @@ document.addEventListener("click", async (e) => {
     citation: group.dataset.citation, label: on ? "" : b.dataset.judge,
   });
   const r = await fetch("/judge", { method: "POST", body });
-  if (!r.ok) { alert("没有保存，请再试一次。"); return; }
+  if (!r.ok) { alert(M.not_saved); return; }
   group.querySelectorAll("button[data-judge]").forEach((x) => x.setAttribute("aria-pressed", "false"));
   if (!on) b.setAttribute("aria-pressed", "true");
 });
@@ -21,7 +24,7 @@ document.addEventListener("toggle", async (e) => {
   let r;
   try { r = await fetch("/provision?" + new URLSearchParams({ ref: d.dataset.ref })); } catch { r = null; }
   if (r && r.status === 401) { location.reload(); return; }
-  if (!r || (!r.ok && r.status !== 404)) { box.textContent = "没有打开，请收起后再试一次。"; return; }
+  if (!r || (!r.ok && r.status !== 404)) { box.textContent = M.not_opened; return; }
   box.innerHTML = await r.text();
   d.dataset.loaded = "1";
 }, true);
@@ -39,8 +42,8 @@ if (poll) {
     const a = await r.json();
     list.replaceChildren(...a.steps.map((s) => {
       const li = document.createElement("li");
-      li.textContent = s.tool === "kb_search" ? "搜索：" + s.query + "（" + (s.hits || []).length + " 条）"
-        : "读取：" + (s.ref || s.tool) + (s.error ? "（没有这一条）" : "");
+      li.textContent = s.tool === "kb_search" ? fill(M.step_search, { q: s.query, n: (s.hits || []).length })
+        : fill(M.step_read, { r: s.ref || s.tool }) + (s.error ? M.step_none : "");
       return li;
     }));
     if (a.status === "running") setTimeout(tick, wait);
@@ -62,7 +65,7 @@ if (filter) {
     for (const d of document.querySelectorAll("#contents details")) {
       const n = d.querySelectorAll("li:not([hidden])").length;
       d.hidden = n === 0;
-      d.querySelector("[data-count]").textContent = `${n} 件`;
+      d.querySelector("[data-count]").textContent = fill(M.count, { n });
       shown += n;
     }
     document.getElementById("shown").textContent = shown;

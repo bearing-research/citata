@@ -74,14 +74,14 @@ def test_answer_with_checked_citation(signed_in, grab):
     assert "搜索：档案 移交（" in page and "（0 条）" not in page and f"读取：{DAM4}" in page
     aid = int(grab(r'id="a(\d+)"', page))
     r = c.post(
-        "/judge", data={"question_id": qid, "kind": "cite", "source_id": aid, "citation": DAM4, "label": "引用正确"}
+        "/judge", data={"question_id": qid, "kind": "cite", "source_id": aid, "citation": DAM4, "label": "right"}
     )
     assert r.json() == {"grade": 2}
     r = c.post(
-        "/judge", data={"question_id": qid, "kind": "cite", "source_id": aid, "citation": DAM4, "label": "部分相关"}
+        "/judge", data={"question_id": qid, "kind": "cite", "source_id": aid, "citation": DAM4, "label": "partial"}
     )
     assert r.status_code == 404  # a citation is right or wrong
-    c.post(f"/a/{aid}/rate", data={"question_id": qid, "rating": "对", "correction": "", "where": ""})
+    c.post(f"/a/{aid}/rate", data={"question_id": qid, "rating": "right", "correction": "", "where": ""})
     assert "已评价：对" in c.get(f"/q/{qid}").text
 
 
@@ -149,7 +149,7 @@ def test_export_includes_answers(signed_in, trial_conn, grab):
         f"/a/{aid}/rate",
         data={
             "question_id": qid,
-            "rating": "部分对",
+            "rating": "partial",
             "correction": "还要看第五条",
             "where": "《示例档案管理办法》第五条",
         },
@@ -188,10 +188,10 @@ def test_ask_judgements_export_without_a_rating(signed_in, trial_conn, grab):
     qid = ask(c)
     page = wait(c, qid)
     aid = int(grab(r'id="a(\d+)"', page))
-    c.post("/judge", data={"question_id": qid, "kind": "cite", "source_id": aid, "citation": DAM4, "label": "引用不对"})
+    c.post("/judge", data={"question_id": qid, "kind": "cite", "source_id": aid, "citation": DAM4, "label": "wrong"})
     page = c.post(f"/q/{qid}/search", data={"text": "档案 移交"}).text
     source = grab(r'data-kind="hit" data-source="(\d+)"', page)
-    c.post("/judge", data={"question_id": qid, "kind": "hit", "source_id": source, "citation": DAM4, "label": "能回答"})
+    c.post("/judge", data={"question_id": qid, "kind": "hit", "source_id": source, "citation": DAM4, "label": "yes"})
     files = export.export(trial_conn)
     pid = f"p{qid:04d}"
     assert f"{pid}\tanswer\t{DAM4}\t0\t" in files["judgments.tsv"]
@@ -227,7 +227,7 @@ def test_the_deployments_prompt_and_wording_are_used(settings, signed_in, tmp_pa
         encoding="utf-8",
     )
     site = load_site(tmp_path / "site.toml")
-    assert site.ask_label == Site().ask_label  # keys left out keep their defaults
+    assert site.get("ask_label", "zh") == Site().get("ask_label", "zh")  # keys left out keep their defaults
     seen: list[str | None] = []
     base = script()
 

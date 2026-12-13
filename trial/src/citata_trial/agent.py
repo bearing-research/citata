@@ -50,12 +50,12 @@ MAX_REQUESTS = 12  # model calls per answer; a bound on cost and on loops
 
 
 class Cite(BaseModel):
-    ref: str = Field(description="工具返回的 citation，原样照抄")
-    quote: str = Field(description="从该条原文中逐字摘录的文字")
+    ref: str = Field(description="the citation exactly as the tool returned it")
+    quote: str = Field(description="words copied exactly from that provision's text")
 
 
 class Reply(BaseModel):
-    text: str = Field(description="回答正文，用 [1]、[2] 标注引用")
+    text: str = Field(description="the answer, citations marked [1], [2]")
     citations: list[Cite] = Field(default_factory=list)
 
 
@@ -96,10 +96,11 @@ async def run(
     prompt: str,
     history: list | None,
     on_step: Callable[[dict], Awaitable[None]],
+    instructions: str,
 ) -> dict:
     """Answer one prompt. on_step gets each tool call as it happens ({tool, query|ref, hits?}). Returns
     {text, citations, messages}; each citation is checked against citata (resolves, quote_found)."""
-    agent = Agent(model, output_type=Reply, instructions=s.site.instructions)
+    agent = Agent(model, output_type=Reply, instructions=instructions)
     calls: dict[str, dict] = {}
     async with agent.iter(
         prompt,

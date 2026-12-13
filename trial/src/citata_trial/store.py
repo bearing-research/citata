@@ -9,9 +9,10 @@ from psycopg.types.json import Jsonb
 
 from citata_trial.config import TZ
 
-GRADES = {"hit": {"能回答": 2, "部分相关": 1, "不相关": 0}, "cite": {"引用正确": 2, "引用不对": 0}}
-RATINGS = {"对": "right", "部分对": "partial", "错": "wrong"}
-OUTCOMES = {"找到了": "found", "找到一部分": "partial", "没找到": "none"}
+# Codes, as forms post them; testers read them in their language (i18n: grade.<kind>.<code>, rating.*, outcome.*).
+GRADES = {"hit": {"yes": 2, "partial": 1, "no": 0}, "cite": {"right": 2, "wrong": 0}}
+RATINGS = ("right", "partial", "wrong")
+OUTCOMES = ("found", "partial", "none")
 
 
 class Refused(Exception):
@@ -197,7 +198,7 @@ def rate(conn, answer_id: int, tester_id: int, label: str | None, correction: st
              FROM trial.question q
             WHERE a.answer_id = %s AND q.question_id = a.question_id AND q.tester_id = %s AND a.status = 'done'
         RETURNING a.question_id""",
-        (RATINGS.get(label) if label else None, correction.strip()[:2000], answer_id, tester_id),
+        (label or None, correction.strip()[:2000], answer_id, tester_id),
     ).fetchone()
     if row is None:
         raise Refused("no such answer for this tester")
@@ -232,7 +233,7 @@ def finish(conn, question_id: int, tester_id: int, label: str | None, comment: s
     conn.execute(
         """UPDATE trial.question SET outcome = %s, comment = nullif(%s, ''), finished_at = now()
             WHERE question_id = %s""",
-        (OUTCOMES.get(label) if label else None, comment.strip()[:2000], question_id),
+        (label or None, comment.strip()[:2000], question_id),
     )
 
 

@@ -1,8 +1,10 @@
 # 条文试用台 (citata trial)
 
 A small web app in front of a citata knowledge base, for testers (practitioners who will use it) to try it and say
-what is right and wrong. For development and testing only; it is not part of the service. Chinese only, phone
-first.
+what is right and wrong. For development and testing only; it is not part of the service. Phone first.
+
+The pages are in Chinese when every corpus testers can read is Chinese, and in English otherwise (`TRIAL_LANG`
+= `auto`, the default; `zh` or `en` fixes it). Their wording is in `src/citata_trial/i18n.py`.
 
 - **问答**: the tester asks in a sentence. A model answers with citations, using citata's MCP tools
   (`kb_search`, `kb_get`, ...). The agent loop is [Pydantic AI](https://ai.pydantic.dev)'s; the model is any

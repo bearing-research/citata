@@ -18,7 +18,7 @@ def test_search_shows_hits_and_judging(signed_in, grab):
     source = grab(r'data-kind="hit" data-source="(\d+)" data-citation="' + re.escape(DAM4), page)
     r = c.post(
         "/judge",
-        data={"question_id": qid, "kind": "hit", "source_id": source, "citation": DAM4, "label": "能回答"},
+        data={"question_id": qid, "kind": "hit", "source_id": source, "citation": DAM4, "label": "yes"},
     )
     assert r.json() == {"grade": 2}
     assert 'aria-pressed="true">能回答' in c.get(f"/q/{qid}").text
@@ -37,7 +37,7 @@ def test_judging_a_citation_not_shown_is_refused(signed_in, grab):
             "kind": "hit",
             "source_id": source,
             "citation": "DAM@2024-01-01#第九十九条",
-            "label": "能回答",
+            "label": "yes",
         },
     )
     assert r.status_code == 404
@@ -65,9 +65,9 @@ def test_finish_and_export(settings, signed_in, trial_conn, grab):
     c = signed_in()
     qid, page = search(c, "档案 移交", "档案多久要移交？")
     source = grab(r'data-kind="hit" data-source="(\d+)"', page)
-    c.post("/judge", data={"question_id": qid, "kind": "hit", "source_id": source, "citation": DAM4, "label": "能回答"})
+    c.post("/judge", data={"question_id": qid, "kind": "hit", "source_id": source, "citation": DAM4, "label": "yes"})
     c.post(f"/q/{qid}/search", data={"text": "移交 期限"})
-    r = c.post(f"/q/{qid}/finish", data={"outcome": "找到了", "comment": "我们叫归档"}, follow_redirects=False)
+    r = c.post(f"/q/{qid}/finish", data={"outcome": "found", "comment": "我们叫归档"}, follow_redirects=False)
     assert r.status_code == 303
     files = export.export(trial_conn)
     pid = f"p{qid:04d}"
@@ -81,13 +81,13 @@ def test_a_wrong_judgement_keeps_a_citation_out_of_gold(signed_in, trial_conn, g
     from citata_trial import export
 
     a, b = signed_in(name="甲"), signed_in(name="乙")
-    for c, label in ((a, "能回答"), (b, "不相关")):
+    for c, label in ((a, "yes"), (b, "no")):
         qid, page = search(c, "档案 移交")
         source = grab(r'data-kind="hit" data-source="(\d+)"', page)
         c.post(
             "/judge", data={"question_id": qid, "kind": "hit", "source_id": source, "citation": DAM4, "label": label}
         )
-        c.post(f"/q/{qid}/finish", data={"outcome": "找到了"})
+        c.post(f"/q/{qid}/finish", data={"outcome": "found"})
     gold = export.export(trial_conn)["gold.tsv"]
     assert gold.count("DAM#第四条") == 1  # gold is per question: the tester who said 不相关 adds none
 

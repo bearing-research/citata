@@ -1,4 +1,10 @@
-from citata_trial import auth
+import re
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+
+from citata_trial import auth, i18n, store
 
 
 def test_invite_works_once(settings, trial_conn, signed_in):
@@ -76,3 +82,44 @@ def test_blank_input_is_refused(signed_in):
     assert c.post("/ask", data={"text": "   "}).status_code == 422
     assert c.post("/search", data={"text": "档案", "question": "  "}).status_code == 200
     assert c.post("/search", data={"text": "  "}).status_code == 422
+
+
+def test_both_languages_have_every_message():
+    zh, en = i18n.MESSAGES["zh"], i18n.MESSAGES["en"]
+    assert zh.keys() == en.keys()
+    assert i18n.SITE_DEFAULTS["zh"].keys() == i18n.SITE_DEFAULTS["en"].keys()
+    used = set()
+    for f in (Path(i18n.__file__).parent / "templates").glob("*.html"):
+        used |= set(re.findall(r"""\bt\(\s*'([a-z_]+\.[a-z_]+)'\s*[,)]""", f.read_text(encoding="utf-8")))
+    assert used and used <= zh.keys()
+    codes = [f"grade.{k}.{c}" for k, cs in store.GRADES.items() for c in cs]
+    codes += [f"rating.{r}" for r in store.RATINGS] + [f"outcome.{o}" for o in store.OUTCOMES]
+    codes += [f"judge.{k}" for k in store.GRADES]
+    assert set(codes) <= zh.keys()
+
+
+@pytest.mark.parametrize(
+    ("setting", "langs", "expected"),
+    [
+        ("auto", ["zh", "zh"], "zh"),
+        ("auto", ["zh", "en"], "en"),
+        ("auto", [], "en"),
+        ("zh", ["en"], "zh"),
+        ("en", ["zh"], "en"),
+    ],
+)
+def test_language_follows_the_corpora(setting, langs, expected):
+    assert i18n.choose(setting, langs) == expected
+
+
+def test_pages_in_english(settings, signed_in):
+    c = signed_in(settings=replace(settings, lang="en"))
+    home = c.get("/").text
+    assert 'lang="en"' in home and "What would you like to ask?" in home and "问答" not in home
+    assert "Documents held" in c.get("/kb").text
+    assert c.post("/ask", data={"text": "  "}).json() == {"detail": "Please fill this in"}
+
+
+def test_pages_in_chinese_for_a_chinese_knowledge_base(signed_in):
+    home = signed_in().get("/").text  # auto, and the test knowledge base is Chinese only
+    assert 'lang="zh-CN"' in home and "问答" in home
