@@ -92,7 +92,9 @@ def export(conn) -> dict[str, str]:
     for r in queries:
         if r["answer_id"]:
             model_q[r["answer_id"]].append(_flat(r["text"]))
-    arows = [["id", "model", "searches", "citations", "quotes_found", "read", "rating", "correction", "comment"]] + [
+    head = ["id", "model", "searches", "citations", "quotes_found", "read", "rating", "correction", "comment"]
+    head += ["seconds", "requests", "input_tokens", "output_tokens", "cost_usd"]
+    arows = [head] + [
         [
             qid[a["question_id"]],
             a["model"],
@@ -103,6 +105,8 @@ def export(conn) -> dict[str, str]:
             a["rating"] or "",
             _flat(a["correction"]),
             _flat(next(q["comment"] for q in qs if q["question_id"] == a["question_id"])),
+            f"{(a['finished_at'] - a['created_at']).total_seconds():.1f}" if a["finished_at"] else "",
+            *[(a["usage"] or {}).get(k, "") for k in ("requests", "input_tokens", "output_tokens", "cost")],
         ]
         for a in answers
     ]

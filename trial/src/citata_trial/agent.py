@@ -9,6 +9,7 @@ import datetime as dt
 import json
 import os
 from collections.abc import Awaitable, Callable
+from decimal import Decimal
 from typing import Any
 
 from fastmcp.client import Client
@@ -24,6 +25,7 @@ from pydantic_ai.messages import (
     ToolReturnPart,
 )
 from pydantic_ai.models import Model
+from pydantic_ai.usage import RunUsage
 
 from citata_trial.config import Settings
 from citata_trial.kb import KB
@@ -76,6 +78,19 @@ def build_model(s: Settings) -> Model:
     return OpenAIChatModel(s.model, provider=provider, profile=profile)
 
 
+def usage_dict(u: RunUsage, price: tuple[Decimal, Decimal] | None) -> dict:
+    """What a run used: model calls, tokens, and the cost in USD as text (from price, USD per million input and
+    output tokens, when given; else Pydantic AI's own estimate; absent when neither knows the model)."""
+    out: dict[str, Any] = {"requests": u.requests, "input_tokens": u.input_tokens, "output_tokens": u.output_tokens}
+    if price is not None:
+        cost: Decimal | None = (u.input_tokens * price[0] + u.output_tokens * price[1]) / 1_000_000
+    else:
+        cost = u.cost
+    if cost is not None:
+        out["cost"] = format(cost, "f")  # never in exponent notation, which a small Decimal prints in
+    return out
+
+
 def toolset(s: Settings, person: str, as_of: dt.date) -> MCPToolset:
     """citata's MCP server for one answer, started as the tester for the question's date."""
     env = {k: os.environ[k] for k in ENV_PASSED if k in os.environ} | {"CITATA_DSN": s.kb_dsn}
@@ -123,9 +138,11 @@ async def run(
     history: list | None,
     on_step: Callable[[dict], Awaitable[None]],
     instructions: str,
+    on_usage: Callable[[dict], Awaitable[None]] | None = None,
 ) -> dict:
-    """Answer one prompt. on_step gets each tool call as it happens ({tool, query|seeds|ref, hits?, error?}). Returns
-    {text, citations, messages}; each citation is checked against citata (resolves, quote_found)."""
+    """Answer one prompt. on_step gets each tool call as it happens ({tool, query|seeds|ref, hits?, error?}), on_usage
+    what the run has used after each model call (usage_dict). Returns {text, citations, messages, usage}; each
+    citation is checked against citata (resolves, quote_found)."""
     agent = Agent(model, output_type=Reply, instructions=instructions, retries={"tools": 1, "output": 2})
 
     sent_back = False  # whether this answer's citations have been sent back once to be read
@@ -149,6 +166,7 @@ async def run(
         return reply
 
     calls: dict[str, dict] = {}
+    seen_requests = 0
     async with agent.iter(
         prompt,
         message_history=ModelMessagesTypeAdapter.validate_python(history) if history else None,
@@ -156,6 +174,10 @@ async def run(
         usage_limits=UsageLimits(request_limit=MAX_REQUESTS),
     ) as run_:
         async for node in run_:
+            used = run_.usage
+            if on_usage is not None and used.requests != seen_requests:  # a model call has finished
+                seen_requests = used.requests
+                await on_usage(usage_dict(used, s.model_price))
             if Agent.is_call_tools_node(node):
                 for part in node.model_response.parts:
                     if isinstance(part, ToolCallPart) and part.tool_name in TOOLS:
@@ -200,6 +222,7 @@ async def run(
             lambda: [check(kb, person, as_of, c.ref, c.quote, read) for c in reply.citations]
         ),
         "messages": json.loads(ModelMessagesTypeAdapter.dump_json(result.all_messages())),
+        "usage": usage_dict(result.usage, s.model_price),
     }
 
 

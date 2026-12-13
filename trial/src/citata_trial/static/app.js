@@ -29,9 +29,25 @@ document.addEventListener("toggle", async (e) => {
   d.dataset.loaded = "1";
 }, true);
 
+// An answer's time, model calls, tokens and cost on one line, as the page renders it (web.meter).
+const meter = (elapsed, u) => {
+  const parts = [fill(M.meter_time, { s: Math.round(elapsed) })];
+  if (u) {
+    parts.push(fill(M.meter_calls, { n: u.requests || 0 }));
+    parts.push(fill(M.meter_tokens, { i: (u.input_tokens || 0).toLocaleString("en-US"), o: (u.output_tokens || 0).toLocaleString("en-US") }));
+    if (u.cost != null) parts.push(fill(M.meter_cost, { c: Number(u.cost).toFixed(4) }));
+  }
+  return parts.join(M.meter_sep);
+};
+
 const poll = document.querySelector("[data-poll]");
 if (poll) {
   const list = poll.querySelector(".steps");
+  const line = poll.querySelector(".meter");
+  // the clock runs here between polls, from the server's elapsed time, so a wrong clock on the phone does not matter
+  let base = Number(line.dataset.elapsed) || 0, since = Date.now(), usage = null;
+  const show = () => { line.textContent = meter(base + (Date.now() - since) / 1000, usage); };
+  const clock = setInterval(show, 1000);
   let wait = 1500;
   const tick = async () => {
     let r;
@@ -40,6 +56,7 @@ if (poll) {
     if (!r || !r.ok) { wait = Math.min(wait * 2, 15000); setTimeout(tick, wait); return; }
     wait = 1500;
     const a = await r.json();
+    base = a.elapsed; since = Date.now(); usage = a.usage; show();
     list.replaceChildren(...a.steps.map((s) => {
       const li = document.createElement("li");
       const n = (s.hits || []).length;
@@ -49,7 +66,7 @@ if (poll) {
       return li;
     }));
     if (a.status === "running") setTimeout(tick, wait);
-    else location.reload();
+    else { clearInterval(clock); location.reload(); }
   };
   setTimeout(tick, 1000);
 }

@@ -9,11 +9,16 @@ The pages are in Chinese when every corpus testers can read is Chinese, and in E
 - **问答**: the tester asks in a sentence. A model answers with citations, using citata's MCP tools
   (`kb_search`, `kb_get`, ...). The agent loop is [Pydantic AI](https://ai.pydantic.dev)'s; the model is any
   OpenAI-compatible endpoint. Every quotation is checked against the article by citata's quote check before it is
-  shown. The tester marks each citation 引用正确 / 引用不对, rates the answer 对 / 部分对 / 错, and can see and
-  open the searches the model ran.
+  shown. The tester marks each citation 引用正确 / 引用不对 and can see and open the searches the model ran. Each
+  answer shows its time, model calls, tokens and cost, live while it runs (the cost from `TRIAL_MODEL_PRICE` when
+  set, else Pydantic AI's price list, genai-prices; not shown when neither knows the model).
 - **搜条文**: the tester searches citata directly (no model) and marks each hit 能回答 / 部分相关 / 不相关.
 - **收录** (`/kb`): the documents in force, by corpus, with a filter box (citata's `Service.contents`).
-- **没找到**: the tester names where the answer is (`会计法第二十三条`); citata's citation parser resolves it.
+- **Feedback**: one panel at the end of the question, hidden while an answer runs: in 问答 an answer's rating
+  对 / 部分对 / 错 and the right answer (the latest answer; an earlier one through its 评价这个回答 link), in 搜条文
+  找到了 / 找到一部分 / 没找到 and a comment, and in both, with a button of its own, where the answer is
+  (`会计法第二十三条`), which citata's citation parser resolves. In 问答 the tester's own search (自己搜一搜) is
+  folded away below it.
 - **Export** (`/admin/export.zip` or `citata-trial export DIR`): `questions.tsv` and `gold.tsv` in the format of
   the search-eval scorer, plus `judgments.tsv`, `misses.tsv` and `answers.tsv`. Testers appear by code (`t01`),
   never by name. A person reviews conflicts before anything becomes gold.
@@ -63,6 +68,7 @@ Run locally against a citata database:
 export CITATA_DSN=postgresql://.../citata TRIAL_DSN=postgresql://.../trial TRIAL_SECURE_COOKIES=0
 export TRIAL_MODEL=... TRIAL_MODEL_BASE_URL=... TRIAL_MODEL_API_KEY=...
 export TRIAL_MODEL_FORCED_TOOL_CHOICE=0  # only for a model that refuses tool_choice "required" (Claude Sonnet, Opus 5.5)
+export TRIAL_MODEL_PRICE=2,10   # optional: USD per million input,output tokens, for the cost shown
 export TRIAL_SITE=path/to/site.toml   # optional: the prompt and wording
 uv run --package citata-trial citata-trial init
 uv run --package citata-trial citata-trial add-tester 管理员 --admin   # prints an invite link
