@@ -62,6 +62,7 @@ Run locally against a citata database:
 ```
 export CITATA_DSN=postgresql://.../citata TRIAL_DSN=postgresql://.../trial TRIAL_SECURE_COOKIES=0
 export TRIAL_MODEL=... TRIAL_MODEL_BASE_URL=... TRIAL_MODEL_API_KEY=...
+export TRIAL_MODEL_FORCED_TOOL_CHOICE=0  # only for a model that refuses tool_choice "required" (Claude Sonnet, Opus 5.5)
 export TRIAL_SITE=path/to/site.toml   # optional: the prompt and wording
 uv run --package citata-trial citata-trial init
 uv run --package citata-trial citata-trial add-tester 管理员 --admin   # prints an invite link

@@ -11,7 +11,7 @@ import pytest
 from pydantic_ai.messages import ModelMessage, ModelResponse, ToolCallPart, ToolReturnPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
-from citata_trial import auth, store
+from citata_trial import agent, auth, config, store
 from citata_trial.config import ConfigError, Site, load_site
 
 DAM4 = "DAM@2024-01-01#第四条"
@@ -294,3 +294,18 @@ def test_a_follow_on_search_shows_in_the_steps(signed_in, missing):
     else:
         assert f"顺着找：{DAM4}（" in page and f"顺着找：{DAM4}（0 条）" not in page  # 移交 leads on to 第五条
     assert "原文核对一致" in page
+
+
+@pytest.mark.parametrize(("value", "forced"), [(None, True), ("1", True), ("0", False), ("false", False)])
+def test_a_forced_tool_choice_can_be_turned_off(monkeypatch, value, forced):
+    """Claude Sonnet and Opus 5.5 refuse tool_choice "required", which an output tool asks for by default."""
+    monkeypatch.setenv("TRIAL_MODEL", "some-model")
+    monkeypatch.setenv("TRIAL_MODEL_BASE_URL", "https://models.example/v1/")
+    monkeypatch.setenv("TRIAL_MODEL_API_KEY", "not-a-key")
+    if value is None:
+        monkeypatch.delenv("TRIAL_MODEL_FORCED_TOOL_CHOICE", raising=False)
+    else:
+        monkeypatch.setenv("TRIAL_MODEL_FORCED_TOOL_CHOICE", value)
+    s = config.from_env()
+    assert s.forced_tool_choice is forced
+    assert agent.build_model(s).profile.get("supports_forced_tool_choice") is forced

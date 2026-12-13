@@ -63,7 +63,10 @@ def build_model(s: Settings) -> Model:
     from pydantic_ai.models.openai import OpenAIChatModel
     from pydantic_ai.providers.openai import OpenAIProvider
 
-    return OpenAIChatModel(s.model, provider=OpenAIProvider(base_url=s.model_base_url, api_key=s.model_api_key))
+    provider = OpenAIProvider(base_url=s.model_base_url, api_key=s.model_api_key)
+    # A profile set here is merged over the provider's own profile for the model, so only this one key changes
+    profile = None if s.forced_tool_choice else {"supports_forced_tool_choice": False}
+    return OpenAIChatModel(s.model, provider=provider, profile=profile)
 
 
 def toolset(s: Settings, person: str, as_of: dt.date) -> MCPToolset:
