@@ -148,7 +148,7 @@ def test_drafts_are_shown(empty_db, law_conn, load_dam, monkeypatch):
     assert "(it is a draft)" in page
     source = c.get("/browse/source", params={"key": "DAM", "date": "2026-05-01"}, headers=h)
     assert source.status_code == 200 and "移交" in source.text
-    # Drafts stay out of the four tools.
+    # Drafts stay out of the five tools.
     assert "2026-05-01" not in str(c.get("/api/versions", params={"work": "DAM"}, headers=h).json())
 
 

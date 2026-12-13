@@ -21,7 +21,7 @@ from psycopg.types.json import Jsonb
 
 from citata import expand, lineage, objstore
 from citata import search as fts
-from citata.cite import Citation, parse
+from citata.cite import Citation, arabic_articles, parse
 from citata.split import get_profile
 from citata.tokenize import query_words
 
@@ -34,6 +34,7 @@ MAX_SEEDS = 10
 MAX_TERMS = 40
 PER_TERM = 10  # provisions kept for each term, after the seeds and those already seen are dropped
 MAX_REFERENCES = 20
+MAX_VOCAB = 400  # seed tokens whose document frequency is counted, the most frequent first
 CANDIDATES = 3  # terms ranked for each one asked for, since some find nothing new
 _MATCHINGS: dict[tuple, lineage.Matching] = {}  # see Service._matching
 _MATCHINGS_LOCK = threading.Lock()
@@ -340,9 +341,11 @@ class Service:
         found = []  # (citation, corpus_key, provision)
         versions = []  # (work, version) of each seed
         for ref in seeds:
-            work, v, p, _ = self.resolve(ref)
+            work, v, p, pin = self.resolve(ref)
             if p is None:
                 raise NotFound(f"{ref!r} names a work or version, not a provision")
+            if _pinpoint(work, p, pin) is None:
+                raise NotFound(f"{_citation({**work, **v, 'path': p['path']})} has no {'/'.join(pin)}")
             found.append((_citation({**work, **v, "path": p["path"]}), work["corpus_key"], p))
             versions.append((work, v))
         skip = {p["provision_id"] for _, _, p in found}
@@ -377,36 +380,26 @@ class Service:
                 ([ck for _, ck, _ in found],),
             ).fetchall()
         }
+        references = []
+        for pid, kind, i, label in self._references(found, versions, skip):
+            hit = self._hit(pid, [label], match="reference")
+            hit["via"] = {"reference": kind, "seed": found[i][0]}
+            references.append(hit)
+            skip.add(pid)  # listed once: the term hits leave it out
         chosen: list[tuple[expand.Term, str]] = []  # (term, corpus) across corpora, best first
         cur = self.conn.cursor()
+        searched: list[str] = []
         for ck, c in corpora.items():
-            mine = [(i, p) for i, (_, k, p) in enumerate(found) if k == ck]
-            texts = [expand.sentences(p["body"]) for _, p in mine]
-            flat = fts.text_tokens(cur, c["tokenizer"], c["language"], [s for t in texts for s in t] + [question])
-            q_tokens, flat = flat[-1], flat[:-1]
-            per_seed, at = [], 0
-            for t in texts:
-                per_seed.append(flat[at : at + len(t)])
-                at += len(t)
-            vocab = {tok for s in flat for tok in s if expand.eligible(tok)} | set(q_tokens)
-            n, df = fts.doc_freq(cur, ck, c["tokenizer"], self.s.as_of, sorted(vocab))
-            # A token held by no provision in force but the seeds can find nothing new.
-            held = Counter(
-                t
-                for (_, p), sents in zip(mine, per_seed, strict=True)
-                if p["provision_id"] in live
-                for t in {tok for s in sents for tok in s}
-            )
-            dead = {t for t, k in held.items() if df.get(t, 0) <= k}
-            for t in expand.choose(per_seed, q_tokens, n, df, terms * CANDIDATES, dead):
-                chosen.append((expand.Term(t.token, t.priority, t.df, mine[t.seed][0]), ck))
+            try:
+                chosen += self._terms(cur, ck, c, found, live, question, terms * CANDIDATES)
+                searched.append(ck)
+            except fts.UnknownTokenizer:
+                continue  # a tokenizer this database has no index for: nothing to expand there, as in kb_search
         chosen.sort(key=lambda x: (-x[0].priority, x[0].token))
         # A term that finds nothing new (only the seed, or what the caller has seen) gives its place to the next.
         kept, lists = [], []
         for t, ck in chosen:
-            rows = fts.search(
-                cur, ck, corpora[ck]["tokenizer"], fts.token_query(t.token), self.s.as_of, {}, PER_TERM + len(skip)
-            )
+            rows = fts.token_search(cur, ck, corpora[ck]["tokenizer"], t.token, self.s.as_of, PER_TERM + len(skip))
             ids = [r["provision_id"] for r in rows if r["provision_id"] not in skip][:PER_TERM]
             if ids:
                 kept.append((t, ck))
@@ -414,18 +407,13 @@ class Service:
                 if len(kept) == terms:
                     break
         chosen = kept
-        references = []
-        for pid, kind, i, label in self._references(found, versions, skip):
-            hit = self._hit(pid, [label], match="reference")
-            hit["via"] = {"reference": kind, "seed": found[i][0]}
-            references.append(hit)
         hits = []
         for pid, i in expand.interleave(lists, skip, limit):
             t = chosen[i][0]
             hit = self._hit(pid, [t.token], match="expansion")
             hit["via"] = {"term": t.token, "seed": found[t.seed][0]}
             hits.append(hit)
-        return {
+        out = {
             "notice": NOTICE,
             "as_of": _d(self.s.as_of),
             "seeds": [c for c, _, _ in found],
@@ -442,6 +430,41 @@ class Service:
             "references": references,
             "hits": hits,
         }
+        stale = [ck for ck in searched if self._stale(ck, corpora[ck]["tokenizer"])]
+        if stale:
+            out["warnings"] = [
+                f"the search index of {ck} was built with other text normalising than citata uses now, so some "
+                "terms may not be found; the librarian should run `citata reindex`"
+                for ck in stale
+            ]
+        return out
+
+    def _terms(self, cur, ck: str, c: dict, found: list, live: set[int], question: str, limit: int) -> list:
+        """The best `limit` terms of the seeds in corpus `ck`, with that corpus: [(Term, ck)], Term.seed indexing
+        `found`."""
+        mine = [(i, p) for i, (_, k, p) in enumerate(found) if k == ck]
+        texts = [expand.sentences(p["body"]) for _, p in mine]
+        flat = fts.text_tokens(cur, c["tokenizer"], c["language"], [s for t in texts for s in t] + [question])
+        q_tokens, flat = flat[-1], flat[:-1]
+        per_seed, at = [], 0
+        for t in texts:
+            per_seed.append(flat[at : at + len(t)])
+            at += len(t)
+        counts = Counter(tok for s in flat for tok in s if expand.eligible(tok))
+        vocab = {tok for tok, _ in counts.most_common(MAX_VOCAB)} | set(q_tokens)  # bounds the counting
+        n, df = fts.doc_freq(cur, ck, c["tokenizer"], self.s.as_of, sorted(vocab))
+        # A token held by no provision in force but the seeds can find nothing new.
+        held = Counter(
+            t
+            for (_, p), sents in zip(mine, per_seed, strict=True)
+            if p["provision_id"] in live
+            for t in {tok for s in sents for tok in s}
+        )
+        dead = {t for t, k in held.items() if df.get(t, 0) <= k}
+        return [
+            (expand.Term(t.token, t.priority, t.df, mine[t.seed][0]), ck)
+            for t in expand.choose(per_seed, q_tokens, n, df, limit, dead)
+        ]
 
     def _references(self, found: list, versions: list, skip: set[int]) -> list[tuple[int, str, int, str]]:
         """Provisions the seeds cite by number (`cites`: 第二十条 in the same work; 《title》第二十条 or, for a work
@@ -475,14 +498,15 @@ class Service:
             return r["provision_id"] if r else None
 
         for i, ((_, _, p), (work, v)) in enumerate(zip(found, versions, strict=True)):
+            body = arabic_articles(p["body"])  # 第28条 is cited as 第二十八条 is: as legal_zh stores the path
             rows = self.conn.execute(
                 "SELECT provision_id, path FROM kb.provision WHERE version_id = %s ORDER BY ordinal", (v["version_id"],)
             ).fetchall()
             mine = {r["path"]: r["provision_id"] for r in rows if expand.numbered(r["path"])}
-            cited = sorted({m for m in expand.citations(p["body"]) if m not in mine}, key=p["body"].find)
+            cited = sorted({m for m in expand.citations(body) if m not in mine}, key=body.find)
             for path in [*mine, *cited]:
-                for at in expand.mentions(p["body"], path):
-                    title = expand.cited_title(p["body"], at, named)
+                for at in expand.mentions(body, path):
+                    title = expand.cited_title(body, at, named)
                     if title is None:
                         if path in mine:
                             add(mine[path], "cites", i, path)
@@ -493,29 +517,31 @@ class Service:
                         add(pid, "cites", i, path)
             if not expand.numbered(p["path"]):
                 continue
+            forms = {"a": p["path"], "b": expand.digit_form(p["path"]) or p["path"]}
             rows = self.conn.execute(
-                """SELECT provision_id, body FROM kb.provision WHERE version_id = %s AND strpos(body, %s) > 0
-                    ORDER BY ordinal""",
-                (v["version_id"], p["path"]),
+                """SELECT provision_id, body FROM kb.provision WHERE version_id = %(v)s
+                      AND (strpos(body, %(a)s) > 0 OR strpos(body, %(b)s) > 0) ORDER BY ordinal""",
+                {"v": v["version_id"], **forms},
             ).fetchall()
             for r in rows:
-                if any(
-                    expand.cited_title(r["body"], at, named) is None for at in expand.mentions(r["body"], p["path"])
-                ):
+                text = arabic_articles(r["body"])
+                if any(expand.cited_title(text, at, named) is None for at in expand.mentions(text, p["path"])):
                     add(r["provision_id"], "cited_by", i, p["path"])
             own = [t for t, w in named.items() if w == work["work_id"]]
             if not own:
                 continue
             rows = self.conn.execute(
-                """SELECT p.provision_id, p.body FROM kb.provision p JOIN kb.versions_on(%s) v USING (version_id)
+                """SELECT p.provision_id, p.body FROM kb.provision p JOIN kb.versions_on(%(d)s) v USING (version_id)
                      JOIN kb.work w ON w.work_id = v.work_id
-                    WHERE w.corpus_key = ANY(%s) AND v.work_id <> %s AND strpos(p.body, %s) > 0
-                      AND EXISTS (SELECT 1 FROM unnest(%s::text[]) t WHERE strpos(p.body, t) > 0)
+                    WHERE w.corpus_key = ANY(%(r)s) AND v.work_id <> %(w)s
+                      AND (strpos(p.body, %(a)s) > 0 OR strpos(p.body, %(b)s) > 0)
+                      AND EXISTS (SELECT 1 FROM unnest(%(own)s::text[]) t WHERE strpos(p.body, t) > 0)
                     ORDER BY w.cite_key, p.ordinal""",
-                (self.s.as_of, readable, work["work_id"], p["path"], own),
+                {"d": self.s.as_of, "r": readable, "w": work["work_id"], "own": own, **forms},
             ).fetchall()
             for r in rows:
-                if any(expand.cited_title(r["body"], at, own) in own for at in expand.mentions(r["body"], p["path"])):
+                text = arabic_articles(r["body"])
+                if any(expand.cited_title(text, at, own) in own for at in expand.mentions(text, p["path"])):
                     add(r["provision_id"], "cited_by", i, p["path"])
         return out
 

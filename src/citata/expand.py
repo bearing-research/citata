@@ -32,6 +32,7 @@ from collections import Counter
 from collections.abc import Collection
 from dataclasses import dataclass
 
+from citata.numerals import cn2int
 from citata.tokenize import RE_CJK
 
 # Characters that continue a number: a reference to 第十条 must not match inside 第一百一十条 or 第十条之一, nor 3.1
@@ -113,9 +114,26 @@ def interleave(lists: list[list[int]], skip: set[int], limit: int) -> list[tuple
     return out
 
 
+RE_LEGAL_PATH = re.compile(r"第[零〇一二三四五六七八九十百千]+条(?:之[一二三四五六七八九十]+)?")
+RE_DOTTED_PATH = re.compile(r"\d+(?:[.-]\d+[A-Za-z]?)+")
+
+
 def numbered(path: str) -> bool:
-    """Whether a provision's path is a number that text can cite (第十条, 3.1.2, 16.04.010), not a heading chain."""
-    return "/" not in path and bool(re.search(f"[{NUMERAL}]", path))
+    """Whether a provision's path is a number that text can cite: an article (第十条, 第六条之一), or a number with at
+    least two parts (3.1.2, 16.04.010, 51-50-0107). A lone integer (a chapter 3) is not: every 3 in a text would
+    cite it. Heading chains are not either."""
+    return bool(RE_LEGAL_PATH.fullmatch(path) or RE_DOTTED_PATH.fullmatch(path))
+
+
+def digit_form(path: str) -> str | None:
+    """An article path as text may also write it, in digits (第二十八条 as 第28条), or None."""
+    m = re.fullmatch(r"第([零〇一二三四五六七八九十百千]+)条(之[一二三四五六七八九十]+)?", path)
+    if not m:
+        return None
+    try:
+        return f"第{cn2int(m.group(1))}条{m.group(2) or ''}"
+    except ValueError:
+        return None
 
 
 def mentions(text: str, path: str) -> list[int]:
@@ -135,11 +153,8 @@ def cited_title(text: str, at: int, titles: Collection[str] = ()) -> str | None:
     return max((t for t in titles if before.endswith(t)), key=len, default=None)
 
 
-# Numbers as the splitter profiles write paths: legal_zh's articles (第二十条, 第六条之一) and decimal and sections
-# numbers (3.1.2, 16.04.010). Used only to find numbers a seed cites in another work, whose paths are not at hand.
-RE_CITED_NUMBER = re.compile(r"第[零〇一二三四五六七八九十百千]+条(?:之[一二三四五六七八九十]+)?|\d+(?:\.\d+)+")
-
-
 def citations(text: str) -> list[str]:
-    """The provision numbers text cites, each once, in order."""
-    return list(dict.fromkeys(RE_CITED_NUMBER.findall(text)))
+    """The provision numbers text cites, each once, in order. Pass text through `cite.arabic_articles` first, so
+    that 第28条 is found as 第二十八条."""
+    found = [m.group(0) for m in re.finditer(f"{RE_LEGAL_PATH.pattern}|{RE_DOTTED_PATH.pattern}", text)]
+    return list(dict.fromkeys(x for x in found if numbered(x)))

@@ -5,6 +5,8 @@ import datetime as dt
 import pytest
 
 from citata import expand, load
+from citata import search as fts
+from citata.db import connect
 from citata.service import NotFound
 
 
@@ -159,3 +161,56 @@ def test_references_across_works_by_title(refs):
 def test_excluded_references_are_left_out(refs):
     r = refs.kb_expand(["REF#第一条"], "移交", exclude=["REF#第三条"])
     assert [h["citation"] for h in r["references"]] == ["REF@2025-01-01#第二条"]
+
+
+def test_numbers_written_in_digits_are_followed(law_conn, load_dam, tmp_path, service):
+    load_dam(law_conn, effective_from=dt.date(2025, 1, 1))
+    load.confirm(law_conn, "DAM", dt.date(2024, 12, 1), "librarian")
+    f = tmp_path / "digits.txt"
+    f.write_text(
+        "示例数字办法\n\n第一条　移交按照第3条办理。\n\n第二条　违反第1条的，责令改正。\n\n第三条　填写清单。\n",
+        "utf-8",
+    )
+    load.load_version(
+        law_conn, "law", "DIG", "示例数字办法", f, dt.date(2025, 1, 1), effective_from=dt.date(2025, 1, 1)
+    )
+    load.confirm(law_conn, "DIG", dt.date(2025, 1, 1), "librarian")
+    r = service(law_conn, dt.date(2025, 6, 30)).kb_expand(["DIG#第一条"], "移交")
+    got = {h["citation"]: h["via"]["reference"] for h in r["references"]}
+    assert got == {"DIG@2025-01-01#第三条": "cites", "DIG@2025-01-01#第二条": "cited_by"}
+
+
+def test_digit_forms_and_lone_integers():
+    assert expand.digit_form("第二十八条") == "第28条" and expand.digit_form("第六条之一") == "第6条之一"
+    assert expand.digit_form("3.1.2") is None
+    assert not expand.numbered("3") and expand.numbered("51-50-0107") and expand.numbered("16.04.010")
+    assert expand.citations("见3日内与3.1.2") == ["3.1.2"]
+
+
+def test_a_seed_with_a_pinpoint_it_lacks_is_refused(svc):
+    with pytest.raises(NotFound):
+        svc.kb_expand(["DAM#第四条第九款"], "q")
+    assert svc.kb_expand(["DAM#第三条第二款"], "档案")["seeds"] == ["DAM@2024-12-01#第三条"]
+
+
+def test_references_are_not_repeated_among_the_hits(refs):
+    r = refs.kb_expand(["REF#第一条"], "档案")
+    refs_ = {h["citation"] for h in r["references"]}
+    assert refs_ and not refs_ & {h["citation"] for h in r["hits"]}
+
+
+def test_a_token_is_searched_as_it_was_counted(kb):
+    """Each token of a provision finds as many provisions as doc_freq counted for it: searched as the index holds
+    it, not stemmed or widened with synonyms again."""
+    with connect(kb) as conn:
+        cur = conn.cursor()
+        on = dt.date(2025, 6, 30)
+        for corpus, tok, lang, text in (
+            ("paper", "pg:english", "en", "Order books record resting limit orders; spreads narrow when depth rises."),
+            ("law", "cjk_bigram", "zh", "电子档案应当以开放格式保存，并记录其哈希值。"),
+        ):
+            tokens = sorted({t for s in fts.text_tokens(cur, tok, lang, [text]) for t in s})
+            _, df = fts.doc_freq(cur, corpus, tok, on, tokens)
+            assert any(df.values())
+            for t in tokens:
+                assert len(fts.token_search(cur, corpus, tok, t, on, 100)) == df[t], t

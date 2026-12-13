@@ -67,7 +67,9 @@ class Term(BaseModel):
     priority: float = Field(description="How strongly the term is tied to the seed and the question; higher first")
     df: int = Field(description="Provisions in force in the seed's corpus that hold the term")
     seed: str = Field(description="The seed whose sentences gave the term its priority")
-    found: int = Field(description="Provisions the term found, leaving out the seeds and those excluded")
+    found: int = Field(
+        description="Provisions the term found, leaving out the seeds, those excluded and the references; at most 10"
+    )
 
 
 class Expansion(BaseModel):
@@ -79,6 +81,7 @@ class Expansion(BaseModel):
         description="Provisions a seed cites by number, and provisions citing a seed by its number"
     )
     hits: list[ExpansionHit] = Field(description="The terms' provisions, interleaved, best term first")
+    warnings: list[str] | None = Field(None, description="Present when the search index needs rebuilding")
 
 
 class WorkInfo(BaseModel):

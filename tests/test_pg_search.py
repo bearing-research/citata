@@ -133,3 +133,14 @@ def test_expansion_on_dictionary_words(svc):
 def test_expansion_on_an_aliased_field(svc):
     r = svc().kb_expand(["OB_ENGLISH#Results"], "what happens to spreads")
     assert all(t["term"] != "spread" for t in r["terms"])
+
+
+def test_a_token_is_searched_as_it_was_counted(kb_bm25):
+    with connect(kb_bm25) as conn:
+        cur = conn.cursor()
+        on = dt.date(2025, 6, 30)
+        tokens = sorted({t for s in fts.text_tokens(cur, "pdb:jieba", "zh", ["电子档案应当以开放格式保存"]) for t in s})
+        _, df = fts.doc_freq(cur, "law", "pdb:jieba", on, tokens)
+        assert df["开放"] == 1
+        for t in tokens:
+            assert len(fts.token_search(cur, "law", "pdb:jieba", t, on, 100)) == df[t], t
