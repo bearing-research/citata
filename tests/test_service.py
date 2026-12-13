@@ -81,6 +81,18 @@ def test_a_name_finds_its_provision_first(svc):
     assert sorted(named) == ["DAM@2024-12-01#第四条", "SECRET@2024-12-01#第四条"]
 
 
+def test_a_name_hit_does_not_stop_the_fallback_to_any_word(svc):
+    r = svc().kb_search("移交时限条款 不存在的词 电子档案")
+    assert r["match_mode"] == "any" and r["hits"][0]["match"] == "name" and len(r["hits"]) > 1
+
+
+def test_a_name_in_a_spaced_language_matches_whole_words_only(svc):
+    s = svc()
+    assert s.kb_search("Overview of the BOOK STORAGE rules", corpus="paper")["hits"][0]["match"] == "name"
+    for q in ("what is the book", "bookstorage", "storages"):
+        assert all(h["match"] != "name" for h in s.kb_search(q, corpus="paper")["hits"]), q
+
+
 def test_get_shows_a_provisions_names(svc):
     assert svc().kb_get("DAM@2024-12-01#第四条")["names"] == [{"name": "档案移交时限条款", "source": "测试用名称表"}]
     assert svc().kb_get("DAM@2024-12-01#第五条")["names"] == []

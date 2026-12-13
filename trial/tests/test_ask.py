@@ -349,6 +349,22 @@ def test_a_citation_still_unread_is_marked(signed_in):
     assert "原文核对一致" in page and "模型没有读这一条的全文，只看了检索摘要" in page
 
 
+def test_the_read_check_runs_after_another_retry(signed_in):
+    """An answer refused for another reason first (a malformed citation list) is still checked for unread citations."""
+    base = snippet_citer(read_on_retry=False).function
+    calls = []
+
+    def fn(messages, info):
+        calls.append(1)
+        if len(returns(messages)) == 1:  # the first answer is malformed
+            return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, {"text": "x", "citations": "bad"})])
+        return base(messages, info)
+
+    c = signed_in(FunctionModel(fn, model_name="scripted"))
+    page = wait(c, ask(c))
+    assert "只看了检索摘要" in page and len(calls) == 4  # search, malformed, sent back, answer
+
+
 def test_a_provision_read_as_context_counts_as_read():
     ret = ToolReturnPart(
         "kb_get",

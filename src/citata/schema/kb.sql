@@ -115,9 +115,10 @@ CREATE TABLE kb.synonym (
 );
 
 -- Names a provision is known by that its text does not contain, such as the crime names the courts give the articles
--- of a criminal code. A search for the name finds the provision; kb_get shows them. Kept by work and path, so a name
--- follows the article into the work's later versions; each row says where the name comes from. A search aid, like a
--- synonym: not append-only.
+-- of a criminal code. A search for the name finds the provision; kb_get shows them. Kept by work and path, as the
+-- courts name articles by number, so a name stays with its number in the work's later versions, reworded or not: for
+-- a work whose amendments renumber articles, give the names of each version's numbers. Each row says where the name
+-- comes from. A search aid, like a synonym: not append-only.
 CREATE TABLE kb.provision_name (
     work_id  bigint NOT NULL REFERENCES kb.work,
     path     text NOT NULL CHECK (path <> ''),

@@ -128,15 +128,19 @@ async def run(
     {text, citations, messages}; each citation is checked against citata (resolves, quote_found)."""
     agent = Agent(model, output_type=Reply, instructions=instructions, retries={"tools": 1, "output": 2})
 
+    sent_back = False  # whether this answer's citations have been sent back once to be read
+
     @agent.output_validator
     async def read_first(ctx: RunContext, reply: Reply) -> Reply:
         """Once per answer, send back citations of provisions the model has seen only in search snippets: a snippet
         is cut, and the words left out may be the exception. What is still unread after that is marked, not refused."""
-        if ctx.retry:
+        nonlocal sent_back
+        if sent_back:
             return reply
         read = read_citations(ctx.messages)
         unread = await asyncio.to_thread(lambda: unread_refs(kb, person, as_of, [c.ref for c in reply.citations], read))
         if unread:
+            sent_back = True
             raise ModelRetry(
                 "You cited provisions whose whole text you have not read: "
                 + ", ".join(unread)

@@ -241,6 +241,7 @@ def kb(make_db) -> str:
         names = [
             ("DAM", "第四条", "档案移交时限条款", "测试用名称表"),
             ("SECRET", "第四条", "档案移交时限条款", "测试用名称表"),
+            ("OB2025", "Results", "Book Storage", "a list written for the tests"),
         ]
         load.add_names(conn, names, "librarian")
         conn.execute(

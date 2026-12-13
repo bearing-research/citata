@@ -49,7 +49,7 @@ uv run citata synonym law 函证 询证函 --by librarian
 uv run citata synonyms law synonyms.tsv --by librarian
 ```
 
-Some provisions are known by a name their text does not contain: a criminal code's articles by the crime names the courts give them (职务侵占罪 for 刑法 第二百七十一条). A list of such names, one a line with the work's citation key, the provision's path, the name and where the name comes from, separated by tabs, makes a search that holds a name (or a word that is at least half of one) return the provision first (`match` is `name`), and `kb_get` shows the provision's names. A name is kept by work and path, so it follows the article into later versions:
+Some provisions are known by a name their text does not contain: a criminal code's articles by the crime names the courts give them (职务侵占罪 for 刑法 第二百七十一条). A list of such names, one a line with the work's citation key, the provision's path, the name and where the name comes from, separated by tabs, makes a search that holds a name (or a word that is at least half of one) return the provision first (`match` is `name`), and `kb_get` shows the provision's names. A name is kept by work and path, as courts name articles by number, so it stays with that number in later versions; for a work whose amendments renumber articles, give each version's numbers. Names in Chinese, Japanese or Korean match anywhere in the query; others only as whole words, in any letter case:
 
 ```
 uv run citata names crime-names.tsv --by librarian
