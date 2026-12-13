@@ -50,6 +50,18 @@ def test_api(client):
     assert r["match_mode"] == "all" and r["hits"] == []
 
 
+def test_api_expand(client):
+    params = {"seed": ["DAM#第四条"], "q": "经办人员多久内要交档案", "as_of": "2025-06-30"}
+    r = client.get("/api/expand", params=params, headers=H).json()
+    assert r["seeds"] == ["DAM@2024-12-01#第四条"] and r["terms"] and r["references"] == []
+    hit = next(h for h in r["hits"] if h["citation"] == "DAM@2024-12-01#第五条")
+    assert hit["match"] == "expansion" and hit["via"]["term"] == "移交"
+    r = client.get("/api/expand", params={**params, "exclude": ["DAM#第五条"]}, headers=H).json()
+    assert "DAM@2024-12-01#第五条" not in [h["citation"] for h in r["hits"]]
+    assert client.get("/api/expand", params={"q": "x"}, headers=H).status_code == 422
+    assert client.get("/api/expand", params={**params, "seed": ["SECRET#第四条"]}, headers=H).status_code == 404
+
+
 def test_optional_parts_are_left_out(client):
     r = client.get("/api/provision", params={"ref": "DAM#第一条", "as_of": "2027-01-01"}, headers=H).json()
     assert "pinpoint" not in r and "context" not in r and r["version"]["effective_to"] is None
@@ -59,9 +71,15 @@ def test_optional_parts_are_left_out(client):
 
 def test_openapi(client):
     spec = client.get("/openapi.json").json()
-    assert {"/api/search", "/api/provision", "/api/versions", "/api/related", "/api/check", "/api/corpora"} <= set(
-        spec["paths"]
-    )
+    assert {
+        "/api/search",
+        "/api/expand",
+        "/api/provision",
+        "/api/versions",
+        "/api/related",
+        "/api/check",
+        "/api/corpora",
+    } <= set(spec["paths"])
     assert "/p" not in spec["paths"]
     assert client.get("/docs").status_code == 404  # would load scripts from a CDN
 
@@ -102,12 +120,16 @@ def test_mcp_tools(kb):
 def _mcp_tools(server):
     async def go():
         tools = {t.name: t for t in await server.list_tools()}
-        assert set(tools) == {"kb_search", "kb_get", "kb_versions", "kb_related"}
+        assert set(tools) == {"kb_search", "kb_expand", "kb_get", "kb_versions", "kb_related"}
+        assert "as_of" not in json.dumps(tools["kb_expand"].input_schema)
         description = tools["kb_search"].description or ""
         assert "law (Test regulations, zh)" in description
         assert "restricted" not in description
         assert "as_of" not in json.dumps(tools["kb_search"].input_schema)
         assert tools["kb_search"].input_schema["properties"]["match"]["enum"] == ["auto", "all", "any"]
+        res = await server.call_tool("kb_expand", {"seeds": ["DAM#第四条"], "question": "经办人员多久内要交档案"})
+        data = res.structured_content or json.loads(res.content[0].text)
+        assert "DAM@2024-12-01#第五条" in [h["citation"] for h in data["hits"]]
         res = await server.call_tool("kb_get", {"ref": "DAM#第六条之一"})
         return res
 

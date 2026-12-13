@@ -1,0 +1,161 @@
+"""kb_expand: words from provisions the caller has judged useful, and the provisions those words find."""
+
+import datetime as dt
+
+import pytest
+
+from citata import expand, load
+from citata.service import NotFound
+
+
+@pytest.fixture
+def svc(kb, service):
+    return service(kb, dt.date(2025, 6, 30))
+
+
+def test_sentences_split_at_cjk_and_latin_ends():
+    assert expand.sentences("甲应当移交。乙应当签字；丙\n丁") == ["甲应当移交", "乙应当签字", "丙", "丁"]
+    assert expand.sentences("Depth rises. Spreads narrow; fine.") == ["Depth rises.", "Spreads narrow;", "fine."]
+
+
+def test_eligible_tokens_lead_somewhere():
+    assert expand.eligible("移交") and expand.eligible("permit")
+    assert not expand.eligible("档") and not expand.eligible("30") and not expand.eligible("—")
+
+
+def test_rare_words_near_the_question_rank_first():
+    seeds = [[["a", "x", "q"], ["b", "y"]]]
+    df = {"a": 2, "b": 2, "x": 50, "y": 2, "q": 5}
+    terms = expand.choose(seeds, ["q"], 100, df, 10)
+    # a and b are equally rare, but a sits in a sentence sharing a word with the question
+    assert [t.token for t in terms][:2] == ["a", "b"]
+    assert "q" not in [t.token for t in terms]  # the question's own words are what search already did
+    assert [t.token for t in terms][-1] == "x"  # common words come last
+    assert expand.choose(seeds, ["q"], 100, df, 1) == terms[:1]
+
+
+def test_a_word_no_provision_holds_is_never_chosen():
+    assert expand.choose([[["a", "b"]]], [], 10, {"a": 0, "b": 1}, 10)[0].token == "b"
+    assert len(expand.choose([[["a", "b"]]], [], 10, {"a": 0, "b": 1}, 10)) == 1
+
+
+def test_interleave_takes_each_list_in_turn():
+    assert expand.interleave([[1, 2, 3], [2, 4], [5]], {3}, 10) == [(1, 0), (2, 1), (5, 2), (4, 1)]
+    assert expand.interleave([[1, 2, 3], [2, 4], [5]], set(), 2) == [(1, 0), (2, 1)]
+    assert expand.interleave([], set(), 5) == []
+
+
+def test_expansion_finds_the_next_article(svc):
+    q = "经办人员多久内要交档案"
+    # Keywords from the question find the deadline (第四条), not the list that goes with the handover (第五条).
+    assert [h["citation"] for h in svc.kb_search("经办人员 档案")["hits"]] == ["DAM@2024-12-01#第四条"]
+    r = svc.kb_expand(["DAM#第四条"], q)
+    assert r["seeds"] == ["DAM@2024-12-01#第四条"]
+    cites = [h["citation"] for h in r["hits"]]
+    assert "DAM@2024-12-01#第五条" in cites and "DAM@2024-12-01#第四条" not in cites
+    hit = r["hits"][cites.index("DAM@2024-12-01#第五条")]
+    assert hit["match"] == "expansion" and hit["via"] == {"term": "移交", "seed": "DAM@2024-12-01#第四条"}
+    terms = [t["term"] for t in r["terms"]]
+    assert "移交" in terms and "人员" not in terms  # 人员 is a token of the question
+    assert all(t["seed"] == "DAM@2024-12-01#第四条" and t["df"] > 0 for t in r["terms"])
+    priorities = [t["priority"] for t in r["terms"]]
+    assert priorities == sorted(priorities, reverse=True)
+
+
+def test_expansion_leaves_out_what_was_seen(svc):
+    r = svc.kb_expand(["DAM#第四条"], "经办人员多久内要交档案", exclude=["DAM#第五条", "DAM#第九十条"])
+    assert "DAM@2024-12-01#第五条" not in [h["citation"] for h in r["hits"]]
+
+
+def test_expansion_answers_for_the_session_date(kb, service):
+    r = service(kb, dt.date(2026, 8, 1)).kb_expand(["DAM@2024-12-01#第四条"], "经办人员多久内要交档案")
+    assert "DAM@2026-05-01#第五条" in [h["citation"] for h in r["hits"]]
+    assert all("@2026-05-01#" in h["citation"] for h in r["hits"])
+
+
+def test_expansion_limits(svc):
+    r = svc.kb_expand(["DAM#第四条"], "经办人员多久内要交档案", limit=1, terms=2)
+    assert len(r["hits"]) == 1 and len(r["terms"]) <= 2
+
+
+def test_expansion_on_a_stemming_configuration(svc):
+    r = svc.kb_expand(["OB2025#Methods/Sample"], "how many days")
+    assert r["seeds"] and all(t["term"] != "day" for t in r["terms"])  # "days" is stemmed to the question's "day"
+
+
+def test_expansion_errors(svc, kb, service):
+    with pytest.raises(NotFound):
+        svc.kb_expand([], "q")
+    with pytest.raises(NotFound):
+        svc.kb_expand(["DAM"], "q")  # a work, not a provision
+    with pytest.raises(NotFound):
+        svc.kb_expand(["DAM#第一条"] * 11, "q")
+    with pytest.raises(NotFound):
+        svc.kb_expand(["SECRET#第四条"], "q")  # a corpus this session may not read
+
+
+def test_expansion_is_logged(kb, service):
+    s = service(kb, dt.date(2025, 6, 30), session_id="exp1")
+    s.kb_expand(["DAM#第四条"], "经办人员多久内要交档案")
+    row = s.conn.execute("SELECT detail FROM kb.access_log WHERE session_id = 'exp1' AND action = 'expand'").fetchone()
+    assert row["detail"]["seeds"] == ["DAM@2024-12-01#第四条"]
+
+
+def test_numbers_cited_in_text():
+    t = "第二百一十一条　单位犯本节第二百零一条、第二百零三条规定之罪的，依照《示例法》第二十条和企业法第十条办理。"
+    assert expand.mentions(t, "第二百零一条") == [t.index("第二百零一条")]
+    assert expand.mentions(t, "第二百一十一条") == []  # the text's own label
+    assert expand.mentions(t, "第十条") == [t.index("第十条")]  # not inside 第二百一十一条
+    assert expand.mentions("见第六条之一。", "第六条") == []
+    assert expand.mentions("见3.1.2。", "3.1") == []
+    assert expand.cited_title(t, t.index("第二十条")) == "示例法"
+    assert expand.cited_title(t, t.index("第十条"), {"企业法"}) == "企业法"
+    assert expand.cited_title(t, t.index("第二百零一条"), {"企业法"}) is None
+    assert expand.citations(t) == ["第二百一十一条", "第二百零一条", "第二百零三条", "第二十条", "第十条"]
+    assert expand.numbered("第五条") and expand.numbered("3.1.2") and not expand.numbered("Methods/Sample")
+
+
+REFS = """示例引用办法
+
+第一条　档案移交按照本办法第三条办理。
+
+第二条　违反本办法第一条规定的，责令改正。
+
+第三条　移交时应当填写清单。
+
+第四条　电子档案依照《示例档案管理办法》第六条保存。
+"""
+
+
+@pytest.fixture
+def refs(law_conn, load_dam, tmp_path, service):
+    """The test regulation DAM and a second work REF that cites itself and DAM by number."""
+    load_dam(law_conn, effective_from=dt.date(2025, 1, 1))
+    load.confirm(law_conn, "DAM", dt.date(2024, 12, 1), "librarian")
+    f = tmp_path / "refs.txt"
+    f.write_text(REFS, encoding="utf-8")
+    load.load_version(
+        law_conn, "law", "REF", "示例引用办法", f, dt.date(2025, 1, 1), effective_from=dt.date(2025, 1, 1)
+    )
+    load.confirm(law_conn, "REF", dt.date(2025, 1, 1), "librarian")
+    return service(law_conn, dt.date(2025, 6, 30))
+
+
+def test_references_in_both_directions(refs):
+    r = refs.kb_expand(["REF#第一条"], "移交")
+    got = {h["citation"]: h["via"]["reference"] for h in r["references"]}
+    assert got == {"REF@2025-01-01#第三条": "cites", "REF@2025-01-01#第二条": "cited_by"}
+    assert all(h["match"] == "reference" for h in r["references"])
+
+
+def test_references_across_works_by_title(refs):
+    r = refs.kb_expand(["REF#第四条"], "电子档案")
+    assert [(h["citation"], h["via"]["reference"]) for h in r["references"]] == [("DAM@2024-12-01#第六条", "cites")]
+    # and back: DAM's 第六条 is cited by REF's 第四条, which names DAM by its title
+    r = refs.kb_expand(["DAM#第六条"], "电子档案")
+    assert ("REF@2025-01-01#第四条", "cited_by") in [(h["citation"], h["via"]["reference"]) for h in r["references"]]
+
+
+def test_excluded_references_are_left_out(refs):
+    r = refs.kb_expand(["REF#第一条"], "移交", exclude=["REF#第三条"])
+    assert [h["citation"] for h in r["references"]] == ["REF@2025-01-01#第二条"]

@@ -427,3 +427,77 @@ def matches(cur, tokenizer: str, provision_id: int, text: str) -> bool | None:
     )
     r = cur.fetchone()
     return None if r is None else r["m"]
+
+
+# ----------------------------------------------------------------------------------------------- expanding
+# For kb_expand (`citata.expand`): the tokens of a text as the index cuts them, and how many provisions of a corpus
+# hold each token. Read only.
+
+
+def text_tokens(cur, tokenizer: str, language: str, texts: list[str]) -> list[list[str]]:
+    """The tokens of each text, in order and with repeats, as the index cuts a provision's body: normalised for the
+    corpus's language, then bigrams (cjk_bigram, a lone character only where it stands alone), the configuration's
+    lexemes (pg:<config>: stemmed, stop words dropped), or the body field's tokens (pdb:<name>)."""
+    norm = for_language(language, tokenizer)
+    texts = [norm(t) for t in texts]
+    if not texts:
+        return []
+    kind = backend(tokenizer)
+    if kind == "bigram":
+        return [[t for run in tokenize.runs(text) for t in run] for text in texts]
+    if kind == "pg":
+        cur.execute(
+            """SELECT ARRAY(SELECT u.lexeme FROM unnest(to_tsvector(%(cfg)s::regconfig, x.t)) u
+                              CROSS JOIN LATERAL unnest(u.positions) AS p(pos) ORDER BY p.pos) AS toks
+                 FROM unnest(%(texts)s::text[]) WITH ORDINALITY AS x(t, o) ORDER BY x.o""",
+            {"cfg": tokenizer[3:], "texts": texts},
+        )
+        return [list(r["toks"] or []) for r in cur.fetchall()]
+    expr = _pdb_field(cur, _pdb_name(tokenizer), "body")
+    cur.execute(
+        f"SELECT x.t::{expr}::text[] AS toks FROM unnest(%(texts)s::text[]) WITH ORDINALITY AS x(t, o) ORDER BY x.o",
+        {"texts": texts},
+    )
+    return [list(r["toks"] or []) for r in cur.fetchall()]
+
+
+def doc_freq(cur, corpus_key: str, tokenizer: str, as_of, tokens: list[str]) -> tuple[int, dict[str, int]]:
+    """The number of provisions of a corpus in force on as_of, and for each token the number whose heading path or
+    body holds it, matched as a search for that token alone would match it."""
+    kind = backend(tokenizer)
+    tokens = list(dict.fromkeys(tokens))
+    table, alias = ("kb.search_text", "s") if kind == "pdb" else ("kb.search_doc", "d")
+    live = f"""FROM {table} {alias} JOIN kb.provision p USING (provision_id) JOIN kb.versions_on(%(d)s) v USING (version_id)
+               WHERE {alias}.corpus_key = %(c)s"""
+    params: dict = {"c": corpus_key, "d": as_of}
+    if kind != "pdb":
+        live += " AND d.tokenizer = %(tok)s"  # a row made for an earlier tokenizer is not searched
+        params["tok"] = tokenizer
+    cur.execute(f"SELECT count(*) AS n {live}", params)
+    n = cur.fetchone()["n"]
+    if not tokens:
+        return n, {}
+    if kind != "pdb":
+        # Tokens are already lexemes: quoted, they are matched as they are, not cut or stemmed again.
+        cur.execute(
+            f"""SELECT x.t, (SELECT count(*) {live} AND d.tsv @@ x.q::tsquery) AS df
+                  FROM unnest(%(t)s::text[], %(q)s::text[]) AS x(t, q)""",
+            {**params, "t": tokens, "q": [tokenize.quote(t) for t in tokens]},
+        )
+        return n, {r["t"]: r["df"] for r in cur.fetchall()}
+    name = _pdb_name(tokenizer)
+    out = {}
+    for t in tokens:
+        p = dict(params)
+        cond = _pdb_match([[t]], name, p)
+        if cond is None:
+            out[t] = 0
+            continue
+        cur.execute(f"SELECT count(*) AS n {live} AND ({cond})", p)
+        out[t] = cur.fetchone()["n"]
+    return n, out
+
+
+def token_query(token: str) -> str:
+    """A query for one token alone, as `search` takes it: quoted, so it stays one word."""
+    return '"' + token.replace('"', "") + '"'

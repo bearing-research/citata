@@ -65,6 +65,23 @@ def build(session: Session, conn) -> MCPServer:
 
     @server.tool(
         description=(
+            "Follow a question to its next provision. Give the citations of provisions you have read and judged to "
+            "answer part of the question (seeds), and the question. Returns the seeds' words that are rare in the "
+            "corpus and sit in sentences sharing words with the question (terms, best first), and provisions in "
+            "force that hold those words, which you have not been given (each with the term and seed that found "
+            "it). Use it when an answer needs a second provision that shares words with the first but not with the "
+            "question: the penalty for a duty, a definition, an exception, a procedure the first one points to. "
+            "Nothing here judges relevance: read the hits and choose. exclude lists citations you have already "
+            "seen, so that new ones are returned."
+        )
+    )
+    def kb_expand(
+        seeds: list[str], question: str, limit: int = 10, terms: int = 20, exclude: list[str] | None = None
+    ) -> dict:
+        return call(svc.kb_expand, seeds, question, limit, terms, exclude)
+
+    @server.tool(
+        description=(
             "Fetch one provision by citation, with its tables and figures, version dates and status, and the newer "
             "version if there is one (the same article there, under its new number if it was renumbered). context=N adds up to 5 neighbouring provisions on each side. A citation that "
             "names a paragraph or item (第二款, 第三项) also returns that part as 'pinpoint'. " + FORMS

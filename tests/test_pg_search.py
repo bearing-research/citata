@@ -120,3 +120,16 @@ def test_numbers_match_however_written(svc):
     # The text says 三十日内; the index and the query are both normalised (citata.normalize).
     for q in ("三十日 移交", "30日 移交", "３０日 移交"):
         assert [h["citation"] for h in svc().kb_search(q, match="all")["hits"]] == ["DAM@2024-12-01#第四条"], q
+
+
+def test_expansion_on_dictionary_words(svc):
+    r = svc().kb_expand(["DAM#第四条"], "经办人员多久内要交档案")
+    terms = [t["term"] for t in r["terms"]]
+    assert "移交" in terms and "经办" not in terms  # jieba's words; the question's own are left out
+    hit = next(h for h in r["hits"] if h["citation"] == "DAM@2024-12-01#第五条")
+    assert hit["via"]["term"] == "移交"
+
+
+def test_expansion_on_an_aliased_field(svc):
+    r = svc().kb_expand(["OB_ENGLISH#Results"], "what happens to spreads")
+    assert all(t["term"] != "spread" for t in r["terms"])

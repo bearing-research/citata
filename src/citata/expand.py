@@ -1,0 +1,145 @@
+"""Term expansion for kb_expand: from provisions an agent has judged to answer part of a question, the words most
+likely to lead to the next provision it needs, and the provisions each of those words finds.
+
+Some questions need two provisions, and the second shares words with the first but not with the question: the
+article that sets the penalty for a duty names the duty, not the question's words. Full-text search on the question
+misses it; a search on the right word from the first article finds it. This module picks those words without a
+model. The idea is from SAG2 (Wu, Liang and Li, arXiv 2610.22588, 2026), whose query-time decision model is replaced
+here by the agent: the agent chooses the seeds, citata only ranks their words and searches with them.
+
+A seed's word is ranked by how often it occurs in the seed, how rare it is in the corpus, and how much of the
+question the sentences holding it share:
+
+    priority(t) = max over seeds d of  (1 + log tf(t, d)) * idf(t) * (1 + g(t, d))
+    g(t, d)     = max over sentences s of d holding t of  sum of idf(v) for the question's tokens v in s, v != t
+    idf(t)      = log(1 + (N - df(t) + 0.5) / (df(t) + 0.5))       (BM25's, over the corpus's N provisions)
+
+Only body sentences count. A token of the question itself, a token no provision holds, a number, a token of
+punctuation alone and a lone CJK character are never chosen: the first is what search already did, the rest lead
+nowhere. Each chosen word is searched alone, and the lists are interleaved, best word first, so that every word
+gets a place in the result instead of the commonest word filling it.
+
+Tokens are the index's own (`citata.search.text_tokens`): bigrams for cjk_bigram, stemmed lexemes for pg:<config>,
+the field tokenizer's tokens for pdb:<name>. How well this works has been measured once, on Chinese laws and
+auditing standards with questions written for the purpose (see AGENTS.md).
+"""
+
+from __future__ import annotations
+
+import math
+import re
+from collections import Counter
+from collections.abc import Collection
+from dataclasses import dataclass
+
+from citata.tokenize import RE_CJK
+
+# Characters that continue a number: a reference to 第十条 must not match inside 第一百一十条 or 第十条之一, nor 3.1
+# inside 3.1.2.
+NUMERAL = "0-9零〇一二三四五六七八九十百千"
+
+# Sentence ends: CJK full stops and semicolons, line ends, and Latin ones followed by white space.
+RE_SENTENCE_END = re.compile(r"[。！？；\n]+|(?<=[.!?;])\s+")
+RE_HAS_LETTER = re.compile(r"[^\W\d_]")
+
+
+def sentences(text: str) -> list[str]:
+    return [s for s in (x.strip() for x in RE_SENTENCE_END.split(text)) if s]
+
+
+def idf(n: int, df: int) -> float:
+    return math.log(1 + (n - df + 0.5) / (df + 0.5))
+
+
+def eligible(token: str) -> bool:
+    """Whether a token can lead anywhere: it has a letter, and is not one CJK character alone."""
+    return bool(RE_HAS_LETTER.search(token)) and not (len(token) == 1 and RE_CJK.fullmatch(token))
+
+
+@dataclass(frozen=True)
+class Term:
+    token: str
+    priority: float
+    df: int
+    seed: int  # index of the seed whose sentences gave the term its priority
+
+
+def choose(
+    seeds: list[list[list[str]]],
+    question: list[str],
+    n: int,
+    df: dict[str, int],
+    limit: int | None = None,
+    dead: Collection[str] = (),
+) -> list[Term]:
+    """The terms of highest priority, at most `limit`. `seeds` holds each seed's body sentences, each as its tokens;
+    `question` is the question's tokens; `n` and `df` are the corpus's size and each token's document frequency;
+    `dead` are tokens that can find nothing but the seeds."""
+    q = {t for t in question if df.get(t)}
+    q_idf = {t: idf(n, df[t]) for t in q}
+    best: dict[str, Term] = {}
+    for i, sents in enumerate(seeds):
+        tf = Counter(t for s in sents for t in s)
+        shared: dict[str, float] = {}  # g(t, d): the best question overlap of a sentence holding t
+        for s in sents:
+            here = set(s)
+            overlap = sum(q_idf[v] for v in here & q)
+            for t in here:
+                g = overlap - q_idf.get(t, 0.0)
+                if g > shared.get(t, -1.0):
+                    shared[t] = g
+        for t, k in tf.items():
+            if t in q or t in dead or not df.get(t) or not eligible(t):
+                continue
+            p = (1 + math.log(k)) * idf(n, df[t]) * (1 + shared[t])
+            if t not in best or p > best[t].priority:
+                best[t] = Term(t, p, df[t], i)
+    return sorted(best.values(), key=lambda x: (-x.priority, x.token))[:limit]
+
+
+def interleave(lists: list[list[int]], skip: set[int], limit: int) -> list[tuple[int, int]]:
+    """Round robin over the lists (best list first), each item once, none in `skip`: (item, index of its list),
+    at most `limit`."""
+    out: list[tuple[int, int]] = []
+    seen = set(skip)
+    depth = max((len(x) for x in lists), default=0)
+    for r in range(depth):
+        for i, lst in enumerate(lists):
+            if r < len(lst) and lst[r] not in seen:
+                seen.add(lst[r])
+                out.append((lst[r], i))
+                if len(out) >= limit:
+                    return out
+    return out
+
+
+def numbered(path: str) -> bool:
+    """Whether a provision's path is a number that text can cite (第十条, 3.1.2, 16.04.010), not a heading chain."""
+    return "/" not in path and bool(re.search(f"[{NUMERAL}]", path))
+
+
+def mentions(text: str, path: str) -> list[int]:
+    """Where text cites the provision numbered `path`: each start, other than the text's own label at its start,
+    with no digit or numeral joined on either side."""
+    pat = re.compile(rf"(?<![{NUMERAL}.]){re.escape(path)}(?![{NUMERAL}]|\.\d|之)")
+    return [m.start() for m in pat.finditer(text) if m.start() > 0]
+
+
+def cited_title(text: str, at: int, titles: Collection[str] = ()) -> str | None:
+    """The title a citation at `at` names, if it follows one directly (《...》第二十八条, or one of `titles` written
+    plainly: 企业所得税法第二十六条), else None: the citation is then to the same work."""
+    before = text[:at].rstrip()
+    m = re.search(r"《([^《》]+)》$", before)
+    if m:
+        return m.group(1)
+    return max((t for t in titles if before.endswith(t)), key=len, default=None)
+
+
+# Numbers as the splitter profiles write paths: legal_zh's articles (第二十条, 第六条之一) and decimal and sections
+# numbers (3.1.2, 16.04.010). Used only to find numbers a seed cites in another work, whose paths are not at hand.
+RE_CITED_NUMBER = re.compile(r"第[零〇一二三四五六七八九十百千]+条(?:之[一二三四五六七八九十]+)?|\d+(?:\.\d+)+")
+
+
+def citations(text: str) -> list[str]:
+    """The provision numbers text cites, each once, in order."""
+    return list(dict.fromkeys(RE_CITED_NUMBER.findall(text)))
