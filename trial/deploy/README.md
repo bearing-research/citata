@@ -16,9 +16,21 @@ and a DNS A record for the host name you put in `TRIAL_DOMAIN` pointing at it. C
    docker compose run --rm app citata init --pg-search
    docker compose run --rm app citata-trial init
    ```
-4. Load the documents into citata (corpora, `citata convert`, `citata load`, `citata confirm`, synonyms), as in
-   citata's README: copy the text files to the VM and run the loads with
-   `docker compose run --rm -v $PWD/texts:/texts app citata ...`.
+4. Load the documents into citata, one of two ways:
+   - from the files (corpora, `citata convert`, `citata load`, `citata confirm`, synonyms, names), as in citata's
+     README: copy the text files to the VM and run the loads with
+     `docker compose run --rm -v $PWD/texts:/texts app citata ...`;
+   - or from a knowledge base already loaded and checked elsewhere (a developer's machine): a dump of its database
+     and a tar of its object store (`pg_dump -Fc --no-owner`, `tar -C $CITATA_OBJECTS -cf objects.tar .`). Copy both
+     to the VM and, instead of `citata init --pg-search` in step 3:
+     ```
+     docker compose exec -T db pg_restore -U citata -d citata --no-owner < citata.dump
+     docker compose run --rm --user 0 -v $PWD:/in app tar -C /objects -xf /in/objects.tar
+     docker compose run --rm app citata verify
+     ```
+     `pg_restore` reports that the schema `paradedb` exists already; that is expected. `citata verify` must say the
+     store matches the database. The dump must come from the same citata version as the image (there are no
+     migrations).
 5. `docker compose up -d`, then `docker compose run --rm app citata-trial add-tester NAME --admin` prints your
    invite link. Open it on your phone; add the other testers from the 管理 page.
 
