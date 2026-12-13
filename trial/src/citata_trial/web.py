@@ -373,6 +373,13 @@ def create_app(settings: Settings | None = None, model: Model | None = None) -> 
 
     # --- my records and admin -----------------------------------------------------------------------------------
 
+    @app.get("/kb", response_class=HTMLResponse)
+    def contents(request: Request, t: Tester):
+        c = kb.contents(t["code"], s.day)
+        corpora = [x for x in c["corpora"] if x["works"]]
+        total = sum(len(x["works"]) for x in corpora)
+        return page(request, "contents.html", t, as_of=c["as_of"], corpora=corpora, total=total)
+
     @app.get("/me", response_class=HTMLResponse)
     def me(request: Request, t: Tester, conn: Conn):
         return page(request, "me.html", t, rows=store.mine(conn, t["tester_id"]))

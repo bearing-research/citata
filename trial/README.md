@@ -10,6 +10,7 @@ first.
   shown. The tester marks each citation 引用正确 / 引用不对, rates the answer 对 / 部分对 / 错, and can see and
   open the searches the model ran.
 - **搜条文**: the tester searches citata directly (no model) and marks each hit 能回答 / 部分相关 / 不相关.
+- **收录** (`/kb`): the documents in force, by corpus, with a filter box (citata's `Service.contents`).
 - **没找到**: the tester names where the answer is (`会计法第二十三条`); citata's citation parser resolves it.
 - **Export** (`/admin/export.zip` or `citata-trial export DIR`): `questions.tsv` and `gold.tsv` in the format of
   the search-eval scorer, plus `judgments.tsv`, `misses.tsv` and `answers.tsv`. Testers appear by code (`t01`),

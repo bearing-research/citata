@@ -31,6 +31,11 @@ class KB:
         with self.service(person, as_of) as svc:
             return svc.kb_get(ref)
 
+    def contents(self, person: str, as_of: dt.date) -> dict:
+        """Each readable corpus with the documents in force on as_of."""
+        with self.service(person, as_of) as svc:
+            return svc.contents()
+
     def check(self, person: str, as_of: dt.date, ref: str, quote: str | None) -> dict:
         with self.service(person, as_of) as svc:
             return svc.check_quote(ref, quote, None)

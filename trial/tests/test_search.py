@@ -90,3 +90,10 @@ def test_a_wrong_judgement_keeps_a_citation_out_of_gold(signed_in, trial_conn, g
         c.post(f"/q/{qid}/finish", data={"outcome": "找到了"})
     gold = export.export(trial_conn)["gold.tsv"]
     assert gold.count("DAM#第四条") == 1  # gold is per question: the tester who said 不相关 adds none
+
+
+def test_contents_lists_the_documents_in_force(signed_in):
+    c = signed_in()
+    page = c.get("/kb").text
+    assert "示例档案管理办法" in page and "共 1 件" in page
+    assert 'href="/kb"' in c.get("/").text

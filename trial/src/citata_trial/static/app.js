@@ -48,3 +48,18 @@ if (poll) {
   };
   setTimeout(tick, 1000);
 }
+
+// 收录: filter the list as the tester types; a corpus with nothing left is hidden.
+const filter = document.querySelector("[data-filter]");
+if (filter) {
+  filter.addEventListener("input", () => {
+    const words = filter.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    for (const li of document.querySelectorAll(filter.dataset.filter)) {
+      const text = li.dataset.text.toLowerCase();
+      li.hidden = !words.every((w) => text.includes(w));
+    }
+    for (const d of document.querySelectorAll("#contents details")) {
+      d.hidden = !d.querySelector("li:not([hidden])");
+    }
+  });
+}

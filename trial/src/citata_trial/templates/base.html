@@ -11,7 +11,7 @@
 <div class="wrap">
 <header class="top">
   <div><a href="/" style="color:inherit"><h1 style="display:inline">条文试用台</h1></a><span class="tag">测试版</span></div>
-  {% if me %}<nav class="row" style="gap:14px;font-size:14px">{% if me.is_admin %}<a href="/admin">管理</a>{% endif %}<a href="/me">我的记录</a></nav>{% endif %}
+  {% if me %}<nav class="row" style="gap:14px;font-size:14px">{% if me.is_admin %}<a href="/admin">管理</a>{% endif %}<a href="/kb">收录</a><a href="/me">我的记录</a></nav>{% endif %}
 </header>
 {% block body %}{% endblock %}
 <footer>{{ site.footer }} {{ site.warning }}</footer>

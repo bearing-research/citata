@@ -428,3 +428,18 @@ def test_a_number_touching_characters_is_one_phrase():
     assert tsquery_literal([["30日 移交"]]) == "((('30' <-> '日') & ('移交')))"
     assert tsquery_literal([["第10条"]]) == "((('第' <-> '10' <-> '条')))"
     assert tsquery_literal([["档案10"]]) == "((('档案' <2> '10')))"
+
+
+def test_contents_lists_what_is_in_force_and_readable(svc):
+    r = svc().contents()
+    corpora = {c["corpus_key"]: c for c in r["corpora"]}
+    assert "restricted" not in corpora  # read rules apply
+    dam = corpora["law"]["works"]
+    assert [w["cite_key"] for w in dam] == ["DAM"]
+    assert dam[0]["version_date"] == "2024-12-01" and dam[0]["effective_from"] == "2025-01-01"
+    assert dam[0]["provisions"] > 0 and dam[0]["issuer"] == "测试机关"
+    assert [w["cite_key"] for w in corpora["paper"]["works"]] == ["OB2025"]  # no dates: the latest version
+    later = svc(as_of=dt.date(2026, 7, 1)).contents()
+    assert {c["corpus_key"]: c for c in later["corpora"]}["law"]["works"][0]["version_date"] == "2026-05-01"
+    early = svc(as_of=dt.date(2024, 1, 1)).contents()
+    assert {c["corpus_key"]: c for c in early["corpora"]}["law"]["works"] == []  # nothing in force yet
