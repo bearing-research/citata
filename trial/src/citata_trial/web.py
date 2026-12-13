@@ -371,7 +371,7 @@ def create_app(settings: Settings | None = None, model: Model | None = None) -> 
             return HTMLResponse("<p>没有找到这一条。</p>", status_code=404)
         return templates.TemplateResponse(request, "provision.html", {"p": p})
 
-    # --- my records and admin -----------------------------------------------------------------------------------
+    # --- what the knowledge base holds ---------------------------------------------------------------------------
 
     @app.get("/kb", response_class=HTMLResponse)
     def contents(request: Request, t: Tester):
@@ -379,6 +379,8 @@ def create_app(settings: Settings | None = None, model: Model | None = None) -> 
         corpora = [x for x in c["corpora"] if x["works"]]
         total = sum(len(x["works"]) for x in corpora)
         return page(request, "contents.html", t, as_of=c["as_of"], corpora=corpora, total=total)
+
+    # --- my records and admin -----------------------------------------------------------------------------------
 
     @app.get("/me", response_class=HTMLResponse)
     def me(request: Request, t: Tester, conn: Conn):

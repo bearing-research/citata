@@ -58,8 +58,13 @@ if (filter) {
       const text = li.dataset.text.toLowerCase();
       li.hidden = !words.every((w) => text.includes(w));
     }
+    let shown = 0;
     for (const d of document.querySelectorAll("#contents details")) {
-      d.hidden = !d.querySelector("li:not([hidden])");
+      const n = d.querySelectorAll("li:not([hidden])").length;
+      d.hidden = n === 0;
+      d.querySelector("[data-count]").textContent = `${n} 件`;
+      shown += n;
     }
+    document.getElementById("shown").textContent = shown;
   });
 }

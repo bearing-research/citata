@@ -3,12 +3,12 @@
 {% block body %}
 <main>
   <h2 style="margin:0;font-size:17px">收录的文件</h2>
-  <p class="quiet" style="margin:0">{{ as_of }} 有效的版本，共 {{ total }} 件。</p>
+  <p class="quiet" style="margin:0">{{ as_of }} 有效的版本，共 <span id="shown">{{ total }}</span> 件。</p>
   <input id="filter" type="search" placeholder="筛选：输入文件名称或文号" aria-label="筛选文件" data-filter="#contents li">
   <div id="contents">
   {% for c in corpora %}
     <details open>
-      <summary><strong>{{ c.title }}</strong> <span class="quiet">{{ c.works|length }} 件</span></summary>
+      <summary><strong>{{ c.title }}</strong> <span class="quiet" data-count>{{ c.works|length }} 件</span></summary>
       <ul class="contents">
       {% for w in c.works %}
         <li data-text="{{ w.title }} {{ w.doc_number or '' }} {{ w.issuer or '' }} {{ w.cite_key }}">
@@ -19,7 +19,7 @@
       </ul>
     </details>
   {% else %}
-    <p class="quiet">知识库里还没有文件。</p>
+    <p class="quiet">{{ as_of }} 没有有效的文件。</p>
   {% endfor %}
   </div>
 </main>

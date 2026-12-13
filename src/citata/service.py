@@ -417,6 +417,7 @@ class Service:
         """What this session may read: each readable corpus with the works that have a version in force on `as_of`
         (for a corpus without dates, the latest published version), and how many provisions that version has."""
         self.log("contents", {})
+        corpora = [{**c, "works": []} for c in self.corpora()]
         rows = self.conn.execute(
             """SELECT v.corpus_key, w.cite_key, w.title, w.issuer, w.doc_type, w.doc_number,
                       v.version_date, v.effective_from,
@@ -424,9 +425,8 @@ class Service:
                  FROM kb.versions_on(%(d)s) v JOIN kb.work w USING (work_id)
                 WHERE v.corpus_key = ANY(%(r)s)
                 ORDER BY v.corpus_key, w.title, w.cite_key""",
-            {"d": self.s.as_of, "r": self._readable()},
+            {"d": self.s.as_of, "r": [c["corpus_key"] for c in corpora]},
         ).fetchall()
-        corpora = [{**c, "works": []} for c in self.corpora()]
         by_key = {c["corpus_key"]: c for c in corpora}
         for r in rows:
             by_key[r["corpus_key"]]["works"].append(

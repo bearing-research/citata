@@ -95,5 +95,5 @@ def test_a_wrong_judgement_keeps_a_citation_out_of_gold(signed_in, trial_conn, g
 def test_contents_lists_the_documents_in_force(signed_in):
     c = signed_in()
     page = c.get("/kb").text
-    assert "示例档案管理办法" in page and "共 1 件" in page
+    assert "示例档案管理办法" in page and re.search(r"共 <span[^>]*>1</span> 件", page)
     assert 'href="/kb"' in c.get("/").text
