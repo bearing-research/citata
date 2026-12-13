@@ -22,9 +22,10 @@ and a DNS A record for the host name you put in `TRIAL_DOMAIN` pointing at it. C
 5. `docker compose up -d`, then `docker compose run --rm app citata-trial add-tester NAME --admin` prints your
    invite link. Open it on your phone; add the other testers from the 管理 page.
 
-Health: `https://<TRIAL_DOMAIN>/healthz` answers 200 when both databases answer and 503 otherwise; compose checks
-it every 30 s (`docker compose ps` shows it), and an uptime monitor of your choice can poll it. Logs: `docker
-compose logs app`; each container's log is kept to five files of 10 MB.
+Health: the app's `/healthz` answers 200 when both databases answer and 503 otherwise; compose checks it every
+30 s (`docker compose ps` shows it). Caddy does not serve it outside: an uptime monitor of your choice can poll
+`https://<TRIAL_DOMAIN>/robots.txt`. Logs: `docker compose logs app`; each container's log is kept to five files of
+10 MB.
 
 Backups: the judgements are the only data that cannot be rebuilt.
 

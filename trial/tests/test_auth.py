@@ -1,3 +1,4 @@
+import logging
 import re
 from dataclasses import replace
 from pathlib import Path
@@ -138,3 +139,14 @@ def test_health_check_reports_a_database_down(settings):
     with TestClient(create_app(bad)) as c:
         r = c.get("/healthz")
     assert r.status_code == 503 and r.json() == {"ok": False, "down": ["citata"]}
+
+
+def test_health_checks_stay_out_of_the_access_log():
+    from citata_trial.cli import NotHealth
+
+    def record(path: str) -> logging.LogRecord:
+        args = ("127.0.0.1:5000", "GET", path, "1.1", 200)
+        return logging.LogRecord("uvicorn.access", logging.INFO, "", 0, '%s - "%s %s HTTP/%s" %d', args, None)
+
+    f = NotHealth()
+    assert not f.filter(record("/healthz")) and f.filter(record("/q/1"))

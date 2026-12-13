@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 from typing import Annotated
 
@@ -63,6 +64,14 @@ def export_files(out: Annotated[Path, typer.Argument(file_okay=False)]) -> None:
     typer.echo(f"wrote {len(files)} files to {out}")
 
 
+class NotHealth(logging.Filter):
+    """Leaves the health check's requests (every 30 s) out of the access log."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        args = record.args if isinstance(record.args, tuple) else ()
+        return not (len(args) >= 3 and args[2] == "/healthz")
+
+
 @app.command()
 def serve(host: str = "127.0.0.1", port: int = 8000) -> None:
     """Run the app (one process: answers run as tasks inside it)."""
@@ -72,6 +81,7 @@ def serve(host: str = "127.0.0.1", port: int = 8000) -> None:
 
     # on SIGTERM uvicorn first closes open requests (at most 10 s), then the app gives running answers
     # TRIAL_SHUTDOWN_GRACE; compose's stop_grace_period covers both
+    logging.getLogger("uvicorn.access").addFilter(NotHealth())
     uvicorn.run(
         create_app(),
         host=host,

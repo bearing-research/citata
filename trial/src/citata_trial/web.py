@@ -23,7 +23,6 @@ from fastapi import Depends, FastAPI, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
-from psycopg_pool import PoolTimeout
 from pydantic_ai.models import Model
 
 from citata_trial import agent, auth, db, export, i18n, store
@@ -65,7 +64,7 @@ def meter(a: dict, msg) -> str:
     return msg("q.meter_sep").join(parts)
 
 
-HEALTH_TIMEOUT = 3.0  # seconds the health check waits for a database connection
+HEALTH_TIMEOUT = 3  # seconds the health check waits to connect to a database
 LINK_COOKIE = "trial_link"  # a new invite code, on its way from the POST that made it to the admin page
 
 
@@ -157,7 +156,10 @@ def create_app(settings: Settings | None = None, model: Model | None = None) -> 
 
     @app.middleware("http")
     async def with_language(request: Request, call_next):
-        """Choose the language once per request, off the event loop (it may read the corpora)."""
+        """Choose the language once per request, off the event loop (it may read the corpora). Not for the health
+        check, which must not wait on a knowledge base that is down."""
+        if request.url.path == "/healthz":
+            return await call_next(request)
         token = request_lang.set(await asyncio.to_thread(lang))
         try:
             return await call_next(request)
@@ -242,15 +244,15 @@ def create_app(settings: Settings | None = None, model: Model | None = None) -> 
 
     @app.get("/healthz")
     def healthz():
-        """For a health check or an uptime monitor: both databases answer. No sign-in, nothing logged, nothing
-        about the deployment in the reply."""
+        """For compose's health check: both databases answer. Each is tried on a connection of its own (not from the
+        pools, so a busy app is not reported as down). Caddy does not serve it outside, and uvicorn does not log it."""
         down = []
-        for name, p in (("trial", trial_pool), ("citata", kb.pool)):
+        for name, dsn in (("trial", s.trial_dsn), ("citata", s.kb_dsn)):
             try:
-                with p.connection(timeout=HEALTH_TIMEOUT) as conn:
+                with psycopg.connect(dsn, connect_timeout=HEALTH_TIMEOUT) as conn:
                     conn.execute("SELECT 1")
-            except (psycopg.Error, PoolTimeout):
-                log.exception("health check: the %s database does not answer", name)
+            except psycopg.Error as e:
+                log.warning("health check: the %s database does not answer: %s", name, type(e).__name__)
                 down.append(name)
         return JSONResponse({"ok": not down, "down": down}, status_code=503 if down else 200)
 
