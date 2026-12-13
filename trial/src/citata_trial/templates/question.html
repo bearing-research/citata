@@ -6,7 +6,31 @@
   {% for l in labels %}{% set g = grades[kind][l] %}<button type="button" class="g{{ g }}" data-judge="{{ l }}" aria-pressed="{{ 'true' if current == g else 'false' }}">{{ t('grade.' ~ kind ~ '.' ~ l) }}</button>{% endfor %}
 </div>
 {% endmacro %}
+{% macro searches() %}
+  {% for qr in queries %}
+    <h2 style="margin:8px 0 0;font-size:15px" {% if loop.last %}id="latest-search"{% endif %}>{{ t('q.searched', q=qr.text) }}</h2>
+    {% if qr.match_mode == 'any' %}<p class="note">{{ t('q.any') }}</p>{% endif %}
+    {% for h in qr.hits %}
+      <section class="card">
+        <h3>{{ h.title }} {{ h.citation.split('#', 1)[1] }}</h3>
+        <p class="path">{{ h.heading_path }}</p>
+        <p class="body" style="font-size:14px">{{ h.snippet }}</p>
+        {% if h.newer_version_exists %}<p class="quiet" style="margin:0">{{ t('q.newer') }}</p>{% endif %}
+        <details data-ref="{{ h.citation }}"><summary>{{ t('q.full') }}</summary><div class="full"></div></details>
+        {{ judge('hit', qr.query_id, h.citation, grades.hit) }}
+      </section>
+    {% else %}
+      <p class="quiet">{{ t('q.no_hits') }}</p>
+    {% endfor %}
+  {% endfor %}
+  <form method="post" action="/q/{{ q.question_id }}/search" class="row">
+    <label for="again" class="sr">{{ t('q.again') if queries else t('q.own') }}</label>
+    <input id="again" name="text" type="search" required maxlength="2000" placeholder="{{ site('search_placeholder') if not queries else t('q.again') }}">
+    <button class="secondary">{{ t('home.search') }}</button>
+  </form>
+{% endmacro %}
 {% block body %}
+{% set done = answers|selectattr('status', 'equalto', 'done')|list %}{% set rated = done[-1] if done else none %}
 <main>
   <p class="quiet" style="margin:0"><a href="/?mode={{ q.mode }}">{{ t('q.new') }}</a> · {{ t('mode.ask') if q.mode == 'ask' else t('mode.search') }} · {{ t('q.as_of', d=q.as_of) }}</p>
 
@@ -15,14 +39,18 @@
     {% if a.status == 'running' %}
       <div class="card" data-poll="{{ a.answer_id }}">
         <p style="margin:0"><span class="spin" aria-hidden="true"></span>{{ t('q.running') }}</p>
+        <p class="quiet meter" style="margin:0" data-elapsed="{{ a.elapsed }}" aria-live="off">{{ meter(a) }}</p>
         <ul class="steps"></ul>
       </div>
     {% elif a.status == 'failed' %}
       <p class="err">{{ t('q.failed') }}</p>
+      <p class="quiet meter" style="margin:0">{{ meter(a) }}</p>
     {% else %}
       <article class="card answer" id="a{{ a.answer_id }}">
         <p class="body">{{ a.text }}</p>
         <p class="quiet" style="margin:0">{{ t('q.model', m=a.model) }}</p>
+        <p class="quiet meter" style="margin:0">{{ meter(a) }}</p>
+        {% if a.rating and a.answer_id != rated.answer_id %}<p class="quiet" style="margin:0">{{ t('q.rated', r=t('rating.' ~ a.rating)) }}</p>{% endif %}
       </article>
       {% for c in a.citations %}
         <section class="card">
@@ -51,19 +79,6 @@
           </ul>
         </details>
       {% endif %}
-      <form class="card" method="post" action="/a/{{ a.answer_id }}/rate">
-        <h3 style="font-weight:500">{{ t('q.rate') }}{% if a.rating %}<span class="quiet">{{ t('q.rated', r=t('rating.' ~ a.rating)) }}</span>{% endif %}</h3>
-        <div class="row" style="flex-wrap:wrap" role="radiogroup" aria-label="{{ t('q.rate_group') }}">
-          {% for l in ratings %}
-            <label class="row" style="gap:4px;min-height:44px;margin-right:10px"><input type="radio" name="rating" value="{{ l }}" {% if a.rating == l %}checked{% endif %}>{{ t('rating.' ~ l) }}</label>
-          {% endfor %}
-        </div>
-        <label class="quiet" for="c{{ a.answer_id }}">{{ t('q.correction') }}</label>
-        <textarea id="c{{ a.answer_id }}" name="correction" rows="2" maxlength="2000">{{ a.correction or '' }}</textarea>
-        <label class="quiet" for="w{{ a.answer_id }}">{{ t('q.where') }}</label>
-        <input id="w{{ a.answer_id }}" name="where" type="text" maxlength="200" placeholder="{{ site('where_placeholder') }}">
-        <button class="primary">{{ t('q.submit_rating') }}</button>
-      </form>
     {% endif %}
   {% endfor %}
 
@@ -75,58 +90,52 @@
     </form>
   {% endif %}
 
-  {% if q.mode == 'search' %}<div class="bubble">{{ q.text }}</div>{% endif %}
-  {% for qr in queries %}
-    <h2 style="margin:8px 0 0;font-size:15px" {% if loop.last %}id="latest-search"{% endif %}>{{ t('q.searched', q=qr.text) }}</h2>
-    {% if qr.match_mode == 'any' %}<p class="note">{{ t('q.any') }}</p>{% endif %}
-    {% for h in qr.hits %}
-      <section class="card">
-        <h3>{{ h.title }} {{ h.citation.split('#', 1)[1] }}</h3>
-        <p class="path">{{ h.heading_path }}</p>
-        <p class="body" style="font-size:14px">{{ h.snippet }}</p>
-        {% if h.newer_version_exists %}<p class="quiet" style="margin:0">{{ t('q.newer') }}</p>{% endif %}
-        <details data-ref="{{ h.citation }}"><summary>{{ t('q.full') }}</summary><div class="full"></div></details>
-        {{ judge('hit', qr.query_id, h.citation, grades.hit) }}
-      </section>
-    {% else %}
-      <p class="quiet">{{ t('q.no_hits') }}</p>
-    {% endfor %}
-  {% endfor %}
-
-  <form method="post" action="/q/{{ q.question_id }}/search" class="row">
-    <label for="again" class="quiet" style="flex:none">{{ t('q.again') if queries else t('q.own') }}</label>
-    <input id="again" name="text" type="search" required maxlength="2000" placeholder="{{ site('search_placeholder') }}">
-    <button class="secondary">{{ t('home.search') }}</button>
-  </form>
-
-  <section class="card" id="miss">
-    <h3 style="font-weight:500">{{ t('q.miss') }}</h3>
-    {% for m in misses %}
-      <div class="row" style="justify-content:space-between">
-        <span>{{ m.text }} {% if m.citation %}<span class="ok">→ {{ m.citation }}</span>{% else %}<span class="quiet">{{ t('q.miss_raw') }}</span>{% endif %}</span>
-        <form method="post" action="/miss/{{ m.miss_id }}/remove"><input type="hidden" name="question_id" value="{{ q.question_id }}"><button class="linkbtn">{{ t('q.remove') }}</button></form>
-      </div>
-      {% if m.citation %}<details data-ref="{{ m.citation }}"><summary>{{ t('q.check_miss') }}</summary><div class="full"></div></details>{% endif %}
-    {% endfor %}
-    <form method="post" action="/q/{{ q.question_id }}/miss" class="row">
-      <label for="where" class="sr">{{ t('q.miss') }}</label>
-      <input id="where" name="text" type="text" required maxlength="200" placeholder="{{ site('where_placeholder') }}">
-      <button class="secondary">{{ t('q.note') }}</button>
-    </form>
-  </section>
-
   {% if q.mode == 'search' %}
-    <form class="card" method="post" action="/q/{{ q.question_id }}/finish">
-      <h3 style="font-weight:500">{{ t('q.finish') }}{% if q.outcome %}<span class="quiet">{{ t('q.finished', o=t('outcome.' ~ q.outcome)) }}</span>{% endif %}</h3>
-      <div class="row" style="flex-wrap:wrap">
-        {% for l in outcomes %}
-          <label class="row" style="gap:4px;min-height:44px"><input type="radio" name="outcome" value="{{ l }}" {% if q.outcome == l %}checked{% endif %}>{{ t('outcome.' ~ l) }}</label>
-        {% endfor %}
-      </div>
-      <label class="quiet" for="comment">{{ t('q.comment') }}</label>
-      <textarea id="comment" name="comment" rows="2" maxlength="2000" placeholder="{{ t('q.comment_ph') }}">{{ q.comment or '' }}</textarea>
-      <button class="primary">{{ t('q.next') }}</button>
-    </form>
+    <div class="bubble">{{ q.text }}</div>
+    {{ searches() }}
+  {% else %}
+    {# 问答: searching oneself is a side step, folded away until used #}
+    <details class="card" id="own" {% if queries %}open{% endif %}>
+      <summary>{{ t('q.own') }}</summary>
+      {{ searches() }}
+    </details>
   {% endif %}
+
+    <section class="card" id="feedback">
+      <h3 style="font-weight:500">
+        {% if q.mode == 'ask' %}{{ t('q.rate') if rated else t('q.where') }}{% if rated.rating %}<span class="quiet">{{ t('q.rated', r=t('rating.' ~ rated.rating)) }}</span>{% endif %}
+        {% else %}{{ t('q.finish') }}{% if q.outcome %}<span class="quiet">{{ t('q.finished', o=t('outcome.' ~ q.outcome)) }}</span>{% endif %}{% endif %}
+      </h3>
+      <form id="fb" method="post" action="/q/{{ q.question_id }}/feedback">
+        {% if q.mode == 'ask' %}{% if rated %}
+          <input type="hidden" name="answer_id" value="{{ rated.answer_id }}">
+          <div class="row" style="flex-wrap:wrap" role="radiogroup" aria-label="{{ t('q.rate_group') }}">
+            {% for l in ratings %}
+              <label class="row" style="gap:4px;min-height:44px;margin-right:10px"><input type="radio" name="rating" value="{{ l }}" {% if rated.rating == l %}checked{% endif %}>{{ t('rating.' ~ l) }}</label>
+            {% endfor %}
+          </div>
+          <label class="quiet" for="correction">{{ t('q.correction') }}</label>
+          <textarea id="correction" name="correction" rows="2" maxlength="2000">{{ rated.correction or '' }}</textarea>
+        {% endif %}{% else %}
+          <div class="row" style="flex-wrap:wrap">
+            {% for l in outcomes %}
+              <label class="row" style="gap:4px;min-height:44px"><input type="radio" name="outcome" value="{{ l }}" {% if q.outcome == l %}checked{% endif %}>{{ t('outcome.' ~ l) }}</label>
+            {% endfor %}
+          </div>
+          <label class="quiet" for="comment">{{ t('q.comment') }}</label>
+          <textarea id="comment" name="comment" rows="2" maxlength="2000" placeholder="{{ t('q.comment_ph') }}">{{ q.comment or '' }}</textarea>
+        {% endif %}
+        {% if q.mode == 'search' or rated %}<label class="quiet" for="where">{{ t('q.where') }}</label>{% endif %}
+      </form>
+      {% for m in misses %}
+        <div class="row" style="justify-content:space-between">
+          <span>{{ m.text }} {% if m.citation %}<span class="ok">→ {{ m.citation }}</span>{% else %}<span class="quiet">{{ t('q.miss_raw') }}</span>{% endif %}</span>
+          <form method="post" action="/miss/{{ m.miss_id }}/remove"><input type="hidden" name="question_id" value="{{ q.question_id }}"><button class="linkbtn">{{ t('q.remove') }}</button></form>
+        </div>
+        {% if m.citation %}<details data-ref="{{ m.citation }}"><summary>{{ t('q.check_miss') }}</summary><div class="full"></div></details>{% endif %}
+      {% endfor %}
+      <input id="where" form="fb" name="where" type="text" maxlength="200" placeholder="{{ site('where_placeholder') }}">
+      <button form="fb" class="primary">{{ t('q.submit_rating') if q.mode == 'ask' else t('q.next') }}</button>
+    </section>
 </main>
 {% endblock %}

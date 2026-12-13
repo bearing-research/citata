@@ -13,6 +13,7 @@ import zipfile
 from collections.abc import Iterator
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
+from decimal import Decimal
 from pathlib import Path
 from typing import Annotated, Any
 from urllib.parse import urlsplit
@@ -49,6 +50,18 @@ def clean(text: str) -> str:
     if not text:
         raise Blank()
     return text
+
+
+def meter(a: dict, msg) -> str:
+    """An answer's time, model calls, tokens and cost on one line (the same as app.js shows while it runs)."""
+    parts = [msg("q.meter_time", s=f"{a.get('elapsed') or 0:.0f}")]
+    u = a.get("usage") or {}
+    if u:
+        parts.append(msg("q.meter_calls", n=u.get("requests", 0)))
+        parts.append(msg("q.meter_tokens", i=f"{u.get('input_tokens', 0):,}", o=f"{u.get('output_tokens', 0):,}"))
+        if u.get("cost") is not None:
+            parts.append(msg("q.meter_cost", c=f"{Decimal(u['cost']):.4f}"))
+    return msg("q.meter_sep").join(parts)
 
 
 LINK_COOKIE = "trial_link"  # a new invite code, on its way from the POST that made it to the admin page
@@ -88,6 +101,7 @@ def create_app(settings: Settings | None = None, model: Model | None = None) -> 
     templates.env.globals["lang"] = current
     templates.env.globals["site"] = lambda name: s.site.get(name, current())  # the deployment's wording
     templates.env.filters["local"] = lambda d: d.astimezone(TZ)  # a stored time in the testers' time zone
+    templates.env.globals["meter"] = lambda a: meter(a, msg)
     tasks: set[asyncio.Task] = set()
     loop: list[asyncio.AbstractEventLoop] = []  # the app's event loop, set at start-up; answers run on it
 
@@ -241,6 +255,9 @@ def create_app(settings: Settings | None = None, model: Model | None = None) -> 
                     answer_id,
                 )
 
+        async def on_usage(usage: dict) -> None:
+            await asyncio.to_thread(write, store.set_usage, answer_id, usage)
+
         try:
             instructions = await asyncio.to_thread(lambda: s.site.get("instructions", lang()))  # lang() may query
             out = await agent.run(
@@ -253,6 +270,7 @@ def create_app(settings: Settings | None = None, model: Model | None = None) -> 
                 history,
                 on_step,
                 instructions,
+                on_usage,
             )
         except asyncio.CancelledError:
             await asyncio.to_thread(write, store.fail_answer, answer_id, "cancelled")
@@ -261,7 +279,9 @@ def create_app(settings: Settings | None = None, model: Model | None = None) -> 
             log.exception("answer %s failed", answer_id)
             await asyncio.to_thread(write, store.fail_answer, answer_id, f"{type(e).__name__}: {e}")
             return
-        await asyncio.to_thread(write, store.finish_answer, answer_id, out["text"], out["citations"], out["messages"])
+        await asyncio.to_thread(
+            write, store.finish_answer, answer_id, out["text"], out["citations"], out["messages"], out.get("usage")
+        )
 
     def begin(question: dict, t: dict, prompt: str, conn) -> int:
         """A new running answer row, or the reason there cannot be one. Run in a worker thread (blocking)."""
@@ -311,21 +331,6 @@ def create_app(settings: Settings | None = None, model: Model | None = None) -> 
     @app.get("/a/{answer_id}/status")
     def answer_status(answer_id: int, t: Tester, conn: Conn):
         return store.answer_status(conn, answer_id, t["tester_id"])
-
-    @app.post("/a/{answer_id}/rate")
-    def rate(
-        answer_id: int,
-        t: Tester,
-        conn: Conn,
-        rating: Annotated[str, Form()] = "",
-        correction: Annotated[str, Form(max_length=2000)] = "",
-        where: Annotated[str, Form(max_length=200)] = "",
-    ):
-        # the note goes with the answer's own question, not one named by the form
-        question_id = store.rate(conn, answer_id, t["tester_id"], rating or None, correction)
-        if where.strip():
-            add_miss(conn, t, question_id, where.strip())
-        return back(question_id, f"#a{answer_id}")
 
     # --- 搜条文 ---------------------------------------------------------------------------------------------------
 
@@ -397,26 +402,43 @@ def create_app(settings: Settings | None = None, model: Model | None = None) -> 
             citation = None
         store.add_miss(conn, question_id, t["tester_id"], text, citation)
 
-    @app.post("/q/{question_id}/miss")
-    def miss(question_id: int, t: Tester, conn: Conn, text: Annotated[str, Form(min_length=1, max_length=200)]):
-        add_miss(conn, t, question_id, clean(text))
-        return back(question_id, "#miss")
-
     @app.post("/miss/{miss_id}/remove")
     def remove_miss(miss_id: int, t: Tester, conn: Conn, question_id: Annotated[int, Form()]):
         store.remove_miss(conn, miss_id, t["tester_id"])
-        return back(question_id, "#miss")
+        return back(question_id, "#feedback")
 
-    @app.post("/q/{question_id}/finish")
-    def finish(
+    @app.post("/q/{question_id}/feedback")
+    def feedback(
         question_id: int,
         t: Tester,
         conn: Conn,
+        answer_id: Annotated[int | None, Form()] = None,
+        rating: Annotated[str | None, Form()] = None,
+        correction: Annotated[str | None, Form(max_length=2000)] = None,
         outcome: Annotated[str, Form()] = "",
         comment: Annotated[str, Form(max_length=2000)] = "",
+        where: Annotated[str, Form(max_length=200)] = "",
     ):
-        store.finish(conn, question_id, t["tester_id"], outcome or None, comment)
-        return RedirectResponse("/?mode=search&done=1", status_code=303)
+        """The one feedback panel: in 问答 a rating of the latest answer and the right answer, in 搜条文 how the search
+        went and a comment; in both, where the answer is (a note, resolved by citata where it can be). A note sent
+        alone is only noted: it neither finishes a 搜条文 question nor touches an answer's rating."""
+        q = store.question(conn, question_id, t["tester_id"])
+        note_only = bool(where.strip())
+        with conn.transaction():
+            if q["mode"] == "ask":
+                if answer_id is not None and (rating is not None or correction is not None):
+                    note_only = False
+                    # the answer must be this question's: rate() checks the tester, this the question
+                    if store.rate(conn, answer_id, t["tester_id"], rating or None, correction or "") != question_id:
+                        raise store.Refused("that answer is not this question's")
+            elif outcome or comment.strip() or not where.strip():
+                note_only = False
+                store.finish(conn, question_id, t["tester_id"], outcome or None, comment)
+            if where.strip():
+                add_miss(conn, t, question_id, clean(where))
+        if q["mode"] == "search" and not note_only:
+            return RedirectResponse("/?mode=search&done=1", status_code=303)
+        return back(question_id, "#feedback")
 
     @app.get("/provision", response_class=HTMLResponse)
     def provision(request: Request, ref: str, t: Tester, conn: Conn, on: dt.date | None = None):

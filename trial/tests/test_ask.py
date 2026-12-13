@@ -2,6 +2,7 @@
 
 import datetime as dt
 import json
+import re
 import time
 from collections.abc import Callable
 from dataclasses import replace
@@ -17,7 +18,7 @@ from pydantic_ai.messages import (
 )
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
-from citata_trial import agent, auth, config, store
+from citata_trial import agent, auth, config, i18n, store
 from citata_trial.config import ConfigError, Site, load_site
 
 DAM4 = "DAM@2024-01-01#第四条"
@@ -87,8 +88,87 @@ def test_answer_with_checked_citation(signed_in, grab):
         "/judge", data={"question_id": qid, "kind": "cite", "source_id": aid, "citation": DAM4, "label": "partial"}
     )
     assert r.status_code == 404  # a citation is right or wrong
-    c.post(f"/a/{aid}/rate", data={"question_id": qid, "rating": "right", "correction": "", "where": ""})
+    c.post(f"/q/{qid}/feedback", data={"answer_id": aid, "rating": "right", "correction": "", "where": ""})
     assert "已评价：对" in c.get(f"/q/{qid}").text
+
+
+def test_one_feedback_panel_and_own_search_folded(signed_in, grab):
+    c = signed_in(scripted())
+    qid = ask(c)
+    page = wait(c, qid)
+    assert page.count('id="feedback"') == 1 and page.count("这个回答对吗？") == 1
+    assert "我知道答案在哪一条" in page and "没找到？" not in page
+    assert '<details class="card" id="own" >' in page  # 自己搜一搜, folded while unused
+    c.post(f"/q/{qid}/followup", data={"text": "那电子档案呢？"})
+    page = wait(c, qid)
+    last = int(re.findall(r'id="a(\d+)"', page)[-1])
+    assert page.count('id="feedback"') == 1
+    assert f'name="answer_id" value="{last}"' in page  # the panel rates the latest answer
+    c.post(f"/q/{qid}/feedback", data={"answer_id": last, "rating": "wrong", "where": "《示例档案管理办法》第五条"})
+    page = c.get(f"/q/{qid}").text
+    assert "已评价：错" in page and "DAM@2024-01-01#第五条" in page
+    page = c.post(f"/q/{qid}/search", data={"text": "档案"}).text
+    assert '<details class="card" id="own" open>' in page
+
+
+def test_feedback_refuses_another_questions_answer(signed_in, grab):
+    c = signed_in(scripted())
+    q1 = ask(c)
+    a1 = int(grab(r'id="a(\d+)"', wait(c, q1)))
+    q2 = ask(c, "另一个问题")
+    wait(c, q2)
+    assert c.post(f"/q/{q2}/feedback", data={"answer_id": a1, "rating": "right"}).status_code == 404
+
+
+def test_time_tokens_and_cost(signed_in, trial_conn, grab):
+    from citata_trial import web
+
+    c = signed_in(scripted())
+    qid = ask(c)
+    page = wait(c, qid)
+    aid = int(grab(r'id="a(\d+)"', page))
+    u = trial_conn.execute("SELECT usage FROM trial.answer WHERE answer_id = %s", (aid,)).fetchone()["usage"]
+    assert u["requests"] == 3 and u["input_tokens"] > 0 and u["output_tokens"] > 0
+    assert "cost" not in u  # FunctionModel has no price, and none is set
+    assert grab(r"用时 (\d+) 秒 · 调用模型 3 次 · 输入 [\d,]+ / 输出 [\d,]+ tokens</p>", page)
+    st = c.get(f"/a/{aid}/status").json()
+    assert st["usage"] == u and st["elapsed"] >= 0
+    a = {"elapsed": 12.4, "usage": {"requests": 2, "input_tokens": 12345, "output_tokens": 678, "cost": "0.03147"}}
+    assert web.meter(a, lambda k, **kw: i18n.text("zh", k, **kw)) == (
+        "用时 12 秒 · 调用模型 2 次 · 输入 12,345 / 输出 678 tokens · 约 $0.0315"
+    )
+
+
+def test_usage_cost_from_price_or_pydantic_ai():
+    from decimal import Decimal
+
+    from pydantic_ai.usage import RunUsage
+
+    u = RunUsage(requests=2, input_tokens=1_000_000, output_tokens=200_000)
+    assert agent.usage_dict(u, (Decimal(2), Decimal(10))) == {
+        "requests": 2,
+        "input_tokens": 1_000_000,
+        "output_tokens": 200_000,
+        "cost": "4",
+    }
+    assert "cost" not in agent.usage_dict(u, None)
+    u.cost = Decimal("0.5")
+    assert agent.usage_dict(u, None)["cost"] == "0.5"
+    tiny = RunUsage(requests=1, input_tokens=1, output_tokens=0)
+    assert agent.usage_dict(tiny, (Decimal("0.6"), Decimal("3.6")))["cost"] == "0.0000006"
+
+
+@pytest.mark.parametrize(
+    ("value", "ok"),
+    [("2,10", True), (" 0.6 , 3.6 ", True), ("2", False), ("a,b", False), ("-1,2", False), ("nan,1", False)],
+)
+def test_model_price_setting(monkeypatch, value, ok):
+    monkeypatch.setenv("TRIAL_MODEL_PRICE", value)
+    if ok:
+        assert config.from_env().model_price is not None
+    else:
+        with pytest.raises(ConfigError):
+            config.from_env()
 
 
 def test_misquote_and_unknown_citation_are_flagged(signed_in):
@@ -131,8 +211,22 @@ def test_failure_ends_the_answer_only(signed_in):
         raise ValueError("model is down")
 
     c = signed_in(FunctionModel(boom, model_name="scripted"))
-    page = wait(c, ask(c))
+    qid = ask(c)
+    page = wait(c, qid)
     assert "这次没有答出来" in page
+    # with no answer to rate, the panel still takes a note of where the answer is
+    assert 'id="feedback"' in page and 'name="answer_id"' not in page and 'name="rating"' not in page
+    c.post(f"/q/{qid}/feedback", data={"where": "《示例档案管理办法》第四条"})
+    assert f"→ {DAM4}" in c.get(f"/q/{qid}").text
+
+
+def test_a_note_alone_keeps_the_rating(signed_in, grab):
+    c = signed_in(scripted())
+    qid = ask(c)
+    aid = int(grab(r'id="a(\d+)"', wait(c, qid)))
+    c.post(f"/q/{qid}/feedback", data={"answer_id": aid, "rating": "right", "correction": "对"})
+    c.post(f"/q/{qid}/feedback", data={"answer_id": aid, "where": "第五条"})
+    assert "已评价：对" in c.get(f"/q/{qid}").text
 
 
 def test_daily_limit(settings, signed_in):
@@ -152,9 +246,9 @@ def test_export_includes_answers(signed_in, trial_conn, grab):
     page = wait(c, qid)
     aid = int(grab(r'id="a(\d+)"', page))
     c.post(
-        f"/a/{aid}/rate",
+        f"/q/{qid}/feedback",
         data={
-            "question_id": qid,
+            "answer_id": aid,
             "rating": "partial",
             "correction": "还要看第五条",
             "where": "《示例档案管理办法》第五条",

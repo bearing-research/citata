@@ -6,6 +6,7 @@ import datetime as dt
 import os
 import tomllib
 from dataclasses import dataclass, field, fields
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -94,6 +95,9 @@ class Settings:
     # False for models that refuse a forced tool call (tool_choice "required"), such as Claude Sonnet and Opus 5.5
     # through Anthropic's OpenAI-compatible endpoint: the answer tool is then offered with tool_choice "auto"
     forced_tool_choice: bool = True
+    # USD per million input and output tokens (TRIAL_MODEL_PRICE "2,10"); None: Pydantic AI's own price list
+    # (genai-prices), which knows the large providers' models but not every model at every provider
+    model_price: tuple[Decimal, Decimal] | None = None
     daily_limit: int = 30  # 问答 questions per tester per day
     citata_cmd: str = "citata"  # the citata command, which runs the MCP server
     secure_cookies: bool = True  # False only for local development over http
@@ -104,6 +108,19 @@ class Settings:
     @property
     def day(self) -> dt.date:
         return self.as_of or _today()
+
+
+def _price(value: str) -> tuple[Decimal, Decimal] | None:
+    if not value.strip():
+        return None
+    parts = value.split(",")
+    try:
+        prices = tuple(Decimal(x.strip()) for x in parts)
+    except InvalidOperation:
+        prices = ()
+    if len(prices) != 2 or any(not x.is_finite() or x < 0 for x in prices):
+        raise ValueError(f"TRIAL_MODEL_PRICE must be two prices, input,output (USD per million tokens): {value!r}")
+    return prices[0], prices[1]
 
 
 def from_env() -> Settings:
@@ -118,6 +135,7 @@ def from_env() -> Settings:
             model_base_url=e.get("TRIAL_MODEL_BASE_URL", ""),
             model_api_key=e.get("TRIAL_MODEL_API_KEY", ""),
             forced_tool_choice=e.get("TRIAL_MODEL_FORCED_TOOL_CHOICE", "1").lower() not in ("0", "false", "no"),
+            model_price=_price(e.get("TRIAL_MODEL_PRICE", "")),
             daily_limit=int(e.get("TRIAL_DAILY_LIMIT", "30")),
             citata_cmd=e.get("TRIAL_CITATA_CMD", "citata"),
             secure_cookies=e.get("TRIAL_SECURE_COOKIES", "1").lower() not in ("0", "false", "no"),

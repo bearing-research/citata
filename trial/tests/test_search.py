@@ -47,16 +47,24 @@ def test_another_testers_question_is_out_of_reach(signed_in):
     a, b = signed_in(name="甲"), signed_in(name="乙")
     qid, _ = search(a, "档案")
     assert b.get(f"/q/{qid}").status_code == 404
-    assert b.post(f"/q/{qid}/miss", data={"text": "第四条"}).status_code == 404
+    assert b.post(f"/q/{qid}/feedback", data={"where": "第四条"}).status_code == 404
 
 
 def test_miss_resolves_through_citata(signed_in):
     c = signed_in()
     qid, _ = search(c, "完全无关的词")
-    page = c.post(f"/q/{qid}/miss", data={"text": "《示例档案管理办法》第四条"}).text
-    assert f"→ {DAM4}" in page
-    page = c.post(f"/q/{qid}/miss", data={"text": "公司法第三条"}).text
-    assert "已原样记下" in page
+    r = c.post(f"/q/{qid}/feedback", data={"where": "《示例档案管理办法》第四条"}, follow_redirects=False)
+    assert r.headers["location"] == f"/q/{qid}#feedback"  # a note alone does not finish the question
+    r = c.post(f"/q/{qid}/feedback", data={"outcome": "none", "where": "公司法第三条"}, follow_redirects=False)
+    assert r.headers["location"] == "/?mode=search&done=1"
+    page = c.get(f"/q/{qid}").text
+    assert f"→ {DAM4}" in page and "已原样记下" in page
+    assert page.count('id="feedback"') == 1 and "找到了吗？" in page and "已记为：没找到" in page
+    c.post(f"/q/{qid}/feedback", data={"where": "第五条"})
+    assert "已记为：没找到" in c.get(f"/q/{qid}").text  # nor clear the outcome
+    mid = re.search(r'action="/miss/(\d+)/remove"', page).group(1)
+    c.post(f"/miss/{mid}/remove", data={"question_id": qid})
+    assert f"→ {DAM4}" not in c.get(f"/q/{qid}").text
 
 
 def test_finish_and_export(settings, signed_in, trial_conn, grab):
@@ -67,7 +75,7 @@ def test_finish_and_export(settings, signed_in, trial_conn, grab):
     source = grab(r'data-kind="hit" data-source="(\d+)"', page)
     c.post("/judge", data={"question_id": qid, "kind": "hit", "source_id": source, "citation": DAM4, "label": "yes"})
     c.post(f"/q/{qid}/search", data={"text": "移交 期限"})
-    r = c.post(f"/q/{qid}/finish", data={"outcome": "found", "comment": "我们叫归档"}, follow_redirects=False)
+    r = c.post(f"/q/{qid}/feedback", data={"outcome": "found", "comment": "我们叫归档"}, follow_redirects=False)
     assert r.status_code == 303
     files = export.export(trial_conn)
     pid = f"p{qid:04d}"
@@ -87,7 +95,7 @@ def test_a_wrong_judgement_keeps_a_citation_out_of_gold(signed_in, trial_conn, g
         c.post(
             "/judge", data={"question_id": qid, "kind": "hit", "source_id": source, "citation": DAM4, "label": label}
         )
-        c.post(f"/q/{qid}/finish", data={"outcome": "found"})
+        c.post(f"/q/{qid}/feedback", data={"outcome": "found"})
     gold = export.export(trial_conn)["gold.tsv"]
     assert gold.count("DAM#第四条") == 1  # gold is per question: the tester who said 不相关 adds none
 
