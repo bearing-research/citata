@@ -536,6 +536,11 @@ def test_pool_and_cap_settings(monkeypatch):
     monkeypatch.setenv("TRIAL_MAX_RUNNING", "0")
     with pytest.raises(ConfigError):
         config.from_env()
+    monkeypatch.setenv("TRIAL_MAX_RUNNING", "2")
+    for bad in ("60s", "-1", "inf", "nan"):
+        monkeypatch.setenv("TRIAL_SHUTDOWN_GRACE", bad)
+        with pytest.raises(ConfigError):
+            config.from_env()
 
 
 @pytest.mark.parametrize(("grace", "finished"), [(30.0, True), (0.3, False)])
@@ -556,8 +561,13 @@ def test_stopping_the_app_lets_running_answers_finish(settings, signed_in, trial
     while not c.get(f"/a/{a2}/status").json()["queued"]:
         assert time.monotonic() < end
         time.sleep(0.1)
-    threading.Timer(1.0, lambda: gate.update(open=True)).start()
-    c.__exit__(None, None, None)  # the app stops while q1 runs and q2 waits
+    timer = threading.Timer(1.0, lambda: gate.update(open=True))
+    timer.start()
+    try:
+        c.__exit__(None, None, None)  # the app stops while q1 runs and q2 waits (the fixture's exit then does nothing)
+    finally:
+        timer.cancel()
+        timer.join()
     rows = trial_conn.execute(
         "SELECT q.question_id, a.status, a.error FROM trial.answer a JOIN trial.question q USING (question_id)"
         " WHERE q.question_id IN (%s, %s) ORDER BY a.answer_id",

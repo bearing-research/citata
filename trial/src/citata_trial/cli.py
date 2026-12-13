@@ -70,4 +70,13 @@ def serve(host: str = "127.0.0.1", port: int = 8000) -> None:
 
     from citata_trial.web import create_app
 
-    uvicorn.run(create_app(), host=host, port=port, proxy_headers=True, forwarded_allow_ips="127.0.0.1")
+    # on SIGTERM uvicorn first closes open requests (at most 10 s), then the app gives running answers
+    # TRIAL_SHUTDOWN_GRACE; compose's stop_grace_period covers both
+    uvicorn.run(
+        create_app(),
+        host=host,
+        port=port,
+        proxy_headers=True,
+        forwarded_allow_ips="127.0.0.1",
+        timeout_graceful_shutdown=10,
+    )

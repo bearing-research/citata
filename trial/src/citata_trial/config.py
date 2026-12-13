@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import math
 import os
 import tomllib
 from dataclasses import dataclass, field, fields
@@ -121,6 +122,13 @@ def _positive(name: str, value: str) -> int:
     return n
 
 
+def _seconds(name: str, value: str) -> float:
+    n = float(value)
+    if not math.isfinite(n) or n < 0:
+        raise ValueError(f"{name} must be a number of seconds, 0 or more: {value!r}")
+    return n
+
+
 def _price(value: str) -> tuple[Decimal, Decimal] | None:
     if not value.strip():
         return None
@@ -150,7 +158,7 @@ def from_env() -> Settings:
             daily_limit=int(e.get("TRIAL_DAILY_LIMIT", "30")),
             max_running=_positive("TRIAL_MAX_RUNNING", e.get("TRIAL_MAX_RUNNING", "4")),
             db_pool=_positive("TRIAL_DB_POOL", e.get("TRIAL_DB_POOL", "10")),
-            shutdown_grace=float(e.get("TRIAL_SHUTDOWN_GRACE", "60")),
+            shutdown_grace=_seconds("TRIAL_SHUTDOWN_GRACE", e.get("TRIAL_SHUTDOWN_GRACE", "60")),
             citata_cmd=e.get("TRIAL_CITATA_CMD", "citata"),
             secure_cookies=e.get("TRIAL_SECURE_COOKIES", "1").lower() not in ("0", "false", "no"),
             base_url=e.get("TRIAL_BASE_URL", "http://localhost:8000").rstrip("/"),

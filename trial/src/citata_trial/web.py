@@ -80,6 +80,7 @@ def create_app(settings: Settings | None = None, model: Model | None = None) -> 
     slots = asyncio.Semaphore(s.max_running)
     queued: set[int] = set()  # answers waiting for a slot
     closing = asyncio.Event()  # set when the app stops: answers still waiting for a slot are not started
+    saving: set[asyncio.Future] = set()  # finished answers being stored: the pools stay open until they are
     templates = Jinja2Templates(directory=HERE / "templates")
     chosen: dict[str, Any] = {"lang": None, "at": 0.0}
 
@@ -138,6 +139,7 @@ def create_app(settings: Settings | None = None, model: Model | None = None) -> 
             for t in tasks:
                 t.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
+            await asyncio.gather(*saving, return_exceptions=True)
 
     app = FastAPI(title="citata trial", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
     app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
@@ -311,9 +313,15 @@ def create_app(settings: Settings | None = None, model: Model | None = None) -> 
             log.exception("answer %s failed", answer_id)
             await asyncio.to_thread(write, store.fail_answer, answer_id, f"{type(e).__name__}: {e}")
             return
-        await asyncio.to_thread(
-            write, store.finish_answer, answer_id, out["text"], out["citations"], out["messages"], out.get("usage")
+        # an answer that has finished is stored even if the app is stopping meanwhile (shielded from the cancel)
+        save = asyncio.ensure_future(
+            asyncio.to_thread(
+                write, store.finish_answer, answer_id, out["text"], out["citations"], out["messages"], out.get("usage")
+            )
         )
+        saving.add(save)
+        save.add_done_callback(saving.discard)
+        await asyncio.shield(save)
 
     def begin(question: dict, t: dict, prompt: str, conn) -> int:
         """A new running answer row, or the reason there cannot be one. Run in a worker thread (blocking)."""
