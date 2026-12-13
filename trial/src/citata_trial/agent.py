@@ -98,7 +98,7 @@ async def run(
     on_step: Callable[[dict], Awaitable[None]],
     instructions: str,
 ) -> dict:
-    """Answer one prompt. on_step gets each tool call as it happens ({tool, query|ref, hits?}). Returns
+    """Answer one prompt. on_step gets each tool call as it happens ({tool, query|seeds|ref, hits?, error?}). Returns
     {text, citations, messages}; each citation is checked against citata (resolves, quote_found)."""
     agent = Agent(model, output_type=Reply, instructions=instructions)
     calls: dict[str, dict] = {}
@@ -118,6 +118,7 @@ async def run(
                             step["query"] = str(args.get("query", ""))
                         elif part.tool_name == "kb_expand":
                             seeds = args.get("seeds")
+                            seeds = [seeds] if isinstance(seeds, str) else seeds  # one seed not in a list
                             step["seeds"] = [str(x) for x in seeds] if isinstance(seeds, list) else []
                         elif "ref" in args:
                             step["ref"] = str(args["ref"])
