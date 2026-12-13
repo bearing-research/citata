@@ -1,0 +1,10 @@
+{% extends "base.html" %}
+{% block body %}
+<main>
+  <form class="card" method="post" action="/invite/{{ code }}">
+    <h2>欢迎参加条文试用</h2>
+    <p class="body">点下面的按钮登录。登录后 30 天内在这部手机上不用再登录。</p>
+    <button class="primary">登录</button>
+  </form>
+</main>
+{% endblock %}

@@ -1,0 +1,405 @@
+"""The trial app's pages (FastAPI, Jinja2, a little plain JavaScript, nothing from a CDN). Chinese only.
+
+Every page needs a signed-in tester (an invite link starts the session). 问答 starts the model in a background task
+and the page polls for its steps; 搜条文 calls citata directly. Judgements are small form posts."""
+
+import asyncio
+import datetime as dt
+import io
+import logging
+import zipfile
+from collections.abc import Iterator
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Annotated, Any
+from urllib.parse import urlsplit
+
+from fastapi import Depends, FastAPI, Form, HTTPException, Request
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
+from fastapi.staticfiles import StaticFiles
+from fastapi.templating import Jinja2Templates
+from pydantic_ai.models import Model
+
+from citata_trial import agent, auth, export, store
+from citata_trial.config import Settings, from_env
+from citata_trial.db import connect
+from citata_trial.kb import KB, NotFound
+
+log = logging.getLogger("citata_trial")
+HERE = Path(__file__).resolve().parent
+TEMPLATES = Jinja2Templates(directory=HERE / "templates")
+STARTERS = (
+    "实际执行的重要性是什么意思，怎么确定？",
+    "收入确认是不是默认就是舞弊风险？",
+    "客户的应收账款余额很大，我们可以不发函证吗？",
+    "会计账簿要保存多少年？",
+)
+HIT_LABELS = tuple(store.GRADES["hit"])
+CITE_LABELS = tuple(store.GRADES["cite"])
+SEARCH_LIMIT = 10
+
+
+class SignInNeeded(Exception):
+    pass
+
+
+def clean(text: str) -> str:
+    """Form text without surrounding white space; nothing left is refused, as an empty form is."""
+    text = text.strip()
+    if not text:
+        raise HTTPException(422, "请填写内容")
+    return text
+
+
+def create_app(settings: Settings | None = None, model: Model | None = None) -> FastAPI:
+    """The app. Tests pass settings and a scripted model; in production both come from the environment."""
+    s = settings or from_env()
+    kb = KB(s.kb_dsn)
+    tasks: set[asyncio.Task] = set()
+
+    def get_model() -> Model:
+        return model if model is not None else agent.build_model(s)
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        with connect(s.trial_dsn) as conn:
+            n = store.fail_stale(conn)
+            if n:
+                log.warning("marked %d unfinished answers as failed", n)
+        yield
+        for t in tasks:
+            t.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+    app = FastAPI(title="条文试用台", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
+    app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
+
+    @app.middleware("http")
+    async def same_origin_posts(request: Request, call_next):
+        """Refuse a POST from another site (the session cookie is SameSite=Lax as well)."""
+        if request.method == "POST":
+            origin = request.headers.get("origin") or request.headers.get("referer")
+            if origin and urlsplit(origin).netloc != request.headers.get("host"):
+                return Response("跨站请求被拒绝", status_code=403)
+        return await call_next(request)
+
+    @app.exception_handler(SignInNeeded)
+    def sign_in_needed(request: Request, exc: SignInNeeded):
+        return TEMPLATES.TemplateResponse(request, "signin.html", {}, status_code=401)
+
+    @app.exception_handler(store.Refused)
+    def refused(request: Request, exc: store.Refused):
+        return JSONResponse({"error": str(exc)}, status_code=404)
+
+    def get_conn() -> Iterator[Any]:
+        with connect(s.trial_dsn) as conn:
+            yield conn
+
+    Conn = Annotated[Any, Depends(get_conn)]
+
+    def get_tester(request: Request, conn: Conn) -> dict:
+        try:
+            return auth.tester_for(conn, request.cookies.get(auth.COOKIE))
+        except auth.AuthError:
+            raise SignInNeeded() from None
+
+    Tester = Annotated[dict, Depends(get_tester)]
+
+    def get_admin(t: Tester) -> dict:
+        if not t["is_admin"]:
+            raise HTTPException(403, "仅管理员可用")
+        return t
+
+    Admin = Annotated[dict, Depends(get_admin)]
+
+    def page(request: Request, name: str, t: dict, **ctx) -> HTMLResponse:
+        return TEMPLATES.TemplateResponse(request, name, {"me": t, **ctx})
+
+    def back(question_id: int, anchor: str = "") -> RedirectResponse:
+        return RedirectResponse(f"/q/{question_id}{anchor}", status_code=303)
+
+    # --- sign-in -----------------------------------------------------------------------------------------------
+
+    @app.get("/invite/{code}", response_class=HTMLResponse)
+    def invite_page(request: Request, code: str):
+        """Only shows a button: link previews (WeChat fetches every link) must not spend the one-time code."""
+        return TEMPLATES.TemplateResponse(request, "invite.html", {"code": code})
+
+    @app.post("/invite/{code}")
+    def invite(code: str, conn: Conn):
+        try:
+            token = auth.redeem(conn, code)
+        except auth.AuthError:
+            raise SignInNeeded() from None
+        r = RedirectResponse("/", status_code=303)
+        r.set_cookie(
+            auth.COOKIE,
+            token,
+            max_age=auth.SESSION_DAYS * 86400,
+            httponly=True,
+            secure=s.secure_cookies,
+            samesite="lax",
+        )
+        return r
+
+    @app.post("/signout")
+    def signout(request: Request, conn: Conn):
+        token = request.cookies.get(auth.COOKIE)
+        if token:
+            auth.sign_out(conn, token)
+        r = RedirectResponse("/", status_code=303)
+        r.delete_cookie(auth.COOKIE)
+        return r
+
+    @app.get("/robots.txt")
+    def robots():
+        return Response("User-agent: *\nDisallow: /\n", media_type="text/plain")
+
+    # --- home ----------------------------------------------------------------------------------------------------
+
+    @app.get("/", response_class=HTMLResponse)
+    def home(request: Request, t: Tester, conn: Conn, mode: str = "ask", q: str = ""):
+        left = max(0, s.daily_limit - store.asked_today(conn, t["tester_id"]))
+        return page(
+            request,
+            "home.html",
+            t,
+            mode="search" if mode == "search" else "ask",
+            q=q,
+            left=left,
+            starters=STARTERS,
+            limit=s.daily_limit,
+        )
+
+    # --- 问答 -----------------------------------------------------------------------------------------------------
+
+    async def run_answer(question: dict, answer_id: int, person: str, prompt: str, history: list | None) -> None:
+        def write(fn, *a):
+            with connect(s.trial_dsn) as c:
+                return fn(c, *a)
+
+        async def on_step(step: dict) -> None:
+            await asyncio.to_thread(write, store.add_step, answer_id, step)
+            if step["tool"] == "kb_search":
+                hits = [{"citation": h} for h in step.get("hits", []) if h]
+                await asyncio.to_thread(
+                    write,
+                    store.add_query,
+                    question["question_id"],
+                    step.get("query", ""),
+                    "model",
+                    hits,
+                    step.get("match_mode"),
+                    answer_id,
+                )
+
+        try:
+            out = await agent.run(s, get_model(), kb, person, question["as_of"], prompt, history, on_step)
+        except asyncio.CancelledError:
+            await asyncio.to_thread(write, store.fail_answer, answer_id, "cancelled")
+            raise
+        except Exception as e:  # any failure of the model, the tools or the network ends this answer only
+            log.exception("answer %s failed", answer_id)
+            await asyncio.to_thread(write, store.fail_answer, answer_id, f"{type(e).__name__}: {e}")
+            return
+        await asyncio.to_thread(write, store.finish_answer, answer_id, out["text"], out["citations"], out["messages"])
+
+    def start(question: dict, t: dict, prompt: str, history: list | None, conn) -> int:
+        answer_id = store.new_answer_within(
+            conn, t["tester_id"], question["question_id"], prompt, s.model or "unknown", s.daily_limit
+        )
+        if answer_id is None:
+            raise HTTPException(429, "今天的提问次数已用完，明天再来。搜条文不受限制。")
+        task = asyncio.get_running_loop().create_task(run_answer(question, answer_id, t["code"], prompt, history))
+        tasks.add(task)
+        task.add_done_callback(tasks.discard)
+        return answer_id
+
+    @app.post("/ask")
+    async def ask(t: Tester, conn: Conn, text: Annotated[str, Form(min_length=1, max_length=2000)]):
+        text = clean(text)
+        qid = store.new_question(conn, t["tester_id"], text, "ask", s.day)
+        start(store.question(conn, qid, t["tester_id"]), t, text, None, conn)
+        return back(qid)
+
+    @app.post("/q/{question_id}/followup")
+    async def followup(
+        question_id: int, t: Tester, conn: Conn, text: Annotated[str, Form(min_length=1, max_length=2000)]
+    ):
+        q = store.question(conn, question_id, t["tester_id"])
+        if q["mode"] != "ask":
+            raise store.Refused("follow-ups are for 问答")
+        if any(a["status"] == "running" for a in store.answers(conn, question_id)):
+            raise HTTPException(409, "上一个回答还没完成")
+        start(q, t, clean(text), store.last_messages(conn, question_id), conn)
+        return back(question_id, "#latest")
+
+    @app.get("/a/{answer_id}/status")
+    def answer_status(answer_id: int, t: Tester, conn: Conn):
+        return store.answer_status(conn, answer_id, t["tester_id"])
+
+    @app.post("/a/{answer_id}/rate")
+    def rate(
+        answer_id: int,
+        t: Tester,
+        conn: Conn,
+        question_id: Annotated[int, Form()],
+        rating: Annotated[str, Form()] = "",
+        correction: Annotated[str, Form(max_length=2000)] = "",
+        where: Annotated[str, Form(max_length=200)] = "",
+    ):
+        store.rate(conn, answer_id, t["tester_id"], rating or None, correction)
+        if where.strip():
+            add_miss(conn, t, question_id, where.strip())
+        return back(question_id, f"#a{answer_id}")
+
+    # --- 搜条文 ---------------------------------------------------------------------------------------------------
+
+    def run_search(conn, t: dict, question: dict, text: str) -> None:
+        res = kb.search(t["code"], question["as_of"], text, SEARCH_LIMIT)
+        hits = [
+            {k: h.get(k) for k in ("citation", "title", "heading_path", "snippet", "newer_version_exists")}
+            for h in res["hits"]
+        ]
+        store.add_query(conn, question["question_id"], text, "tester", hits, res.get("match_mode"))
+
+    @app.post("/search")
+    def search(
+        t: Tester,
+        conn: Conn,
+        text: Annotated[str, Form(min_length=1, max_length=2000)],
+        question: Annotated[str, Form(max_length=2000)] = "",
+    ):
+        text = clean(text)
+        qid = store.new_question(conn, t["tester_id"], question.strip() or text, "search", s.day)
+        run_search(conn, t, store.question(conn, qid, t["tester_id"]), text)
+        return back(qid)
+
+    @app.post("/q/{question_id}/search")
+    def search_again(
+        question_id: int, t: Tester, conn: Conn, text: Annotated[str, Form(min_length=1, max_length=2000)]
+    ):
+        run_search(conn, t, store.question(conn, question_id, t["tester_id"]), clean(text))
+        return back(question_id, "#latest")
+
+    # --- the question page --------------------------------------------------------------------------------------
+
+    @app.get("/q/{question_id}", response_class=HTMLResponse)
+    def question_page(request: Request, question_id: int, t: Tester, conn: Conn):
+        q = store.question(conn, question_id, t["tester_id"])
+        return page(
+            request,
+            "question.html",
+            t,
+            q=q,
+            answers=store.answers(conn, question_id),
+            queries=store.queries(conn, question_id, "tester"),
+            judged=store.judgments(conn, question_id),
+            misses=store.misses(conn, question_id),
+            hit_labels=HIT_LABELS,
+            cite_labels=CITE_LABELS,
+            grades=store.GRADES,
+            ratings={v: k for k, v in store.RATINGS.items()},
+            outcomes={v: k for k, v in store.OUTCOMES.items()},
+            left=max(0, s.daily_limit - store.asked_today(conn, t["tester_id"])),
+        )
+
+    @app.post("/judge")
+    def judge(
+        t: Tester,
+        conn: Conn,
+        question_id: Annotated[int, Form()],
+        kind: Annotated[str, Form()],
+        source_id: Annotated[int, Form()],
+        citation: Annotated[str, Form()],
+        label: Annotated[str, Form()] = "",
+    ):
+        grade = store.judge(conn, question_id, t["tester_id"], kind, source_id, citation, label or None)
+        return {"grade": grade}
+
+    def add_miss(conn, t: dict, question_id: int, text: str) -> None:
+        q = store.question(conn, question_id, t["tester_id"])
+        try:
+            citation = kb.get(t["code"], q["as_of"], text)["citation"]
+        except NotFound:
+            citation = None
+        store.add_miss(conn, question_id, t["tester_id"], text, citation)
+
+    @app.post("/q/{question_id}/miss")
+    def miss(question_id: int, t: Tester, conn: Conn, text: Annotated[str, Form(min_length=1, max_length=200)]):
+        add_miss(conn, t, question_id, clean(text))
+        return back(question_id, "#miss")
+
+    @app.post("/miss/{miss_id}/remove")
+    def remove_miss(miss_id: int, t: Tester, conn: Conn, question_id: Annotated[int, Form()]):
+        store.remove_miss(conn, miss_id, t["tester_id"])
+        return back(question_id, "#miss")
+
+    @app.post("/q/{question_id}/finish")
+    def finish(
+        question_id: int,
+        t: Tester,
+        conn: Conn,
+        outcome: Annotated[str, Form()] = "",
+        comment: Annotated[str, Form(max_length=2000)] = "",
+    ):
+        store.finish(conn, question_id, t["tester_id"], outcome or None, comment)
+        return RedirectResponse("/?mode=search&done=1", status_code=303)
+
+    @app.get("/provision", response_class=HTMLResponse)
+    def provision(request: Request, ref: str, t: Tester, conn: Conn, on: dt.date | None = None):
+        """One article's full text, for 展开全文."""
+        try:
+            p = kb.get(t["code"], on or s.day, ref)
+        except NotFound:
+            return HTMLResponse("<p>没有找到这一条。</p>", status_code=404)
+        return TEMPLATES.TemplateResponse(request, "provision.html", {"p": p})
+
+    # --- my records and admin -----------------------------------------------------------------------------------
+
+    @app.get("/me", response_class=HTMLResponse)
+    def me(request: Request, t: Tester, conn: Conn):
+        return page(request, "me.html", t, rows=store.mine(conn, t["tester_id"]))
+
+    @app.get("/admin", response_class=HTMLResponse)
+    def admin(request: Request, t: Admin, conn: Conn, link: str = ""):
+        testers = conn.execute(
+            """SELECT t.*, (SELECT count(*) FROM trial.question q WHERE q.tester_id = t.tester_id) AS questions,
+                      (SELECT count(*) FROM trial.judgment j JOIN trial.question q USING (question_id)
+                        WHERE q.tester_id = t.tester_id) AS judgments
+                 FROM trial.tester t ORDER BY t.tester_id"""
+        ).fetchall()
+        return page(request, "admin.html", t, testers=testers, link=link)
+
+    @app.post("/admin/testers", response_class=HTMLResponse)
+    def add_tester(request: Request, t: Admin, conn: Conn, name: Annotated[str, Form(min_length=1, max_length=100)]):
+        new = auth.add_tester(conn, name)
+        code = auth.invite(conn, new["tester_id"])
+        return admin(request, t, conn, link=f"{s.base_url}/invite/{code}")
+
+    @app.post("/admin/testers/{tester_id}/invite", response_class=HTMLResponse)
+    def new_invite(request: Request, tester_id: int, t: Admin, conn: Conn):
+        code = auth.invite(conn, tester_id)
+        return admin(request, t, conn, link=f"{s.base_url}/invite/{code}")
+
+    @app.post("/admin/testers/{tester_id}/active")
+    def set_active(tester_id: int, t: Admin, conn: Conn, active: Annotated[bool, Form()]):
+        if tester_id == t["tester_id"] and not active:
+            raise HTTPException(400, "不能停用自己")
+        auth.set_active(conn, tester_id, active)
+        return RedirectResponse("/admin", status_code=303)
+
+    @app.get("/admin/export.zip")
+    def export_zip(t: Admin, conn: Conn):
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+            for name, text in export.export(conn).items():
+                z.writestr(name, text)
+        stamp = dt.date.today().isoformat()
+        return Response(
+            buf.getvalue(),
+            media_type="application/zip",
+            headers={"Content-Disposition": f'attachment; filename="trial-export-{stamp}.zip"'},
+        )
+
+    return app

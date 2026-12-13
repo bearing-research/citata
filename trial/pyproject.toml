@@ -1,0 +1,47 @@
+[project]
+name = "citata-trial"
+version = "0.0.1"
+description = "条文试用台: a web app in front of a citata knowledge base, where testers ask, search and judge"
+requires-python = ">=3.12"
+dependencies = [
+    "citata",
+    "fastapi>=0.120",
+    "jinja2>=3.1",
+    "psycopg[binary]>=3.2",
+    "pydantic-ai-slim[mcp,openai]>=2.81",
+    "python-multipart>=0.0.20",
+    "typer>=0.29",
+    "uvicorn>=0.30",
+]
+
+[project.scripts]
+citata-trial = "citata_trial.cli:main"
+
+[tool.uv.sources]
+citata = { workspace = true }
+
+[build-system]
+requires = ["uv_build>=0.13,<0.14"]
+build-backend = "uv_build"
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E9", "F", "B", "I", "UP"]
+
+[tool.ty.environment]
+python-version = "3.12"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+filterwarnings = [
+    "error::DeprecationWarning",
+    "error::PendingDeprecationWarning",
+    "error::FutureWarning",
+    "error::ResourceWarning",
+]
+
+[tool.ruff.lint.isort]
+known-first-party = ["citata_trial"]

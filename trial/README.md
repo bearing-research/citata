@@ -1,0 +1,64 @@
+# 条文试用台 (citata trial)
+
+A small web app in front of a citata knowledge base, for testers (practitioners who will use it) to try it and say
+what is right and wrong. For development and testing only; it is not part of the service. Chinese only, phone
+first.
+
+- **问答**: the tester asks in a sentence. A model answers with citations, using citata's MCP tools
+  (`kb_search`, `kb_get`, ...). The agent loop is [Pydantic AI](https://ai.pydantic.dev)'s; the model is any
+  OpenAI-compatible endpoint. Every quotation is checked against the article by citata's quote check before it is
+  shown. The tester marks each citation 引用正确 / 引用不对, rates the answer 对 / 部分对 / 错, and can see and
+  open the searches the model ran.
+- **搜条文**: the tester searches citata directly (no model) and marks each hit 能回答 / 部分相关 / 不相关.
+- **没找到**: the tester names where the answer is (`会计法第二十三条`); citata's citation parser resolves it.
+- **Export** (`/admin/export.zip` or `citata-trial export DIR`): `questions.tsv` and `gold.tsv` in the format of
+  the search-eval scorer, plus `judgments.tsv`, `misses.tsv` and `answers.tsv`. Testers appear by code (`t01`),
+  never by name. A person reviews conflicts before anything becomes gold.
+
+The service still calls no model when it is queried: the model sits in this app, a client of citata like any agent.
+
+## Rules
+
+- No working data. Testers are told on every page not to type client names or case details; questions go to an
+  external model.
+- No secrets in the repository. Settings and keys live in `.env` (ignored by git).
+- Sign-in is by one-time invite links (`citata-trial add-tester NAME`); sessions last 30 days. Only hashes of
+  invite codes and session tokens are stored.
+
+## Layout
+
+| Path | Contents |
+|---|---|
+| `src/citata_trial/web.py` | FastAPI app: pages, judging, admin, export; 问答 runs as a task in the process and the page polls it |
+| `src/citata_trial/agent.py` | The agent: instructions (Chinese), output (`Reply`: text and citations), citata's MCP server per answer, quote checks |
+| `src/citata_trial/kb.py` | citata's `Service`, as the tester (citata's access log shows the tester's code) |
+| `src/citata_trial/store.py` | Questions, searches, answers, judgements, misses; every write checks the question is the tester's |
+| `src/citata_trial/auth.py` | Testers, invite links, sessions |
+| `src/citata_trial/export.py` | The five TSV files |
+| `src/citata_trial/schema.sql` | The `trial` schema, in its own database (never in citata's) |
+| `deploy/` | Docker Compose for one VM: ParadeDB PostgreSQL 18, the app, Caddy (HTTPS for the host in `TRIAL_DOMAIN`) |
+
+## Development
+
+This folder is a member of the repository's uv workspace, so it uses the citata next to it. From the repository's
+root:
+
+```
+uv sync --all-packages
+uv run pytest trial/tests   # needs Docker: starts PostgreSQL 18 with testcontainers
+```
+
+Tests use an invented regulation (`tests/texts/law_v1.txt`, from citata's tests) and a scripted model
+(`FunctionModel`) that drives citata's real MCP server as a subprocess, so they need no network or key.
+
+Run locally against a citata database:
+
+```
+export CITATA_DSN=postgresql://.../citata TRIAL_DSN=postgresql://.../trial TRIAL_SECURE_COOKIES=0
+export TRIAL_MODEL=... TRIAL_MODEL_BASE_URL=... TRIAL_MODEL_API_KEY=...
+uv run --package citata-trial citata-trial init
+uv run --package citata-trial citata-trial add-tester 管理员 --admin   # prints an invite link
+uv run --package citata-trial citata-trial serve
+```
+
+Deployment: `deploy/README.md`.

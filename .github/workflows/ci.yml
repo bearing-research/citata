@@ -59,3 +59,13 @@ jobs:
       - uses: astral-sh/setup-uv@v10.4.2  # no major tags since v8: pin the full version
       - run: uv sync --locked
       - run: uv run pytest -ra
+
+  trial:
+    # The trial app (trial/): its own tests, with testcontainers' PostgreSQL 18 and a scripted model (no network).
+    name: test (trial)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2  # no major tags since v8: pin the full version
+      - run: uv sync --locked --all-packages
+      - run: uv run pytest trial/tests -ra

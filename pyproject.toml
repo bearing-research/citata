@@ -44,6 +44,10 @@ convert = [
     "python-docx>=1.2.0",
 ]
 
+[tool.uv.workspace]
+# trial/: a web app for testers to try a knowledge base, with a model (development and testing only).
+members = ["trial"]
+
 [tool.ruff]
 line-length = 120
 target-version = "py312"

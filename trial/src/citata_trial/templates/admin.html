@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+{% block body %}
+<main>
+  <h2 style="margin:0;font-size:17px">测试者</h2>
+  {% if link %}
+    <div class="note">邀请链接（只能用一次，14 天内有效），请通过微信发给对方：<br><input type="text" readonly value="{{ link }}" onclick="this.select()"></div>
+  {% endif %}
+  <form method="post" action="/admin/testers" class="row">
+    <label for="name" class="sr">姓名</label>
+    <input id="name" name="name" type="text" required maxlength="100" placeholder="新测试者姓名">
+    <button class="secondary">添加并生成邀请</button>
+  </form>
+  <table>
+    <tr><th>编号</th><th>姓名</th><th>问题</th><th>判断</th><th></th></tr>
+    {% for r in testers %}
+      <tr>
+        <td>{{ r.code }}</td><td>{{ r.name }}{% if r.is_admin %}（管理员）{% endif %}{% if not r.active %}（已停用）{% endif %}</td>
+        <td>{{ r.questions }}</td><td>{{ r.judgments }}</td>
+        <td class="row" style="gap:6px">
+          <form method="post" action="/admin/testers/{{ r.tester_id }}/invite"><button class="linkbtn">新链接</button></form>
+          {% if r.tester_id != me.tester_id %}
+          <form method="post" action="/admin/testers/{{ r.tester_id }}/active"><input type="hidden" name="active" value="{{ 'false' if r.active else 'true' }}"><button class="linkbtn">{{ '停用' if r.active else '启用' }}</button></form>
+          {% endif %}
+        </td>
+      </tr>
+    {% endfor %}
+  </table>
+  <a class="secondary" style="text-align:center" href="/admin/export.zip">导出评测文件（questions / gold / judgments / misses / answers）</a>
+</main>
+{% endblock %}

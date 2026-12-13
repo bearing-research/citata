@@ -1,0 +1,54 @@
+# One VM: PostgreSQL 18 with ParadeDB (the citata database and the trial database), the app, and Caddy for HTTPS.
+# Secrets come from deploy/.env (copy .env.example; git ignores .env).
+name: citata-trial
+services:
+  db:
+    image: paradedb/paradedb:0.27.2-pg18
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: citata
+      POSTGRES_PASSWORD: ${PGPASSWORD:?set PGPASSWORD in deploy/.env}
+      POSTGRES_DB: citata
+    volumes:
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U citata"]
+      interval: 5s
+      retries: 20
+
+  app:
+    build:
+      context: ../..
+      dockerfile: trial/deploy/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    env_file: .env
+    environment:
+      CITATA_DSN: postgresql://citata:${PGPASSWORD}@db/citata
+      TRIAL_DSN: postgresql://citata:${PGPASSWORD}@db/trial
+      CITATA_OBJECTS: /objects
+    volumes:
+      - objects:/objects
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    depends_on: [app]
+    environment:
+      TRIAL_DOMAIN: ${TRIAL_DOMAIN:?set TRIAL_DOMAIN in deploy/.env}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  pgdata:
+  objects:
+  caddy_data:
+  caddy_config:

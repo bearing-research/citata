@@ -1,0 +1,131 @@
+{% extends "base.html" %}
+{% macro judge(kind, source, citation, labels) %}
+{% set current = judged.get((kind, source, citation)) %}
+<div class="choices c{{ labels|length }}" role="group" aria-label="{{ '能否回答问题' if kind == 'hit' else '这条引用对吗' }}"
+     data-question="{{ q.question_id }}" data-kind="{{ kind }}" data-source="{{ source }}" data-citation="{{ citation }}">
+  {% for l in labels %}{% set g = grades[kind][l] %}<button type="button" class="g{{ g }}" data-judge="{{ l }}" aria-pressed="{{ 'true' if current == g else 'false' }}">{{ l }}</button>{% endfor %}
+</div>
+{% endmacro %}
+{% block body %}
+<main>
+  <p class="quiet" style="margin:0"><a href="/?mode={{ q.mode }}">← 新问题</a> · {{ '问答' if q.mode == 'ask' else '搜条文' }} · 时点 {{ q.as_of }}</p>
+
+  {% for a in answers %}
+    <div class="bubble" {% if loop.last %}id="latest"{% endif %}>{{ a.prompt }}</div>
+    {% if a.status == 'running' %}
+      <div class="card" data-poll="{{ a.answer_id }}">
+        <p style="margin:0"><span class="spin" aria-hidden="true"></span>正在查找条文，一般需要半分钟左右…</p>
+        <ul class="steps"></ul>
+      </div>
+    {% elif a.status == 'failed' %}
+      <p class="err">这次没有答出来，请稍后再试，或换个问法。</p>
+    {% else %}
+      <article class="card answer" id="a{{ a.answer_id }}">
+        <p class="body">{{ a.text }}</p>
+        <p class="quiet" style="margin:0">模型：{{ a.model }}（外部服务）</p>
+      </article>
+      {% for c in a.citations %}
+        <section class="card">
+          <h3>[{{ loop.index }}] {% if c.citation %}{{ c.title }} {{ c.citation.split('#', 1)[1] }}{% else %}{{ c.ref }}{% endif %}</h3>
+          {% if c.heading_path %}<p class="path">{{ c.heading_path }}</p>{% endif %}
+          <blockquote>“{{ c.quote }}”</blockquote>
+          {% if not c.resolves %}<p class="bad">引用的条文不存在（{{ c.problem }}）</p>
+          {% elif c.quote_found %}<p class="ok">✓ 原文核对一致</p>
+          {% else %}<p class="bad">原文中未找到这段引文</p>{% endif %}
+          {% if c.text %}<details><summary>展开全文</summary><p class="body">{{ c.text }}</p></details>{% endif %}
+          {% if c.citation %}{{ judge('cite', a.answer_id, c.citation, cite_labels) }}{% endif %}
+        </section>
+      {% endfor %}
+      {% if a.steps %}
+        <details class="card">
+          <summary>模型搜了什么（{{ a.steps|length }} 次）</summary>
+          <ul class="steps">
+            {% for s in a.steps %}
+              <li>{% if s.tool == 'kb_search' %}
+                <span>搜索：{{ s.query }}（{{ (s.hits or [])|length }} 条）</span>
+                <form method="post" action="/q/{{ q.question_id }}/search"><input type="hidden" name="text" value="{{ s.query }}"><button class="linkbtn">打开并判断</button></form>
+              {% else %}<span>读取：{{ s.ref or s.tool }}{% if s.error %}（没有这一条）{% endif %}</span>{% endif %}</li>
+            {% endfor %}
+          </ul>
+        </details>
+      {% endif %}
+      <form class="card" method="post" action="/a/{{ a.answer_id }}/rate">
+        <input type="hidden" name="question_id" value="{{ q.question_id }}">
+        <h3 style="font-weight:500">这个回答对吗？{% if a.rating %}<span class="quiet">（已评价：{{ ratings[a.rating] }}）</span>{% endif %}</h3>
+        <div class="row" style="flex-wrap:wrap" role="radiogroup" aria-label="评价回答">
+          {% for l in ['对', '部分对', '错'] %}
+            <label class="row" style="gap:4px;min-height:44px;margin-right:10px"><input type="radio" name="rating" value="{{ l }}" {% if a.rating and ratings[a.rating] == l %}checked{% endif %}>{{ l }}</label>
+          {% endfor %}
+        </div>
+        <label class="quiet" for="c{{ a.answer_id }}">正确答案应该是…（选填）</label>
+        <textarea id="c{{ a.answer_id }}" name="correction" rows="2" maxlength="2000">{{ a.correction or '' }}</textarea>
+        <label class="quiet" for="w{{ a.answer_id }}">我知道依据在（选填）</label>
+        <input id="w{{ a.answer_id }}" name="where" type="text" maxlength="200" placeholder="例：会计法第二十三条">
+        <button class="primary">提交评价</button>
+      </form>
+    {% endif %}
+  {% endfor %}
+
+  {% if q.mode == 'ask' and answers and answers[-1].status != 'running' %}
+    <form method="post" action="/q/{{ q.question_id }}/followup" class="row">
+      <label for="more" class="sr">追问</label>
+      <input id="more" name="text" type="text" required maxlength="2000" placeholder="追问…（今日还可 {{ left }} 次）">
+      <button class="secondary">发送</button>
+    </form>
+  {% endif %}
+
+  {% if q.mode == 'search' %}<div class="bubble">{{ q.text }}</div>{% endif %}
+  {% for qr in queries %}
+    <h2 style="margin:8px 0 0;font-size:15px" {% if loop.last and q.mode == 'search' %}id="latest"{% endif %}>搜索：{{ qr.text }}</h2>
+    {% if qr.match_mode == 'any' %}<p class="note">没有同时包含全部词语的条文；以下条文只包含其中一部分。</p>{% endif %}
+    {% for h in qr.hits %}
+      <section class="card">
+        <h3>{{ h.title }} {{ h.citation.split('#', 1)[1] }}</h3>
+        <p class="path">{{ h.heading_path }}</p>
+        <p class="body" style="font-size:14px">{{ h.snippet }}</p>
+        {% if h.newer_version_exists %}<p class="quiet" style="margin:0">已有新版本</p>{% endif %}
+        <details data-ref="{{ h.citation }}"><summary>展开全文</summary><div class="full"></div></details>
+        {{ judge('hit', qr.query_id, h.citation, hit_labels) }}
+      </section>
+    {% else %}
+      <p class="quiet">没有结果，请换个说法。</p>
+    {% endfor %}
+  {% endfor %}
+
+  <form method="post" action="/q/{{ q.question_id }}/search" class="row">
+    <label for="again" class="quiet" style="flex:none">{{ '换个说法' if queries else '自己搜一搜' }}</label>
+    <input id="again" name="text" type="search" required maxlength="2000" placeholder="例：应收 不函证 理由">
+    <button class="secondary">搜索</button>
+  </form>
+
+  <section class="card" id="miss">
+    <h3 style="font-weight:500">没找到？我知道答案在</h3>
+    {% for m in misses %}
+      <div class="row" style="justify-content:space-between">
+        <span>{{ m.text }} {% if m.citation %}<span class="ok">→ {{ m.citation }}</span>{% else %}<span class="quiet">（没对上具体条文，已原样记下）</span>{% endif %}</span>
+        <form method="post" action="/miss/{{ m.miss_id }}/remove"><input type="hidden" name="question_id" value="{{ q.question_id }}"><button class="linkbtn">删除</button></form>
+      </div>
+      {% if m.citation %}<details data-ref="{{ m.citation }}"><summary>看原文，确认是这一条</summary><div class="full"></div></details>{% endif %}
+    {% endfor %}
+    <form method="post" action="/q/{{ q.question_id }}/miss" class="row">
+      <label for="where" class="sr">我知道答案在</label>
+      <input id="where" name="text" type="text" required maxlength="200" placeholder="例：会计法第二十三条">
+      <button class="secondary">记下</button>
+    </form>
+  </section>
+
+  {% if q.mode == 'search' %}
+    <form class="card" method="post" action="/q/{{ q.question_id }}/finish">
+      <h3 style="font-weight:500">做完这道题{% if q.outcome %}<span class="quiet">（已记为：{{ outcomes[q.outcome] }}）</span>{% endif %}</h3>
+      <div class="row" style="flex-wrap:wrap">
+        {% for l in ['找到了', '找到一部分', '没找到'] %}
+          <label class="row" style="gap:4px;min-height:44px"><input type="radio" name="outcome" value="{{ l }}" {% if q.outcome and outcomes[q.outcome] == l %}checked{% endif %}>{{ l }}</label>
+        {% endfor %}
+      </div>
+      <label class="quiet" for="comment">意见（选填）</label>
+      <textarea id="comment" name="comment" rows="2" maxlength="2000" placeholder="例：我们一般把这个叫…">{{ q.comment or '' }}</textarea>
+      <button class="primary">完成，下一题</button>
+    </form>
+  {% endif %}
+</main>
+{% endblock %}

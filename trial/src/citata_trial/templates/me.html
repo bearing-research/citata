@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% block body %}
+<main>
+  <h2 style="margin:0;font-size:17px">我的记录</h2>
+  {% for r in rows %}
+    <a class="card" href="/q/{{ r.question_id }}" style="color:inherit">
+      <span>{{ r.text }}</span>
+      <span class="quiet">{{ '问答' if r.mode == 'ask' else '搜条文' }} · {{ r.created_at.strftime('%m-%d %H:%M') }} · 已判断 {{ r.judged }} 条{% if r.finished_at %} · 已完成{% endif %}</span>
+    </a>
+  {% else %}
+    <p class="quiet">还没有记录。</p>
+  {% endfor %}
+  <form method="post" action="/signout"><button class="secondary">退出登录</button></form>
+</main>
+{% endblock %}
