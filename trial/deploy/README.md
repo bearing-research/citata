@@ -27,17 +27,33 @@ Health: the app's `/healthz` answers 200 when both databases answer and 503 othe
 `https://<TRIAL_DOMAIN>/robots.txt`. Logs: `docker compose logs app`; each container's log is kept to five files of
 10 MB.
 
-Backups: the `backup` service dumps both databases every night (`BACKUP_AT`, default 03:00 in `TRIAL_TZ`) into
-`trial/deploy/backups/` on the VM and keeps `BACKUP_KEEP_DAYS` (default 14) days of them. The judgements in `trial`
-are the only data that cannot be rebuilt. A dump on the VM's own disk is lost with the VM: copy the directory
-elsewhere (rsync or rclone from another machine, on a schedule). `docker compose run --rm backup now` makes one at
-once. To restore the trial database:
+Backups: the `backup` service makes, every night (`BACKUP_AT`, default 03:00 in `TRIAL_TZ`), a dump of each
+database and a tar of citata's object store (the original files) in `trial/deploy/backups/`, and keeps the newest
+`BACKUP_KEEP` (default 14) of each; nothing is removed after a run that failed, and the log says `backup FAILED`.
+The judgements in `trial` are the only data that cannot be rebuilt. A backup on the VM's own disk is lost with the
+VM: copy the directory elsewhere (rsync or rclone from another machine, on a schedule). `docker compose run --rm
+backup now` makes one at once.
+
+To restore the trial database on a running deployment:
 
 ```
 docker compose stop app
 docker compose exec -T db pg_restore -U citata -d trial --clean --if-exists < backups/trial-<stamp>.dump
 docker compose start app
 ```
+
+On a new VM, before step 5 above (instead of step 4, and of `citata init` and `citata-trial init` in step 3):
+
+```
+docker compose up -d db
+docker compose exec db createdb -U citata trial
+docker compose exec -T db pg_restore -U citata -d citata --no-owner < backups/citata-<stamp>.dump
+docker compose exec -T db pg_restore -U citata -d trial --no-owner < backups/trial-<stamp>.dump
+docker compose run --rm --user 0 -v $PWD/backups:/backups app tar -C /objects -xf /backups/objects-<stamp>.tar
+docker compose run --rm app citata verify
+```
+
+`pg_restore` of citata reports that the schema `paradedb` exists already; that is expected (the image makes it).
 
 Updating: `git pull`, `docker compose build app && docker compose up -d app`, then
 `docker compose run --rm app citata-trial init` (the schema file is idempotent).

@@ -60,7 +60,8 @@ services:
         bind:
           create_host_path: false
 
-  # nightly dumps of both databases into ./backups on the VM (backup.sh); copy that directory off the VM yourself
+  # nightly dumps of both databases and the object store into ./backups on the VM (backup.sh); copy that directory
+  # off the VM yourself
   backup:
     image: paradedb/paradedb:0.27.2-pg18
     restart: unless-stopped
@@ -69,14 +70,16 @@ services:
       db:
         condition: service_healthy
     entrypoint: ["/bin/sh", "/backup.sh"]
+    user: "0"  # writes ./backups, which Docker creates as root on first start
     environment:
       PGPASSWORD: ${PGPASSWORD}
       TZ: ${TRIAL_TZ:-Asia/Shanghai}
       BACKUP_AT: ${BACKUP_AT:-03:00}
-      BACKUP_KEEP_DAYS: ${BACKUP_KEEP_DAYS:-14}
+      BACKUP_KEEP: ${BACKUP_KEEP:-14}
     volumes:
       - ./backup.sh:/backup.sh:ro
       - ./backups:/backups
+      - objects:/objects:ro
 
   caddy:
     image: caddy:2
