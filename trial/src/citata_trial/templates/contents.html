@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% block title %}{{ t('nav.contents') }} · {{ t('app') }}{% endblock %}
+{% block body %}
+<main>
+  <h2 style="margin:0;font-size:17px">{{ t('contents.title') }}</h2>
+  <p class="quiet" style="margin:0">{{ t('contents.summary', d=as_of, n='<span id="shown">%d</span>' % total)|safe }}</p>
+  <input id="filter" type="search" placeholder="{{ t('contents.filter') }}" aria-label="{{ t('contents.filter') }}" data-filter="#contents li">
+  <div id="contents">
+  {% for c in corpora %}
+    <details open>
+      <summary><strong>{{ c.title }}</strong> <span class="quiet" data-count>{{ t('contents.count', n=c.works|length) }}</span></summary>
+      <ul class="contents">
+      {% for w in c.works %}
+        <li data-text="{{ w.title }} {{ w.doc_number or '' }} {{ w.issuer or '' }} {{ w.cite_key }}">
+          <span>{{ w.title }}</span>
+          <span class="quiet">{% if w.doc_number %}{{ w.doc_number }} · {% endif %}{% if w.issuer %}{{ w.issuer }} · {% endif %}{% if w.effective_from %}{{ t('contents.effective', d=w.effective_from) }}{% else %}{{ t('contents.version', d=w.version_date) }}{% endif %} · {{ t('contents.provisions', n=w.provisions) }}</span>
+        </li>
+      {% endfor %}
+      </ul>
+    </details>
+  {% else %}
+    <p class="quiet">{{ t('contents.none', d=as_of) }}</p>
+  {% endfor %}
+  </div>
+</main>
+{% endblock %}

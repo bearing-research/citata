@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="{{ 'zh-CN' if lang() == 'zh' else 'en' }}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>{% block title %}{{ t('app') }}{% endblock %}</title>
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<div class="wrap">
+<header class="top">
+  <div><a href="/" style="color:inherit"><h1 style="display:inline">{{ t('app') }}</h1></a><span class="tag">{{ t('beta') }}</span></div>
+  {% if me %}<nav class="row" style="gap:14px;font-size:14px">{% if me.is_admin %}<a href="/admin">{{ t('nav.admin') }}</a>{% endif %}<a href="/kb">{{ t('nav.contents') }}</a><a href="/me">{{ t('nav.me') }}</a></nav>{% endif %}
+</header>
+{% block body %}{% endblock %}
+<footer>{{ site('footer') }} {{ site('warning') }}</footer>
+</div>
+<script id="messages" type="application/json">{{ {"not_saved": t('js.not_saved'), "not_opened": t('js.not_opened'), "step_search": t('q.step_search'), "step_read": t('q.step_read'), "step_none": t('q.step_none'), "count": t('contents.count')}|tojson }}</script>
+<script src="/static/app.js"></script>
+</body>
+</html>

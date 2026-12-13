@@ -1,0 +1,14 @@
+# Built from the root of the citata repository (compose.yaml sets the context):
+#   docker compose -f trial/deploy/compose.yaml build
+# uv's own image: Python 3.14 and uv, nothing to install first.
+FROM ghcr.io/astral-sh/uv:0.12-python3.14-trixie-slim
+ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy UV_NO_CACHE=1 UV_PYTHON_DOWNLOADS=never PYTHONUNBUFFERED=1
+WORKDIR /src
+COPY . /src
+# --all-packages with citata's convert extra, so `citata convert` runs in this image too.
+RUN uv sync --frozen --no-dev --all-packages --extra convert
+ENV PATH=/src/.venv/bin:$PATH
+RUN useradd --system --uid 10001 app && mkdir /objects && chown app /objects
+USER app
+EXPOSE 8000
+CMD ["citata-trial", "serve", "--host", "0.0.0.0", "--port", "8000"]

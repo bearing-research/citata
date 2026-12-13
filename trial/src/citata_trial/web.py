@@ -1,0 +1,504 @@
+"""The trial app's pages (FastAPI, Jinja2, a little plain JavaScript, nothing from a CDN), in Chinese or English
+(i18n: TRIAL_LANG, or Chinese when every corpus is Chinese).
+
+Every page needs a signed-in tester (an invite link starts the session). 问答 starts the model in a background task
+and the page polls for its steps; 搜条文 calls citata directly. Judgements are small form posts."""
+
+import asyncio
+import datetime as dt
+import io
+import logging
+import time
+import zipfile
+from collections.abc import Iterator
+from contextlib import asynccontextmanager
+from contextvars import ContextVar
+from pathlib import Path
+from typing import Annotated, Any
+from urllib.parse import urlsplit
+
+import psycopg
+from fastapi import Depends, FastAPI, Form, HTTPException, Request
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
+from fastapi.staticfiles import StaticFiles
+from fastapi.templating import Jinja2Templates
+from pydantic_ai.models import Model
+
+from citata_trial import agent, auth, export, i18n, store
+from citata_trial.config import TZ, Settings, from_env
+from citata_trial.db import connect
+from citata_trial.kb import KB, NotFound
+
+log = logging.getLogger("citata_trial")
+HERE = Path(__file__).resolve().parent
+SEARCH_LIMIT = 10
+LANG_TTL = 60  # seconds between looks at the corpora's languages (auto)
+
+
+class SignInNeeded(Exception):
+    pass
+
+
+class Blank(Exception):
+    """A form field held only white space."""
+
+
+def clean(text: str) -> str:
+    """Form text without surrounding white space; nothing left is refused (422), as an empty form is."""
+    text = text.strip()
+    if not text:
+        raise Blank()
+    return text
+
+
+LINK_COOKIE = "trial_link"  # a new invite code, on its way from the POST that made it to the admin page
+
+
+def create_app(settings: Settings | None = None, model: Model | None = None) -> FastAPI:
+    """The app. Tests pass settings and a scripted model; in production both come from the environment."""
+    s = settings or from_env()
+    kb = KB(s.kb_dsn)
+    templates = Jinja2Templates(directory=HERE / "templates")
+    chosen: dict[str, Any] = {"lang": None, "at": 0.0}
+
+    def lang() -> str:
+        """The app's language: TRIAL_LANG, or from the corpora's languages, looked at once a minute."""
+        if s.lang != "auto":
+            return s.lang
+        now = time.monotonic()
+        if chosen["lang"] is None or now - chosen["at"] > LANG_TTL:
+            try:
+                chosen["lang"] = i18n.choose(s.lang, kb.languages())
+            except psycopg.Error:  # the knowledge base unreachable: keep the last choice, try again after LANG_TTL
+                log.exception("cannot read the corpora's languages")
+                chosen["lang"] = chosen["lang"] or i18n.choose(s.lang, [])
+            chosen["at"] = now
+        return chosen["lang"]
+
+    request_lang: ContextVar[str | None] = ContextVar("request_lang", default=None)
+
+    def current() -> str:
+        """This request's language, fixed when it arrived, so one page never comes out in two."""
+        return request_lang.get() or lang()
+
+    def msg(key: str, **kw) -> str:
+        return i18n.text(current(), key, **kw)
+
+    templates.env.globals["t"] = msg  # every page's wording
+    templates.env.globals["lang"] = current
+    templates.env.globals["site"] = lambda name: s.site.get(name, current())  # the deployment's wording
+    templates.env.filters["local"] = lambda d: d.astimezone(TZ)  # a stored time in the testers' time zone
+    tasks: set[asyncio.Task] = set()
+    loop: list[asyncio.AbstractEventLoop] = []  # the app's event loop, set at start-up; answers run on it
+
+    def get_model() -> Model:
+        return model if model is not None else agent.build_model(s)
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        loop[:] = [asyncio.get_running_loop()]
+        with connect(s.trial_dsn) as conn:
+            n = store.fail_stale(conn)
+            if n:
+                log.warning("marked %d unfinished answers as failed", n)
+        yield
+        for t in tasks:
+            t.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+    app = FastAPI(title="citata trial", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
+    app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
+
+    @app.middleware("http")
+    async def same_origin_posts(request: Request, call_next):
+        """Refuse a POST from another site (the session cookie is SameSite=Lax as well)."""
+        if request.method == "POST":
+            origin = request.headers.get("origin") or request.headers.get("referer")
+            if origin and urlsplit(origin).netloc != request.headers.get("host"):
+                return Response(msg("err.cross_site"), status_code=403)
+        return await call_next(request)
+
+    @app.middleware("http")
+    async def with_language(request: Request, call_next):
+        """Choose the language once per request, off the event loop (it may read the corpora)."""
+        token = request_lang.set(await asyncio.to_thread(lang))
+        try:
+            return await call_next(request)
+        finally:
+            request_lang.reset(token)
+
+    @app.exception_handler(SignInNeeded)
+    def sign_in_needed(request: Request, exc: SignInNeeded):
+        return templates.TemplateResponse(request, "signin.html", {}, status_code=401)
+
+    @app.exception_handler(Blank)
+    def blank(request: Request, exc: Blank):
+        return JSONResponse({"detail": msg("err.blank")}, status_code=422)
+
+    @app.exception_handler(store.Refused)
+    def refused(request: Request, exc: store.Refused):
+        return JSONResponse({"error": str(exc)}, status_code=404)
+
+    def get_conn() -> Iterator[Any]:
+        with connect(s.trial_dsn) as conn:
+            yield conn
+
+    Conn = Annotated[Any, Depends(get_conn)]
+
+    def get_tester(request: Request, conn: Conn) -> dict:
+        try:
+            return auth.tester_for(conn, request.cookies.get(auth.COOKIE))
+        except auth.AuthError:
+            raise SignInNeeded() from None
+
+    Tester = Annotated[dict, Depends(get_tester)]
+
+    def get_admin(t: Tester) -> dict:
+        if not t["is_admin"]:
+            raise HTTPException(403, msg("err.admin_only"))
+        return t
+
+    Admin = Annotated[dict, Depends(get_admin)]
+
+    def page(request: Request, name: str, t: dict, **ctx) -> HTMLResponse:
+        return templates.TemplateResponse(request, name, {"me": t, **ctx})
+
+    def back(question_id: int, anchor: str = "") -> RedirectResponse:
+        return RedirectResponse(f"/q/{question_id}{anchor}", status_code=303)
+
+    # --- sign-in -----------------------------------------------------------------------------------------------
+
+    @app.get("/invite/{code}", response_class=HTMLResponse)
+    def invite_page(request: Request, code: str):
+        """Only shows a button: link previews (WeChat fetches every link) must not spend the one-time code."""
+        return templates.TemplateResponse(request, "invite.html", {"code": code})
+
+    @app.post("/invite/{code}")
+    def invite(code: str, conn: Conn):
+        try:
+            token = auth.redeem(conn, code)
+        except auth.AuthError:
+            raise SignInNeeded() from None
+        r = RedirectResponse("/", status_code=303)
+        r.set_cookie(
+            auth.COOKIE,
+            token,
+            max_age=auth.SESSION_DAYS * 86400,
+            httponly=True,
+            secure=s.secure_cookies,
+            samesite="lax",
+        )
+        return r
+
+    @app.post("/signout")
+    def signout(request: Request, conn: Conn):
+        token = request.cookies.get(auth.COOKIE)
+        if token:
+            auth.sign_out(conn, token)
+        r = RedirectResponse("/", status_code=303)
+        r.delete_cookie(auth.COOKIE)
+        return r
+
+    @app.get("/robots.txt")
+    def robots():
+        return Response("User-agent: *\nDisallow: /\n", media_type="text/plain")
+
+    # --- home ----------------------------------------------------------------------------------------------------
+
+    @app.get("/", response_class=HTMLResponse)
+    def home(request: Request, t: Tester, conn: Conn, mode: str = "ask", q: str = ""):
+        left = max(0, s.daily_limit - store.asked_today(conn, t["tester_id"]))
+        return page(
+            request,
+            "home.html",
+            t,
+            mode="search" if mode == "search" else "ask",
+            q=q,
+            left=left,
+            starters=s.site.starters,
+            limit=s.daily_limit,
+        )
+
+    # --- 问答 -----------------------------------------------------------------------------------------------------
+
+    async def run_answer(question: dict, answer_id: int, person: str, prompt: str, history: list | None) -> None:
+        def write(fn, *a):
+            with connect(s.trial_dsn) as c:
+                return fn(c, *a)
+
+        async def on_step(step: dict) -> None:
+            await asyncio.to_thread(write, store.add_step, answer_id, step)
+            if step["tool"] == "kb_search":
+                hits = [{"citation": h} for h in step.get("hits", []) if h]
+                await asyncio.to_thread(
+                    write,
+                    store.add_query,
+                    question["question_id"],
+                    step.get("query", ""),
+                    "model",
+                    hits,
+                    step.get("match_mode"),
+                    answer_id,
+                )
+
+        try:
+            instructions = await asyncio.to_thread(lambda: s.site.get("instructions", lang()))  # lang() may query
+            out = await agent.run(
+                s,
+                get_model(),
+                kb,
+                person,
+                question["as_of"],
+                prompt,
+                history,
+                on_step,
+                instructions,
+            )
+        except asyncio.CancelledError:
+            await asyncio.to_thread(write, store.fail_answer, answer_id, "cancelled")
+            raise
+        except Exception as e:  # any failure of the model, the tools or the network ends this answer only
+            log.exception("answer %s failed", answer_id)
+            await asyncio.to_thread(write, store.fail_answer, answer_id, f"{type(e).__name__}: {e}")
+            return
+        await asyncio.to_thread(write, store.finish_answer, answer_id, out["text"], out["citations"], out["messages"])
+
+    def begin(question: dict, t: dict, prompt: str, conn) -> int:
+        """A new running answer row, or the reason there cannot be one. Run in a worker thread (blocking)."""
+        try:
+            answer_id = store.new_answer_within(
+                conn, t["tester_id"], question["question_id"], prompt, s.model or "unknown", s.daily_limit
+            )
+        except store.Busy:
+            raise HTTPException(409, msg("err.busy")) from None
+        if answer_id is None:
+            raise HTTPException(429, msg("err.limit"))
+        return answer_id
+
+    def launch(question: dict, answer_id: int, t: dict, prompt: str, history: list | None) -> None:
+        """Run the answer on the app's event loop; called from a worker thread once the answer row is committed."""
+
+        def spawn() -> None:
+            task = asyncio.create_task(run_answer(question, answer_id, t["code"], prompt, history))
+            tasks.add(task)
+            task.add_done_callback(tasks.discard)
+
+        loop[0].call_soon_threadsafe(spawn)
+
+    # ask and followup are plain functions, so FastAPI runs their blocking database calls in a worker thread and
+    # the event loop (polling, other testers, running answers) never waits on them.
+
+    @app.post("/ask")
+    def ask(t: Tester, conn: Conn, text: Annotated[str, Form(min_length=1, max_length=2000)]):
+        text = clean(text)
+        with conn.transaction():  # a question refused by the daily limit is not kept
+            qid = store.new_question(conn, t["tester_id"], text, "ask", s.day)
+            q = store.question(conn, qid, t["tester_id"])
+            answer_id = begin(q, t, text, conn)
+        launch(q, answer_id, t, text, None)
+        return back(qid)
+
+    @app.post("/q/{question_id}/followup")
+    def followup(question_id: int, t: Tester, conn: Conn, text: Annotated[str, Form(min_length=1, max_length=2000)]):
+        q = store.question(conn, question_id, t["tester_id"])
+        if q["mode"] != "ask":
+            raise store.Refused("follow-ups are for 问答")
+        text = clean(text)
+        answer_id = begin(q, t, text, conn)  # refuses while the last answer runs, so the history below is complete
+        launch(q, answer_id, t, text, store.last_messages(conn, question_id))
+        return back(question_id, "#latest")
+
+    @app.get("/a/{answer_id}/status")
+    def answer_status(answer_id: int, t: Tester, conn: Conn):
+        return store.answer_status(conn, answer_id, t["tester_id"])
+
+    @app.post("/a/{answer_id}/rate")
+    def rate(
+        answer_id: int,
+        t: Tester,
+        conn: Conn,
+        rating: Annotated[str, Form()] = "",
+        correction: Annotated[str, Form(max_length=2000)] = "",
+        where: Annotated[str, Form(max_length=200)] = "",
+    ):
+        # the note goes with the answer's own question, not one named by the form
+        question_id = store.rate(conn, answer_id, t["tester_id"], rating or None, correction)
+        if where.strip():
+            add_miss(conn, t, question_id, where.strip())
+        return back(question_id, f"#a{answer_id}")
+
+    # --- 搜条文 ---------------------------------------------------------------------------------------------------
+
+    def run_search(conn, t: dict, question: dict, text: str) -> None:
+        res = kb.search(t["code"], question["as_of"], text, SEARCH_LIMIT)
+        hits = [
+            {k: h.get(k) for k in ("citation", "title", "heading_path", "snippet", "newer_version_exists")}
+            for h in res["hits"]
+        ]
+        store.add_query(conn, question["question_id"], text, "tester", hits, res.get("match_mode"))
+
+    @app.post("/search")
+    def search(
+        t: Tester,
+        conn: Conn,
+        text: Annotated[str, Form(min_length=1, max_length=2000)],
+        question: Annotated[str, Form(max_length=2000)] = "",
+    ):
+        text = clean(text)
+        qid = store.new_question(conn, t["tester_id"], question.strip() or text, "search", s.day)
+        run_search(conn, t, store.question(conn, qid, t["tester_id"]), text)
+        return back(qid)
+
+    @app.post("/q/{question_id}/search")
+    def search_again(
+        question_id: int, t: Tester, conn: Conn, text: Annotated[str, Form(min_length=1, max_length=2000)]
+    ):
+        run_search(conn, t, store.question(conn, question_id, t["tester_id"]), clean(text))
+        return back(question_id, "#latest-search")
+
+    # --- the question page --------------------------------------------------------------------------------------
+
+    @app.get("/q/{question_id}", response_class=HTMLResponse)
+    def question_page(request: Request, question_id: int, t: Tester, conn: Conn):
+        q = store.question(conn, question_id, t["tester_id"])
+        return page(
+            request,
+            "question.html",
+            t,
+            q=q,
+            answers=store.answers(conn, question_id),
+            queries=store.queries(conn, question_id, "tester"),
+            judged=store.judgments(conn, question_id),
+            misses=store.misses(conn, question_id),
+            grades=store.GRADES,
+            ratings=store.RATINGS,
+            outcomes=store.OUTCOMES,
+            left=max(0, s.daily_limit - store.asked_today(conn, t["tester_id"])),
+        )
+
+    @app.post("/judge")
+    def judge(
+        t: Tester,
+        conn: Conn,
+        question_id: Annotated[int, Form()],
+        kind: Annotated[str, Form()],
+        source_id: Annotated[int, Form()],
+        citation: Annotated[str, Form()],
+        label: Annotated[str, Form()] = "",
+    ):
+        grade = store.judge(conn, question_id, t["tester_id"], kind, source_id, citation, label or None)
+        return {"grade": grade}
+
+    def add_miss(conn, t: dict, question_id: int, text: str) -> None:
+        q = store.question(conn, question_id, t["tester_id"])
+        try:
+            citation = kb.get(t["code"], q["as_of"], text)["citation"]
+        except NotFound:
+            citation = None
+        store.add_miss(conn, question_id, t["tester_id"], text, citation)
+
+    @app.post("/q/{question_id}/miss")
+    def miss(question_id: int, t: Tester, conn: Conn, text: Annotated[str, Form(min_length=1, max_length=200)]):
+        add_miss(conn, t, question_id, clean(text))
+        return back(question_id, "#miss")
+
+    @app.post("/miss/{miss_id}/remove")
+    def remove_miss(miss_id: int, t: Tester, conn: Conn, question_id: Annotated[int, Form()]):
+        store.remove_miss(conn, miss_id, t["tester_id"])
+        return back(question_id, "#miss")
+
+    @app.post("/q/{question_id}/finish")
+    def finish(
+        question_id: int,
+        t: Tester,
+        conn: Conn,
+        outcome: Annotated[str, Form()] = "",
+        comment: Annotated[str, Form(max_length=2000)] = "",
+    ):
+        store.finish(conn, question_id, t["tester_id"], outcome or None, comment)
+        return RedirectResponse("/?mode=search&done=1", status_code=303)
+
+    @app.get("/provision", response_class=HTMLResponse)
+    def provision(request: Request, ref: str, t: Tester, conn: Conn, on: dt.date | None = None):
+        """One article's full text, for 展开全文."""
+        try:
+            p = kb.get(t["code"], on or s.day, ref)
+        except NotFound:
+            return HTMLResponse(f"<p>{msg('err.not_found')}</p>", status_code=404)
+        return templates.TemplateResponse(request, "provision.html", {"p": p})
+
+    # --- what the knowledge base holds ---------------------------------------------------------------------------
+
+    @app.get("/kb", response_class=HTMLResponse)
+    def contents(request: Request, t: Tester):
+        c = kb.contents(t["code"], s.day)
+        corpora = [x for x in c["corpora"] if x["works"]]
+        total = sum(len(x["works"]) for x in corpora)
+        return page(request, "contents.html", t, as_of=c["as_of"], corpora=corpora, total=total)
+
+    # --- my records and admin -----------------------------------------------------------------------------------
+
+    @app.get("/me", response_class=HTMLResponse)
+    def me(request: Request, t: Tester, conn: Conn):
+        return page(request, "me.html", t, rows=store.mine(conn, t["tester_id"]))
+
+    @app.get("/admin", response_class=HTMLResponse)
+    def admin(request: Request, t: Admin, conn: Conn):
+        testers = conn.execute(
+            """SELECT t.*, (SELECT count(*) FROM trial.question q WHERE q.tester_id = t.tester_id) AS questions,
+                      (SELECT count(*) FROM trial.judgment j JOIN trial.question q USING (question_id)
+                        WHERE q.tester_id = t.tester_id) AS judgments
+                 FROM trial.tester t ORDER BY t.tester_id"""
+        ).fetchall()
+        # A new invite link is shown once: it comes in a short-lived cookie, never in the URL, and is dropped here.
+        code = request.cookies.get(LINK_COOKIE, "")
+        link = f"{s.base_url}/invite/{code}" if code else ""
+        r = page(request, "admin.html", t, testers=testers, link=link)
+        if code:
+            r.delete_cookie(LINK_COOKIE, path="/admin")
+        return r
+
+    def show_link(code: str) -> RedirectResponse:
+        """Redirect after a POST that made an invite, so a reload never makes another one."""
+        r = RedirectResponse("/admin", status_code=303)
+        r.set_cookie(
+            LINK_COOKIE, code, max_age=600, path="/admin", httponly=True, secure=s.secure_cookies, samesite="strict"
+        )
+        return r
+
+    @app.post("/admin/testers")
+    def add_tester(t: Admin, conn: Conn, name: Annotated[str, Form(min_length=1, max_length=100)]):
+        new = auth.add_tester(conn, name)
+        return show_link(auth.invite(conn, new["tester_id"]))
+
+    def known_tester(conn, tester_id: int) -> None:
+        if conn.execute("SELECT 1 FROM trial.tester WHERE tester_id = %s", (tester_id,)).fetchone() is None:
+            raise store.Refused("no such tester")
+
+    @app.post("/admin/testers/{tester_id}/invite")
+    def new_invite(tester_id: int, t: Admin, conn: Conn):
+        known_tester(conn, tester_id)
+        return show_link(auth.invite(conn, tester_id))
+
+    @app.post("/admin/testers/{tester_id}/active")
+    def set_active(tester_id: int, t: Admin, conn: Conn, active: Annotated[bool, Form()]):
+        if tester_id == t["tester_id"] and not active:
+            raise HTTPException(400, msg("err.self"))
+        known_tester(conn, tester_id)
+        auth.set_active(conn, tester_id, active)
+        return RedirectResponse("/admin", status_code=303)
+
+    @app.get("/admin/export.zip")
+    def export_zip(t: Admin, conn: Conn):
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+            for name, text in export.export(conn).items():
+                z.writestr(name, text)
+        stamp = dt.datetime.now(TZ).date().isoformat()
+        return Response(
+            buf.getvalue(),
+            media_type="application/zip",
+            headers={"Content-Disposition": f'attachment; filename="trial-export-{stamp}.zip"'},
+        )
+
+    return app

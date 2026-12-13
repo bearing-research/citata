@@ -1,0 +1,245 @@
+"""Questions, searches, answers, judgements and misses in the trial database. Every function that takes a
+question id also takes the tester, and touches nothing of another tester's."""
+
+from __future__ import annotations
+
+import datetime as dt
+
+from psycopg.types.json import Jsonb
+
+from citata_trial.config import TZ
+
+# Codes, as forms post them; testers read them in their language (i18n: grade.<kind>.<code>, rating.*, outcome.*).
+GRADES = {"hit": {"yes": 2, "partial": 1, "no": 0}, "cite": {"right": 2, "wrong": 0}}
+RATINGS = ("right", "partial", "wrong")
+OUTCOMES = ("found", "partial", "none")
+
+
+class Refused(Exception):
+    """A write that does not fit the question: not the tester's, or about something it does not hold."""
+
+
+def new_question(conn, tester_id: int, text: str, mode: str, as_of: dt.date) -> int:
+    return conn.execute(
+        "INSERT INTO trial.question (tester_id, text, mode, as_of) VALUES (%s, %s, %s, %s) RETURNING question_id",
+        (tester_id, text, mode, as_of),
+    ).fetchone()["question_id"]
+
+
+def question(conn, question_id: int, tester_id: int) -> dict:
+    row = conn.execute(
+        "SELECT * FROM trial.question WHERE question_id = %s AND tester_id = %s", (question_id, tester_id)
+    ).fetchone()
+    if row is None:
+        raise Refused("no such question for this tester")
+    return row
+
+
+def add_query(
+    conn,
+    question_id: int,
+    text: str,
+    source: str,
+    hits: list[dict],
+    match_mode: str | None,
+    answer_id: int | None = None,
+) -> int:
+    return conn.execute(
+        """INSERT INTO trial.query (question_id, answer_id, text, source, match_mode, hits)
+           VALUES (%s, %s, %s, %s, %s, %s) RETURNING query_id""",
+        (question_id, answer_id, text, source, match_mode, Jsonb(hits)),
+    ).fetchone()["query_id"]
+
+
+def queries(conn, question_id: int, source: str) -> list[dict]:
+    return conn.execute(
+        "SELECT * FROM trial.query WHERE question_id = %s AND source = %s ORDER BY query_id",
+        (question_id, source),
+    ).fetchall()
+
+
+def asked_today(conn, tester_id: int) -> int:
+    return conn.execute(
+        """SELECT count(*) AS n FROM trial.answer a JOIN trial.question q USING (question_id)
+            WHERE q.tester_id = %s AND a.status <> 'failed'
+              AND (a.created_at AT TIME ZONE %s)::date = (now() AT TIME ZONE %s)::date""",
+        (tester_id, str(TZ), str(TZ)),
+    ).fetchone()["n"]
+
+
+def new_answer(conn, question_id: int, prompt: str, model: str) -> int:
+    return conn.execute(
+        "INSERT INTO trial.answer (question_id, prompt, model) VALUES (%s, %s, %s) RETURNING answer_id",
+        (question_id, prompt, model),
+    ).fetchone()["answer_id"]
+
+
+class Busy(Exception):
+    """The question's previous answer is still running."""
+
+
+def new_answer_within(conn, tester_id: int, question_id: int, prompt: str, model: str, limit: int) -> int | None:
+    """A new running answer, unless the tester has had `limit` today (failed ones do not count; returns None) or the
+    question's last answer is still running (raises Busy). The checks and the insert hold a per-tester lock, so two
+    requests at once cannot both pass."""
+    with conn.transaction():
+        conn.execute("SELECT pg_advisory_xact_lock(%s, %s)", (0x7472, tester_id))
+        running = conn.execute(
+            "SELECT 1 FROM trial.answer WHERE question_id = %s AND status = 'running'", (question_id,)
+        ).fetchone()
+        if running:
+            raise Busy(question_id)
+        if asked_today(conn, tester_id) >= limit:
+            return None
+        return new_answer(conn, question_id, prompt, model)
+
+
+def answers(conn, question_id: int) -> list[dict]:
+    return conn.execute(
+        "SELECT * FROM trial.answer WHERE question_id = %s ORDER BY answer_id", (question_id,)
+    ).fetchall()
+
+
+def answer_status(conn, answer_id: int, tester_id: int) -> dict:
+    row = conn.execute(
+        """SELECT a.answer_id, a.status, a.steps FROM trial.answer a JOIN trial.question q USING (question_id)
+            WHERE a.answer_id = %s AND q.tester_id = %s""",
+        (answer_id, tester_id),
+    ).fetchone()
+    if row is None:
+        raise Refused("no such answer for this tester")
+    return row
+
+
+def add_step(conn, answer_id: int, step: dict) -> None:
+    conn.execute("UPDATE trial.answer SET steps = steps || %s WHERE answer_id = %s", (Jsonb([step]), answer_id))
+
+
+def finish_answer(conn, answer_id: int, text: str, citations: list[dict], messages: list) -> None:
+    conn.execute(
+        """UPDATE trial.answer SET status = 'done', text = %s, citations = %s, messages = %s, finished_at = now()
+            WHERE answer_id = %s""",
+        (text, Jsonb(citations), Jsonb(messages), answer_id),
+    )
+
+
+def fail_answer(conn, answer_id: int, error: str) -> None:
+    conn.execute(
+        "UPDATE trial.answer SET status = 'failed', error = %s, finished_at = now() WHERE answer_id = %s",
+        (error[:2000], answer_id),
+    )
+
+
+def fail_stale(conn) -> int:
+    """Answers left running when the app stopped will never finish."""
+    return conn.execute(
+        "UPDATE trial.answer SET status = 'failed', error = 'app restarted', finished_at = now() "
+        "WHERE status = 'running'"
+    ).rowcount
+
+
+def last_messages(conn, question_id: int) -> list | None:
+    row = conn.execute(
+        """SELECT messages FROM trial.answer WHERE question_id = %s AND status = 'done'
+            ORDER BY answer_id DESC LIMIT 1""",
+        (question_id,),
+    ).fetchone()
+    return row["messages"] if row else None
+
+
+def judgments(conn, question_id: int) -> dict[tuple[str, int, str], int]:
+    rows = conn.execute(
+        "SELECT kind, source_id, citation, grade FROM trial.judgment WHERE question_id = %s", (question_id,)
+    ).fetchall()
+    return {(r["kind"], r["source_id"], r["citation"]): r["grade"] for r in rows}
+
+
+def judge(
+    conn, question_id: int, tester_id: int, kind: str, source_id: int, citation: str, label: str | None
+) -> int | None:
+    """Set, change or (label None) clear one judgement. The citation must be one the source showed the tester."""
+    question(conn, question_id, tester_id)
+    if kind not in GRADES or (label is not None and label not in GRADES[kind]):
+        raise Refused("unknown judgement")
+    if kind == "hit":
+        row = conn.execute(
+            "SELECT hits FROM trial.query WHERE query_id = %s AND question_id = %s", (source_id, question_id)
+        ).fetchone()
+        shown = [h["citation"] if isinstance(h, dict) else h for h in row["hits"]] if row else []
+    else:
+        row = conn.execute(
+            "SELECT citations FROM trial.answer WHERE answer_id = %s AND question_id = %s AND status = 'done'",
+            (source_id, question_id),
+        ).fetchone()
+        shown = [c.get("citation") for c in row["citations"]] if row else []
+    if citation not in shown:
+        raise Refused("that citation was not shown for this question")
+    if label is None:
+        conn.execute(
+            "DELETE FROM trial.judgment WHERE kind = %s AND source_id = %s AND citation = %s",
+            (kind, source_id, citation),
+        )
+        return None
+    grade = GRADES[kind][label]
+    conn.execute(
+        """INSERT INTO trial.judgment (question_id, kind, source_id, citation, grade) VALUES (%s, %s, %s, %s, %s)
+           ON CONFLICT (kind, source_id, citation) DO UPDATE SET grade = EXCLUDED.grade, updated_at = now()""",
+        (question_id, kind, source_id, citation, grade),
+    )
+    return grade
+
+
+def rate(conn, answer_id: int, tester_id: int, label: str | None, correction: str) -> int:
+    """Rate a finished answer of the tester's; returns the answer's question id."""
+    if label is not None and label not in RATINGS:
+        raise Refused("unknown rating")
+    row = conn.execute(
+        """UPDATE trial.answer a SET rating = %s, correction = nullif(%s, '')
+             FROM trial.question q
+            WHERE a.answer_id = %s AND q.question_id = a.question_id AND q.tester_id = %s AND a.status = 'done'
+        RETURNING a.question_id""",
+        (label or None, correction.strip()[:2000], answer_id, tester_id),
+    ).fetchone()
+    if row is None:
+        raise Refused("no such answer for this tester")
+    return row["question_id"]
+
+
+def add_miss(conn, question_id: int, tester_id: int, text: str, citation: str | None) -> None:
+    question(conn, question_id, tester_id)
+    conn.execute(
+        "INSERT INTO trial.miss (question_id, text, citation) VALUES (%s, %s, %s)", (question_id, text, citation)
+    )
+
+
+def remove_miss(conn, miss_id: int, tester_id: int) -> None:
+    n = conn.execute(
+        """DELETE FROM trial.miss m USING trial.question q
+            WHERE m.miss_id = %s AND q.question_id = m.question_id AND q.tester_id = %s""",
+        (miss_id, tester_id),
+    ).rowcount
+    if n != 1:
+        raise Refused("no such note for this tester")
+
+
+def misses(conn, question_id: int) -> list[dict]:
+    return conn.execute("SELECT * FROM trial.miss WHERE question_id = %s ORDER BY miss_id", (question_id,)).fetchall()
+
+
+def finish(conn, question_id: int, tester_id: int, label: str | None, comment: str) -> None:
+    if label is not None and label not in OUTCOMES:
+        raise Refused("unknown outcome")
+    question(conn, question_id, tester_id)
+    conn.execute(
+        """UPDATE trial.question SET outcome = %s, comment = nullif(%s, ''), finished_at = now()
+            WHERE question_id = %s""",
+        (label or None, comment.strip()[:2000], question_id),
+    )
+
+
+def mine(conn, tester_id: int, limit: int = 50) -> list[dict]:
+    return conn.execute(
+        """SELECT q.*, (SELECT count(*) FROM trial.judgment j WHERE j.question_id = q.question_id) AS judged
+             FROM trial.question q WHERE q.tester_id = %s ORDER BY q.question_id DESC LIMIT %s""",
+        (tester_id, limit),
+    ).fetchall()

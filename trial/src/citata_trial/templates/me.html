@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% block body %}
+<main>
+  <h2 style="margin:0;font-size:17px">{{ t('me.title') }}</h2>
+  {% for r in rows %}
+    <a class="card" href="/q/{{ r.question_id }}" style="color:inherit">
+      <span>{{ r.text }}</span>
+      <span class="quiet">{{ t('mode.ask') if r.mode == 'ask' else t('mode.search') }} · {{ (r.created_at|local).strftime('%m-%d %H:%M') }} · {{ t('me.judged', n=r.judged) }}{% if r.finished_at %} · {{ t('me.done') }}{% endif %}</span>
+    </a>
+  {% else %}
+    <p class="quiet">{{ t('me.none') }}</p>
+  {% endfor %}
+  <form method="post" action="/signout"><button class="secondary">{{ t('me.signout') }}</button></form>
+</main>
+{% endblock %}

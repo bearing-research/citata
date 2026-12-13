@@ -1,0 +1,10 @@
+{% extends "base.html" %}
+{% block body %}
+<main>
+  <form class="card" method="post" action="/invite/{{ code }}">
+    <h2>{{ t('invite.welcome') }}</h2>
+    <p class="body">{{ t('invite.text') }}</p>
+    <button class="primary">{{ t('invite.signin') }}</button>
+  </form>
+</main>
+{% endblock %}

@@ -20,5 +20,5 @@ jobs:
         with:
           path: ~/.cache/pre-commit
           key: pre-commit-${{ runner.os }}-${{ hashFiles('.pre-commit-config.yaml') }}
-      - run: uv sync --locked
+      - run: uv sync --locked --all-packages   # trial/ too, so ty resolves its imports
       - run: uv run pre-commit run --all-files --show-diff-on-failure --color=always

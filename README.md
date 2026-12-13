@@ -70,6 +70,9 @@ uv run pytest                       # with Docker: starts a ParadeDB PostgreSQL 
 CITATA_TEST_DB=server uv run pytest # or use your own server (libpq PG* settings); pg_search tests need ParadeDB
 ```
 
+`trial/` holds a small web app for testers to try a knowledge base, with a model answering through the MCP tools
+(development and testing only; `uv sync --all-packages`, then see `trial/README.md`).
+
 ## Licence
 
 Apache License 2.0, see [`LICENSE`](LICENSE).

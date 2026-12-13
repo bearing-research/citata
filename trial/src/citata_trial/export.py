@@ -1,0 +1,114 @@
+"""Export for the search-eval scorer: questions.tsv and gold.tsv in the format it already reads, plus
+judgments.tsv, misses.tsv and answers.tsv. Testers appear by code, never by name. A person reviews conflicts
+before anything here is treated as gold."""
+
+from __future__ import annotations
+
+import csv
+import io
+from collections import defaultdict
+
+from citata_trial.config import TZ
+
+FILES = ("questions.tsv", "gold.tsv", "judgments.tsv", "misses.tsv", "answers.tsv")
+
+
+def _flat(s: str | None) -> str:
+    return " ".join((s or "").split())
+
+
+def undated(citation: str) -> str:
+    """KEY@DATE#PATH -> KEY#PATH, the form gold.tsv uses."""
+    head, _, path = citation.partition("#")
+    return f"{head.split('@', 1)[0]}#{path}"
+
+
+def _tsv(rows: list[list]) -> str:
+    out = io.StringIO()
+    w = csv.writer(out, delimiter="\t", lineterminator="\n", quoting=csv.QUOTE_MINIMAL)
+    w.writerows(rows)
+    return out.getvalue()
+
+
+def export(conn) -> dict[str, str]:
+    """The five files, name -> text. A question is exported once it is finished, has a rated answer, a judgement
+    or a miss. Gold for a question: articles marked 能回答 or 引用正确, or named as the answer, less those marked
+    不相关 in search (引用不对 is about the citation, which may be misquoted, so it does not take an article out)."""
+    qs = conn.execute(
+        """SELECT q.*, t.code FROM trial.question q JOIN trial.tester t USING (tester_id)
+            WHERE q.finished_at IS NOT NULL
+               OR EXISTS (SELECT 1 FROM trial.answer a WHERE a.question_id = q.question_id AND a.rating IS NOT NULL)
+               OR EXISTS (SELECT 1 FROM trial.judgment j WHERE j.question_id = q.question_id)
+               OR EXISTS (SELECT 1 FROM trial.miss m WHERE m.question_id = q.question_id)
+            ORDER BY q.question_id"""
+    ).fetchall()
+    ids = [q["question_id"] for q in qs]
+    qid = {q["question_id"]: f"p{q['question_id']:04d}" for q in qs}
+    code = {q["question_id"]: q["code"] for q in qs}
+    queries = conn.execute("SELECT * FROM trial.query WHERE question_id = ANY(%s) ORDER BY query_id", (ids,)).fetchall()
+    qtext = {r["query_id"]: r["text"] for r in queries}
+    judgments = conn.execute(
+        "SELECT * FROM trial.judgment WHERE question_id = ANY(%s) ORDER BY judgment_id", (ids,)
+    ).fetchall()
+    misses = conn.execute("SELECT * FROM trial.miss WHERE question_id = ANY(%s) ORDER BY miss_id", (ids,)).fetchall()
+    answers = conn.execute(
+        "SELECT * FROM trial.answer WHERE question_id = ANY(%s) AND status = 'done' ORDER BY answer_id", (ids,)
+    ).fetchall()
+
+    by_q: dict[int, list[str]] = defaultdict(list)
+    for r in queries:
+        by_q[r["question_id"]].append(_flat(r["text"]))
+    questions = [["id", "question", "queries"]] + [
+        [qid[q["question_id"]], _flat(q["text"]), "|".join(dict.fromkeys(by_q[q["question_id"]]))] for q in qs
+    ]
+
+    good: dict[int, set[str]] = defaultdict(set)
+    bad: dict[int, set[str]] = defaultdict(set)
+    for j in judgments:
+        if j["grade"] == 2:
+            good[j["question_id"]].add(undated(j["citation"]))
+        elif j["grade"] == 0 and j["kind"] == "hit":
+            bad[j["question_id"]].add(undated(j["citation"]))
+    for m in misses:
+        if m["citation"]:
+            good[m["question_id"]].add(undated(m["citation"]))
+    gold = [[qid[i], " ".join(sorted(good[i] - bad[i]))] for i in ids if good[i] - bad[i]]
+
+    jrows = [["id", "query", "citation", "grade", "tester", "date"]] + [
+        [
+            qid[j["question_id"]],
+            _flat(qtext.get(j["source_id"], "")) if j["kind"] == "hit" else "answer",
+            j["citation"],
+            j["grade"],
+            code[j["question_id"]],
+            j["updated_at"].astimezone(TZ).date().isoformat(),  # the testers' day, not the server's
+        ]
+        for j in judgments
+    ]
+    mrows = [["id", "text", "citation"]] + [
+        [qid[m["question_id"]], _flat(m["text"]), m["citation"] or ""] for m in misses
+    ]
+    model_q: dict[int, list[str]] = defaultdict(list)
+    for r in queries:
+        if r["answer_id"]:
+            model_q[r["answer_id"]].append(_flat(r["text"]))
+    arows = [["id", "model", "searches", "citations", "quotes_found", "rating", "correction", "comment"]] + [
+        [
+            qid[a["question_id"]],
+            a["model"],
+            "|".join(model_q[a["answer_id"]]),
+            " ".join(c.get("citation") or c.get("ref", "") for c in a["citations"]),
+            " ".join({True: "1", False: "0"}.get(c.get("quote_found"), "-") for c in a["citations"]),
+            a["rating"] or "",
+            _flat(a["correction"]),
+            _flat(next(q["comment"] for q in qs if q["question_id"] == a["question_id"])),
+        ]
+        for a in answers
+    ]
+    return {
+        "questions.tsv": _tsv(questions),
+        "gold.tsv": _tsv(gold),
+        "judgments.tsv": _tsv(jrows),
+        "misses.tsv": _tsv(mrows),
+        "answers.tsv": _tsv(arows),
+    }

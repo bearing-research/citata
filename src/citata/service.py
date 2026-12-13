@@ -661,6 +661,31 @@ class Service:
             }
         return out
 
+    def contents(self) -> dict:
+        """What this session may read: each readable corpus with the works that have a version in force on `as_of`
+        (for a corpus without dates, the latest published version), and how many provisions that version has."""
+        self.log("contents", {})
+        corpora = [{**c, "works": []} for c in self.corpora()]
+        rows = self.conn.execute(
+            """SELECT v.corpus_key, w.cite_key, w.title, w.issuer, w.doc_type, w.doc_number,
+                      v.version_date, v.effective_from,
+                      (SELECT count(*) FROM kb.provision p WHERE p.version_id = v.version_id) AS provisions
+                 FROM kb.versions_on(%(d)s) v JOIN kb.work w USING (work_id)
+                WHERE v.corpus_key = ANY(%(r)s)
+                ORDER BY v.corpus_key, w.title, w.cite_key""",
+            {"d": self.s.as_of, "r": [c["corpus_key"] for c in corpora]},
+        ).fetchall()
+        by_key = {c["corpus_key"]: c for c in corpora}
+        for r in rows:
+            by_key[r["corpus_key"]]["works"].append(
+                {
+                    **{k: r[k] for k in ("cite_key", "title", "issuer", "doc_type", "doc_number", "provisions")},
+                    "version_date": _d(r["version_date"]),
+                    "effective_from": _d(r["effective_from"]),
+                }
+            )
+        return {"notice": NOTICE, "as_of": _d(self.s.as_of), "corpora": corpora}
+
     def kb_versions(self, work: str) -> dict:
         c = parse(work) or Citation(work=work.strip())
         w = self._work(Citation(work=c.work, title=c.title, strict=c.strict))

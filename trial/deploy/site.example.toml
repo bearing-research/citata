@@ -1,0 +1,16 @@
+# What this deployment says to its model and its testers. Copy to deploy/site.toml (git ignores it) and set the keys
+# you want; a key left out (or commented out, as all are here) uses the app's default in its language (Chinese when
+# every corpus is Chinese, else English; TRIAL_LANG overrides), from src/citata_trial/i18n.py, SITE_DEFAULTS.
+
+# The model's system prompt. Keep its rules on citations: ref copied from the tool, quote word for word.
+# instructions = """..."""
+
+# Example questions on the home page (none by default).
+# starters = ["...", "..."]
+
+# ask_label = "..."             # above the question box (问答)
+# question_placeholder = "..."  # the question box (搜条文)
+# search_placeholder = "..."    # the search words boxes
+# where_placeholder = "..."     # "I know the answer is in"
+# warning = "..."               # under every form and in the footer
+# footer = "..."

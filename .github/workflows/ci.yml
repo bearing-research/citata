@@ -59,3 +59,23 @@ jobs:
       - uses: astral-sh/setup-uv@v10.4.2  # no major tags since v8: pin the full version
       - run: uv sync --locked
       - run: uv run pytest -ra
+
+  trial:
+    # The trial app (trial/): its own tests, with testcontainers' PostgreSQL 18 and a scripted model (no network).
+    name: test (trial)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2  # no major tags since v8: pin the full version
+      - run: uv sync --locked --all-packages
+      - run: uv run pytest trial/tests -ra
+
+  trial-image:
+    # The trial app's Docker image builds and its commands start.
+    name: build (trial image)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: docker build -f trial/deploy/Dockerfile -t citata-trial .
+      - run: docker run --rm citata-trial citata-trial --help
+      - run: docker run --rm citata-trial citata convert --help

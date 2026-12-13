@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+{% block body %}
+<main>
+  <h2 style="margin:0;font-size:17px">{{ t('admin.testers') }}</h2>
+  {% if link %}
+    <div class="note">{{ t('admin.link') }}<br><input type="text" readonly value="{{ link }}" onclick="this.select()"></div>
+  {% endif %}
+  <form method="post" action="/admin/testers" class="row">
+    <label for="name" class="sr">{{ t('admin.name') }}</label>
+    <input id="name" name="name" type="text" required maxlength="100" placeholder="{{ t('admin.new_name') }}">
+    <button class="secondary">{{ t('admin.add') }}</button>
+  </form>
+  <table>
+    <tr><th>{{ t('admin.code') }}</th><th>{{ t('admin.name') }}</th><th>{{ t('admin.questions') }}</th><th>{{ t('admin.judgments') }}</th><th></th></tr>
+    {% for r in testers %}
+      <tr>
+        <td>{{ r.code }}</td><td>{{ r.name }}{% if r.is_admin %}{{ t('admin.is_admin') }}{% endif %}{% if not r.active %}{{ t('admin.inactive') }}{% endif %}</td>
+        <td>{{ r.questions }}</td><td>{{ r.judgments }}</td>
+        <td class="row" style="gap:6px">
+          <form method="post" action="/admin/testers/{{ r.tester_id }}/invite"><button class="linkbtn">{{ t('admin.new_link') }}</button></form>
+          {% if r.tester_id != me.tester_id %}
+          <form method="post" action="/admin/testers/{{ r.tester_id }}/active"><input type="hidden" name="active" value="{{ 'false' if r.active else 'true' }}"><button class="linkbtn">{{ t('admin.deactivate') if r.active else t('admin.activate') }}</button></form>
+          {% endif %}
+        </td>
+      </tr>
+    {% endfor %}
+  </table>
+  <a class="secondary" style="text-align:center" href="/admin/export.zip">{{ t('admin.export') }}</a>
+</main>
+{% endblock %}

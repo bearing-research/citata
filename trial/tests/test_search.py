@@ -1,0 +1,99 @@
+import re
+
+DAM4 = "DAM@2024-01-01#第四条"
+
+
+def search(c, text, question=""):
+    r = c.post("/search", data={"text": text, "question": question})
+    assert r.status_code == 200, r.text
+    m = re.search(r"/q/(\d+)/search", r.text)
+    assert m, r.text
+    return int(m.group(1)), r.text
+
+
+def test_search_shows_hits_and_judging(signed_in, grab):
+    c = signed_in()
+    qid, page = search(c, "档案 移交", "档案多久要移交？")
+    assert "示例档案管理办法 第四条" in page and f'data-citation="{DAM4}"' in page
+    source = grab(r'data-kind="hit" data-source="(\d+)" data-citation="' + re.escape(DAM4), page)
+    r = c.post(
+        "/judge",
+        data={"question_id": qid, "kind": "hit", "source_id": source, "citation": DAM4, "label": "yes"},
+    )
+    assert r.json() == {"grade": 2}
+    assert 'aria-pressed="true">能回答' in c.get(f"/q/{qid}").text
+    r = c.post("/judge", data={"question_id": qid, "kind": "hit", "source_id": source, "citation": DAM4, "label": ""})
+    assert r.json() == {"grade": None}
+
+
+def test_judging_a_citation_not_shown_is_refused(signed_in, grab):
+    c = signed_in()
+    qid, page = search(c, "档案 移交")
+    source = grab(r'data-kind="hit" data-source="(\d+)"', page)
+    r = c.post(
+        "/judge",
+        data={
+            "question_id": qid,
+            "kind": "hit",
+            "source_id": source,
+            "citation": "DAM@2024-01-01#第九十九条",
+            "label": "yes",
+        },
+    )
+    assert r.status_code == 404
+
+
+def test_another_testers_question_is_out_of_reach(signed_in):
+    a, b = signed_in(name="甲"), signed_in(name="乙")
+    qid, _ = search(a, "档案")
+    assert b.get(f"/q/{qid}").status_code == 404
+    assert b.post(f"/q/{qid}/miss", data={"text": "第四条"}).status_code == 404
+
+
+def test_miss_resolves_through_citata(signed_in):
+    c = signed_in()
+    qid, _ = search(c, "完全无关的词")
+    page = c.post(f"/q/{qid}/miss", data={"text": "《示例档案管理办法》第四条"}).text
+    assert f"→ {DAM4}" in page
+    page = c.post(f"/q/{qid}/miss", data={"text": "公司法第三条"}).text
+    assert "已原样记下" in page
+
+
+def test_finish_and_export(settings, signed_in, trial_conn, grab):
+    from citata_trial import export
+
+    c = signed_in()
+    qid, page = search(c, "档案 移交", "档案多久要移交？")
+    source = grab(r'data-kind="hit" data-source="(\d+)"', page)
+    c.post("/judge", data={"question_id": qid, "kind": "hit", "source_id": source, "citation": DAM4, "label": "yes"})
+    c.post(f"/q/{qid}/search", data={"text": "移交 期限"})
+    r = c.post(f"/q/{qid}/finish", data={"outcome": "found", "comment": "我们叫归档"}, follow_redirects=False)
+    assert r.status_code == 303
+    files = export.export(trial_conn)
+    pid = f"p{qid:04d}"
+    assert f"{pid}\t档案多久要移交？\t档案 移交|移交 期限\n" in files["questions.tsv"]
+    assert files["gold.tsv"] == f"{pid}\tDAM#第四条\n"
+    assert f"{pid}\t档案 移交\t{DAM4}\t2\t{c.tester['code']}\t" in files["judgments.tsv"]
+    assert c.tester["name"] not in "".join(files.values())
+
+
+def test_a_wrong_judgement_keeps_a_citation_out_of_gold(signed_in, trial_conn, grab):
+    from citata_trial import export
+
+    a, b = signed_in(name="甲"), signed_in(name="乙")
+    for c, label in ((a, "yes"), (b, "no")):
+        qid, page = search(c, "档案 移交")
+        source = grab(r'data-kind="hit" data-source="(\d+)"', page)
+        c.post(
+            "/judge", data={"question_id": qid, "kind": "hit", "source_id": source, "citation": DAM4, "label": label}
+        )
+        c.post(f"/q/{qid}/finish", data={"outcome": "found"})
+    gold = export.export(trial_conn)["gold.tsv"]
+    assert gold.count("DAM#第四条") == 1  # gold is per question: the tester who said 不相关 adds none
+
+
+def test_contents_lists_the_documents_in_force(signed_in):
+    c = signed_in()
+    page = c.get("/kb").text
+    assert "示例档案管理办法" in page and re.search(r"共 <span[^>]*>1</span> 件", page)
+    assert 'href="/kb"' in c.get("/").text

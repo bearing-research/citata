@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+{% block body %}
+<nav class="tabs" aria-label="{{ t('mode') }}">
+  <a href="/?mode=ask" {% if mode == 'ask' %}aria-current="page"{% endif %}>{{ t('mode.ask') }}</a>
+  <a href="/?mode=search" {% if mode == 'search' %}aria-current="page"{% endif %}>{{ t('mode.search') }}</a>
+</nav>
+<main>
+  {% if request.query_params.get('done') %}<p class="note">{{ t('home.saved') }}</p>{% endif %}
+  <form method="post" action="{{ '/ask' if mode == 'ask' else '/search' }}" style="display:flex;flex-direction:column;gap:12px">
+    {% if mode == 'ask' %}
+      <label class="big" for="text">{{ site('ask_label') }}</label>
+      <textarea id="text" name="text" rows="4" required maxlength="2000">{{ q }}</textarea>
+    {% else %}
+      <label class="big" for="question">{{ t('home.question') }}</label>
+      <textarea id="question" name="question" rows="3" maxlength="2000" placeholder="{{ site('question_placeholder') }}">{{ q }}</textarea>
+      <label for="text" class="quiet">{{ t('home.words') }}</label>
+      <input id="text" name="text" type="search" required maxlength="2000" placeholder="{{ site('search_placeholder') }}">
+    {% endif %}
+    <p class="warn">{{ site('warning') }}{% if mode == 'ask' %} {{ t('home.external') }}{% endif %}</p>
+    <button class="primary">{{ t('home.ask') if mode == 'ask' else t('home.search') }}</button>
+    {% if mode == 'ask' %}<p class="quiet" style="text-align:center;margin:0">{{ t('home.left', n=left) }}</p>{% endif %}
+  </form>
+  {% if starters %}
+  <section style="display:flex;flex-direction:column;gap:8px;margin-top:8px">
+    <h2 class="quiet" style="margin:0;font-size:15px;font-weight:500">{{ t('home.starters') }}</h2>
+    {% for s in starters %}<a class="starter" href="/?{{ {'mode': mode, 'q': s}|urlencode }}">{{ s }}</a>{% endfor %}
+  </section>
+  {% endif %}
+</main>
+{% endblock %}
