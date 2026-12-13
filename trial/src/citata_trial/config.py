@@ -100,6 +100,7 @@ class Settings:
     model_price: tuple[Decimal, Decimal] | None = None
     daily_limit: int = 30  # 问答 questions per tester per day
     max_running: int = 4  # answers running at once, all testers together; the rest wait their turn
+    shutdown_grace: float = 60.0  # seconds a stopping app gives running answers to finish before it cancels them
     db_pool: int = 10  # connections per database (trial, citata) the app keeps; each running answer's tool server
     # opens one more of its own to citata
     citata_cmd: str = "citata"  # the citata command, which runs the MCP server
@@ -149,6 +150,7 @@ def from_env() -> Settings:
             daily_limit=int(e.get("TRIAL_DAILY_LIMIT", "30")),
             max_running=_positive("TRIAL_MAX_RUNNING", e.get("TRIAL_MAX_RUNNING", "4")),
             db_pool=_positive("TRIAL_DB_POOL", e.get("TRIAL_DB_POOL", "10")),
+            shutdown_grace=float(e.get("TRIAL_SHUTDOWN_GRACE", "60")),
             citata_cmd=e.get("TRIAL_CITATA_CMD", "citata"),
             secure_cookies=e.get("TRIAL_SECURE_COOKIES", "1").lower() not in ("0", "false", "no"),
             base_url=e.get("TRIAL_BASE_URL", "http://localhost:8000").rstrip("/"),

@@ -79,6 +79,7 @@ def create_app(settings: Settings | None = None, model: Model | None = None) -> 
     # rest wait here (status "running", shown as queued) rather than overload the machine or the model's limits
     slots = asyncio.Semaphore(s.max_running)
     queued: set[int] = set()  # answers waiting for a slot
+    closing = asyncio.Event()  # set when the app stops: answers still waiting for a slot are not started
     templates = Jinja2Templates(directory=HERE / "templates")
     chosen: dict[str, Any] = {"lang": None, "at": 0.0}
 
@@ -128,6 +129,12 @@ def create_app(settings: Settings | None = None, model: Model | None = None) -> 
                 if n:
                     log.warning("marked %d unfinished answers as failed", n)
             yield
+            # Stopping: answers already running get TRIAL_SHUTDOWN_GRACE seconds to finish (a restart for an update
+            # need not lose them; compose's stop_grace_period must be longer); waiting ones are not started.
+            closing.set()
+            if tasks:
+                log.info("waiting up to %.0f s for %d answers", s.shutdown_grace, len(tasks))
+                await asyncio.wait(set(tasks), timeout=s.shutdown_grace)
             for t in tasks:
                 t.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
@@ -277,6 +284,10 @@ def create_app(settings: Settings | None = None, model: Model | None = None) -> 
                 await slots.acquire()
             finally:
                 queued.discard(answer_id)
+            if closing.is_set():  # the app is stopping: this one never started
+                slots.release()
+                await asyncio.to_thread(write, store.fail_answer, answer_id, "app restarted")
+                return
             try:
                 await asyncio.to_thread(write, store.start_answer, answer_id)
                 out = await agent.run(

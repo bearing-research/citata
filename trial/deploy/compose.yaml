@@ -21,6 +21,8 @@ services:
       context: ../..
       dockerfile: trial/deploy/Dockerfile
     restart: unless-stopped
+    # longer than TRIAL_SHUTDOWN_GRACE (60 s), so a restart lets running answers finish
+    stop_grace_period: 75s
     depends_on:
       db:
         condition: service_healthy

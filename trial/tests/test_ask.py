@@ -4,6 +4,7 @@ import asyncio
 import datetime as dt
 import json
 import re
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import replace
@@ -535,3 +536,33 @@ def test_pool_and_cap_settings(monkeypatch):
     monkeypatch.setenv("TRIAL_MAX_RUNNING", "0")
     with pytest.raises(ConfigError):
         config.from_env()
+
+
+@pytest.mark.parametrize(("grace", "finished"), [(30.0, True), (0.3, False)])
+def test_stopping_the_app_lets_running_answers_finish(settings, signed_in, trial_conn, grace, finished):
+    gate = {"open": False}
+    base = script()
+
+    async def slow(messages, info):
+        while not gate["open"]:
+            await asyncio.sleep(0.05)
+        return base(messages, info)
+
+    s = replace(settings, max_running=1, shutdown_grace=grace)
+    c = signed_in(FunctionModel(slow, model_name="scripted"), settings=s)
+    q1, q2 = ask(c), ask(c, "另一个问题")
+    a2 = int(re.search(r'data-poll="(\d+)"', c.get(f"/q/{q2}").text).group(1))
+    end = time.monotonic() + 30
+    while not c.get(f"/a/{a2}/status").json()["queued"]:
+        assert time.monotonic() < end
+        time.sleep(0.1)
+    threading.Timer(1.0, lambda: gate.update(open=True)).start()
+    c.__exit__(None, None, None)  # the app stops while q1 runs and q2 waits
+    rows = trial_conn.execute(
+        "SELECT q.question_id, a.status, a.error FROM trial.answer a JOIN trial.question q USING (question_id)"
+        " WHERE q.question_id IN (%s, %s) ORDER BY a.answer_id",
+        (q1, q2),
+    ).fetchall()
+    assert rows[0]["status"] == ("done" if finished else "failed")
+    # the waiting one never starts: refused once a slot frees, or cancelled with the rest when the grace runs out
+    assert rows[1]["status"] == "failed" and rows[1]["error"] == ("app restarted" if finished else "cancelled")
