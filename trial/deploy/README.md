@@ -29,5 +29,5 @@ docker compose exec db pg_dump -U citata -Fc trial > trial-$(date +%F).dump
 Updating: `git pull`, `docker compose build app && docker compose up -d app`, then
 `docker compose run --rm app citata-trial init` (the schema file is idempotent).
 
-Not verified: building the image (the development container could not reach the Python image's package index from
-inside Docker) and the VM's size.
+The image is built from uv's own image (Python 3.14 with uv). CI builds it and starts its commands; a deployment
+and the VM's size are not verified.

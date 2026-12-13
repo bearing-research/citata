@@ -1,12 +1,12 @@
 # Built from the root of the citata repository (compose.yaml sets the context):
 #   docker compose -f trial/deploy/compose.yaml build
-FROM python:3.14-slim
-RUN pip install --no-cache-dir uv==0.11.32
-ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy PYTHONUNBUFFERED=1
+# uv's own image: Python 3.14 and uv, nothing to install first.
+FROM ghcr.io/astral-sh/uv:0.12-python3.14-trixie-slim
+ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy UV_NO_CACHE=1 UV_PYTHON_DOWNLOADS=never PYTHONUNBUFFERED=1
 WORKDIR /src
 COPY . /src
-# --extra convert: citata convert (Word, PDF, HTML) is used to load documents in the container (deploy/README.md)
-RUN uv sync --frozen --no-dev --all-packages --extra convert && rm -rf /root/.cache
+# --all-packages with citata's convert extra, so `citata convert` runs in this image too.
+RUN uv sync --frozen --no-dev --all-packages --extra convert
 ENV PATH=/src/.venv/bin:$PATH
 RUN useradd --system --uid 10001 app && mkdir /objects && chown app /objects
 USER app
