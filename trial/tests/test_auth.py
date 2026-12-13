@@ -57,8 +57,12 @@ def test_switched_off_tester_is_signed_out(trial_conn, signed_in):
 def test_admin_only(signed_in):
     assert signed_in().get("/admin").status_code == 403
     admin = signed_in(name="管理员", admin=True)
-    r = admin.post("/admin/testers", data={"name": "赵六"})
-    assert r.status_code == 200 and "http://testserver/invite/" in r.text
+    r = admin.post("/admin/testers", data={"name": "赵六"}, follow_redirects=False)
+    assert r.status_code == 303 and "invite" not in r.headers["location"]
+    page = admin.get("/admin").text
+    assert "http://testserver/invite/" in page and page.count("赵六") == 1
+    again = admin.get("/admin").text  # a reload shows the list again, not the link, and adds no one
+    assert "http://testserver/invite/" not in again and again.count("赵六") == 1
 
 
 def test_cross_site_post_refused(signed_in):

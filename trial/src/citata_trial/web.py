@@ -21,7 +21,7 @@ from fastapi.templating import Jinja2Templates
 from pydantic_ai.models import Model
 
 from citata_trial import agent, auth, export, store
-from citata_trial.config import Settings, from_env
+from citata_trial.config import TZ, Settings, from_env
 from citata_trial.db import connect
 from citata_trial.kb import KB, NotFound
 
@@ -49,6 +49,9 @@ def clean(text: str) -> str:
     if not text:
         raise HTTPException(422, "请填写内容")
     return text
+
+
+LINK_COOKIE = "trial_link"  # a new invite code, on its way from the POST that made it to the admin page
 
 
 def create_app(settings: Settings | None = None, model: Model | None = None) -> FastAPI:
@@ -218,8 +221,9 @@ def create_app(settings: Settings | None = None, model: Model | None = None) -> 
     @app.post("/ask")
     async def ask(t: Tester, conn: Conn, text: Annotated[str, Form(min_length=1, max_length=2000)]):
         text = clean(text)
-        qid = store.new_question(conn, t["tester_id"], text, "ask", s.day)
-        start(store.question(conn, qid, t["tester_id"]), t, text, None, conn)
+        with conn.transaction():  # a question refused by the daily limit is not kept
+            qid = store.new_question(conn, t["tester_id"], text, "ask", s.day)
+            start(store.question(conn, qid, t["tester_id"]), t, text, None, conn)
         return back(qid)
 
     @app.post("/q/{question_id}/followup")
@@ -362,25 +366,37 @@ def create_app(settings: Settings | None = None, model: Model | None = None) -> 
         return page(request, "me.html", t, rows=store.mine(conn, t["tester_id"]))
 
     @app.get("/admin", response_class=HTMLResponse)
-    def admin(request: Request, t: Admin, conn: Conn, link: str = ""):
+    def admin(request: Request, t: Admin, conn: Conn):
         testers = conn.execute(
             """SELECT t.*, (SELECT count(*) FROM trial.question q WHERE q.tester_id = t.tester_id) AS questions,
                       (SELECT count(*) FROM trial.judgment j JOIN trial.question q USING (question_id)
                         WHERE q.tester_id = t.tester_id) AS judgments
                  FROM trial.tester t ORDER BY t.tester_id"""
         ).fetchall()
-        return page(request, "admin.html", t, testers=testers, link=link)
+        # A new invite link is shown once: it comes in a short-lived cookie, never in the URL, and is dropped here.
+        code = request.cookies.get(LINK_COOKIE, "")
+        link = f"{s.base_url}/invite/{code}" if code else ""
+        r = page(request, "admin.html", t, testers=testers, link=link)
+        if code:
+            r.delete_cookie(LINK_COOKIE, path="/admin")
+        return r
 
-    @app.post("/admin/testers", response_class=HTMLResponse)
-    def add_tester(request: Request, t: Admin, conn: Conn, name: Annotated[str, Form(min_length=1, max_length=100)]):
+    def show_link(code: str) -> RedirectResponse:
+        """Redirect after a POST that made an invite, so a reload never makes another one."""
+        r = RedirectResponse("/admin", status_code=303)
+        r.set_cookie(
+            LINK_COOKIE, code, max_age=600, path="/admin", httponly=True, secure=s.secure_cookies, samesite="strict"
+        )
+        return r
+
+    @app.post("/admin/testers")
+    def add_tester(t: Admin, conn: Conn, name: Annotated[str, Form(min_length=1, max_length=100)]):
         new = auth.add_tester(conn, name)
-        code = auth.invite(conn, new["tester_id"])
-        return admin(request, t, conn, link=f"{s.base_url}/invite/{code}")
+        return show_link(auth.invite(conn, new["tester_id"]))
 
-    @app.post("/admin/testers/{tester_id}/invite", response_class=HTMLResponse)
-    def new_invite(request: Request, tester_id: int, t: Admin, conn: Conn):
-        code = auth.invite(conn, tester_id)
-        return admin(request, t, conn, link=f"{s.base_url}/invite/{code}")
+    @app.post("/admin/testers/{tester_id}/invite")
+    def new_invite(tester_id: int, t: Admin, conn: Conn):
+        return show_link(auth.invite(conn, tester_id))
 
     @app.post("/admin/testers/{tester_id}/active")
     def set_active(tester_id: int, t: Admin, conn: Conn, active: Annotated[bool, Form()]):
@@ -395,7 +411,7 @@ def create_app(settings: Settings | None = None, model: Model | None = None) -> 
         with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
             for name, text in export.export(conn).items():
                 z.writestr(name, text)
-        stamp = dt.date.today().isoformat()
+        stamp = dt.datetime.now(TZ).date().isoformat()
         return Response(
             buf.getvalue(),
             media_type="application/zip",

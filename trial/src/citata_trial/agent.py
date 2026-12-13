@@ -15,7 +15,7 @@ from fastmcp.client import Client
 from pydantic import BaseModel, Field
 from pydantic_ai import Agent, UsageLimits
 from pydantic_ai.mcp import MCPToolset, StdioTransport
-from pydantic_ai.messages import ModelMessagesTypeAdapter, ToolCallPart, ToolReturnPart
+from pydantic_ai.messages import ERROR_OUTCOMES, ModelMessagesTypeAdapter, ToolCallPart, ToolReturnPart
 from pydantic_ai.models import Model
 
 from citata_trial.config import Settings
@@ -34,7 +34,22 @@ class RunIncomplete(Exception):
     """The model run ended without an answer."""
 
 
-ENV_PASSED = ("PATH", "HOME", "LANG", "LC_ALL", "TZ", "PGSSLMODE", "PGSSLROOTCERT")  # never keys or passwords
+# never keys or passwords; libpq's connection settings, so a CITATA_DSN that leaves them to the environment works
+ENV_PASSED = (
+    "PATH",
+    "HOME",
+    "LANG",
+    "LC_ALL",
+    "TZ",
+    "PGHOST",
+    "PGPORT",
+    "PGUSER",
+    "PGDATABASE",
+    "PGSERVICE",
+    "PGPASSFILE",
+    "PGSSLMODE",
+    "PGSSLROOTCERT",
+)
 MIN_QUOTE = 4  # characters, white space aside: a shorter "quotation" is found anywhere and proves nothing
 TOOLS = ("kb_search", "kb_get", "kb_versions", "kb_related")
 MAX_REQUESTS = 12  # model calls per answer; a bound on cost and on loops
@@ -60,7 +75,9 @@ def build_model(s: Settings) -> Model:
 def toolset(s: Settings, person: str, as_of: dt.date) -> MCPToolset:
     """citata's MCP server for one answer, started as the tester for the question's date."""
     env = {k: os.environ[k] for k in ENV_PASSED if k in os.environ} | {"CITATA_DSN": s.kb_dsn}
-    transport = StdioTransport(s.citata_cmd, ["mcp", "--person", person, "--as-of", as_of.isoformat()], env=env)
+    args = ["mcp", "--person", person, "--as-of", as_of.isoformat()]
+    # keep_alive=False: the subprocess ends with the answer, not whenever the transport is garbage collected
+    transport = StdioTransport(s.citata_cmd, args, env=env, keep_alive=False)
     return MCPToolset(Client(transport), max_retries=2)
 
 
@@ -112,7 +129,9 @@ async def run(
                     if not isinstance(part, ToolReturnPart) or part.tool_call_id not in calls:
                         continue
                     step = calls.pop(part.tool_call_id)
-                    if part.outcome == "retried":  # the tool refused, e.g. a citation that does not exist
+                    if (
+                        part.outcome in ERROR_OUTCOMES
+                    ):  # the tool refused or failed, e.g. a citation that does not exist
                         step["error"] = True
                         await on_step(step)
                         continue

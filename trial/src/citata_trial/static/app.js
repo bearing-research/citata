@@ -18,7 +18,10 @@ document.addEventListener("toggle", async (e) => {
   const d = e.target;
   if (!(d instanceof HTMLDetailsElement) || !d.open || !d.dataset.ref || d.dataset.loaded) return;
   const box = d.querySelector(".full");
-  const r = await fetch("/provision?" + new URLSearchParams({ ref: d.dataset.ref }));
+  let r;
+  try { r = await fetch("/provision?" + new URLSearchParams({ ref: d.dataset.ref })); } catch { r = null; }
+  if (r && r.status === 401) { location.reload(); return; }
+  if (!r || (!r.ok && r.status !== 404)) { box.textContent = "没有打开，请收起后再试一次。"; return; }
   box.innerHTML = await r.text();
   d.dataset.loaded = "1";
 }, true);

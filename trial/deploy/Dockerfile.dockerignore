@@ -6,3 +6,6 @@
 **/.env
 tests
 trial/tests
+objects
+sources/out
+trial/export
