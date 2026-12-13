@@ -27,13 +27,6 @@ from citata_trial.kb import KB, NotFound
 
 log = logging.getLogger("citata_trial")
 HERE = Path(__file__).resolve().parent
-TEMPLATES = Jinja2Templates(directory=HERE / "templates")
-STARTERS = (
-    "实际执行的重要性是什么意思，怎么确定？",
-    "收入确认是不是默认就是舞弊风险？",
-    "客户的应收账款余额很大，我们可以不发函证吗？",
-    "会计账簿要保存多少年？",
-)
 HIT_LABELS = tuple(store.GRADES["hit"])
 CITE_LABELS = tuple(store.GRADES["cite"])
 SEARCH_LIMIT = 10
@@ -58,6 +51,8 @@ def create_app(settings: Settings | None = None, model: Model | None = None) -> 
     """The app. Tests pass settings and a scripted model; in production both come from the environment."""
     s = settings or from_env()
     kb = KB(s.kb_dsn)
+    templates = Jinja2Templates(directory=HERE / "templates")
+    templates.env.globals["site"] = s.site  # the deployment's wording, in every page
     tasks: set[asyncio.Task] = set()
 
     def get_model() -> Model:
@@ -88,7 +83,7 @@ def create_app(settings: Settings | None = None, model: Model | None = None) -> 
 
     @app.exception_handler(SignInNeeded)
     def sign_in_needed(request: Request, exc: SignInNeeded):
-        return TEMPLATES.TemplateResponse(request, "signin.html", {}, status_code=401)
+        return templates.TemplateResponse(request, "signin.html", {}, status_code=401)
 
     @app.exception_handler(store.Refused)
     def refused(request: Request, exc: store.Refused):
@@ -116,7 +111,7 @@ def create_app(settings: Settings | None = None, model: Model | None = None) -> 
     Admin = Annotated[dict, Depends(get_admin)]
 
     def page(request: Request, name: str, t: dict, **ctx) -> HTMLResponse:
-        return TEMPLATES.TemplateResponse(request, name, {"me": t, **ctx})
+        return templates.TemplateResponse(request, name, {"me": t, **ctx})
 
     def back(question_id: int, anchor: str = "") -> RedirectResponse:
         return RedirectResponse(f"/q/{question_id}{anchor}", status_code=303)
@@ -126,7 +121,7 @@ def create_app(settings: Settings | None = None, model: Model | None = None) -> 
     @app.get("/invite/{code}", response_class=HTMLResponse)
     def invite_page(request: Request, code: str):
         """Only shows a button: link previews (WeChat fetches every link) must not spend the one-time code."""
-        return TEMPLATES.TemplateResponse(request, "invite.html", {"code": code})
+        return templates.TemplateResponse(request, "invite.html", {"code": code})
 
     @app.post("/invite/{code}")
     def invite(code: str, conn: Conn):
@@ -170,7 +165,7 @@ def create_app(settings: Settings | None = None, model: Model | None = None) -> 
             mode="search" if mode == "search" else "ask",
             q=q,
             left=left,
-            starters=STARTERS,
+            starters=s.site.starters,
             limit=s.daily_limit,
         )
 
@@ -357,7 +352,7 @@ def create_app(settings: Settings | None = None, model: Model | None = None) -> 
             p = kb.get(t["code"], on or s.day, ref)
         except NotFound:
             return HTMLResponse("<p>没有找到这一条。</p>", status_code=404)
-        return TEMPLATES.TemplateResponse(request, "provision.html", {"p": p})
+        return templates.TemplateResponse(request, "provision.html", {"p": p})
 
     # --- my records and admin -----------------------------------------------------------------------------------
 

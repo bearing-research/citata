@@ -14,7 +14,7 @@
   {% if me %}<nav class="row" style="gap:14px;font-size:14px">{% if me.is_admin %}<a href="/admin">管理</a>{% endif %}<a href="/me">我的记录</a></nav>{% endif %}
 </header>
 {% block body %}{% endblock %}
-<footer>收录的是公开的法律法规和执业准则文本。回答供参考，结论请以条文原文为准。请勿输入客户名称或案件细节。</footer>
+<footer>{{ site.footer }} {{ site.warning }}</footer>
 </div>
 <script src="/static/app.js"></script>
 </body>

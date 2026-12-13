@@ -29,8 +29,10 @@ services:
       CITATA_DSN: postgresql://citata:${PGPASSWORD}@db/citata
       TRIAL_DSN: postgresql://citata:${PGPASSWORD}@db/trial
       CITATA_OBJECTS: /objects
+      TRIAL_SITE: /etc/citata-trial/site.toml
     volumes:
       - objects:/objects
+      - ./site.toml:/etc/citata-trial/site.toml:ro  # the prompt and wording: copy site.example.toml
 
   caddy:
     image: caddy:2

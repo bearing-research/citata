@@ -5,7 +5,9 @@ and a DNS A record for the host name you put in `TRIAL_DOMAIN` pointing at it. C
 
 1. Check out the citata repository.
 2. `cp trial/deploy/.env.example trial/deploy/.env` and fill it in: a database password, the host name, the
-   model's name, OpenAI-compatible base URL and API key. Never commit `.env`.
+   model's name, OpenAI-compatible base URL and API key. Never commit `.env`. Then
+   `cp trial/deploy/site.example.toml trial/deploy/site.toml` and write the model's system prompt and the pages'
+   wording (example questions, placeholders, footer) for your testers; git ignores `site.toml` too.
 3. Start the database and build the app:
    ```
    cd trial/deploy

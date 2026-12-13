@@ -60,7 +60,7 @@
         <label class="quiet" for="c{{ a.answer_id }}">正确答案应该是…（选填）</label>
         <textarea id="c{{ a.answer_id }}" name="correction" rows="2" maxlength="2000">{{ a.correction or '' }}</textarea>
         <label class="quiet" for="w{{ a.answer_id }}">我知道依据在（选填）</label>
-        <input id="w{{ a.answer_id }}" name="where" type="text" maxlength="200" placeholder="例：会计法第二十三条">
+        <input id="w{{ a.answer_id }}" name="where" type="text" maxlength="200" placeholder="{{ site.where_placeholder }}">
         <button class="primary">提交评价</button>
       </form>
     {% endif %}
@@ -109,7 +109,7 @@
     {% endfor %}
     <form method="post" action="/q/{{ q.question_id }}/miss" class="row">
       <label for="where" class="sr">我知道答案在</label>
-      <input id="where" name="text" type="text" required maxlength="200" placeholder="例：会计法第二十三条">
+      <input id="where" name="text" type="text" required maxlength="200" placeholder="{{ site.where_placeholder }}">
       <button class="secondary">记下</button>
     </form>
   </section>

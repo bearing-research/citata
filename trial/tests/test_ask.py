@@ -3,10 +3,14 @@
 import json
 import time
 from collections.abc import Callable
+from dataclasses import replace
+from pathlib import Path
 
 import pytest
 from pydantic_ai.messages import ModelMessage, ModelResponse, ToolCallPart, ToolReturnPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
+
+from citata_trial.config import ConfigError, Site, load_site
 
 DAM4 = "DAM@2024-01-01#第四条"
 QUOTE = "经办人员应当将档案移交档案管理人员"
@@ -212,3 +216,44 @@ def test_a_refused_read_shows_in_the_steps(signed_in):
     c = signed_in(FunctionModel(fn, model_name="scripted"))
     page = wait(c, ask(c))
     assert "读取：DAM@2024-01-01#第九十九条（没有这一条）" in page
+
+
+def test_the_deployments_prompt_and_wording_are_used(settings, signed_in, tmp_path):
+    (tmp_path / "site.toml").write_text(
+        'instructions = "只按条文回答。测试提示词。"\nstarters = ["档案多久要移交？"]\nfooter = "测试页脚"\n',
+        encoding="utf-8",
+    )
+    site = load_site(tmp_path / "site.toml")
+    assert site.ask_label == Site().ask_label  # keys left out keep their defaults
+    seen: list[str | None] = []
+    base = script()
+
+    def fn(messages, info):
+        seen.append(info.instructions)
+        return base(messages, info)
+
+    c = signed_in(FunctionModel(fn, model_name="scripted"), settings=replace(settings, site=site))
+    home = c.get("/?mode=ask").text
+    assert "档案多久要移交？" in home and "测试页脚" in home
+    wait(c, ask(c))
+    assert seen and all(i == "只按条文回答。测试提示词。" for i in seen)
+
+
+@pytest.mark.parametrize(
+    ("text", "error"),
+    [
+        ('prompt = "x"\n', "unknown keys"),
+        ("starters = 3\n", "list of strings"),
+        ('instructions = "  "\n', "empty"),
+        ("instructions = \n", "cannot read"),
+    ],
+)
+def test_a_bad_site_file_is_refused(tmp_path, text, error):
+    (tmp_path / "site.toml").write_text(text, encoding="utf-8")
+    with pytest.raises(ConfigError, match=error):
+        load_site(tmp_path / "site.toml")
+
+
+def test_the_example_site_file_is_the_default():
+    example = Path(__file__).resolve().parents[1] / "deploy" / "site.example.toml"
+    assert load_site(example) == Site()

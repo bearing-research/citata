@@ -106,13 +106,17 @@ def trial_conn(settings) -> Iterator[psycopg.Connection]:
 
 @pytest.fixture
 def signed_in(settings, trial_conn) -> Iterator[Callable[..., TestClient]]:
-    """signed_in(model=None, name='张三', admin=False): a TestClient signed in as a new tester. Closed at the end."""
+    """signed_in(model=None, name='张三', admin=False, settings=None): a TestClient signed in as a new tester (on other
+    settings if given). Closed at the end."""
     clients: list[TestClient] = []
+    base = settings
 
-    def make(model: Model | None = None, name: str = "张三", admin: bool = False) -> TestClient:
+    def make(
+        model: Model | None = None, name: str = "张三", admin: bool = False, settings: Settings | None = None
+    ) -> TestClient:
         t = auth.add_tester(trial_conn, name, admin)
         code = auth.invite(trial_conn, t["tester_id"])
-        client = TestClient(create_app(settings, model))
+        client = TestClient(create_app(settings or base, model))
         client.__enter__()
         clients.append(client)
         r = client.post(f"/invite/{code}", follow_redirects=False)

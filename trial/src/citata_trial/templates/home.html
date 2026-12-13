@@ -8,21 +8,23 @@
   {% if request.query_params.get('done') %}<p class="note">已保存，谢谢！可以接着问下一题。</p>{% endif %}
   <form method="post" action="{{ '/ask' if mode == 'ask' else '/search' }}" style="display:flex;flex-direction:column;gap:12px">
     {% if mode == 'ask' %}
-      <label class="big" for="text">您在审计中会怎么问这个问题？</label>
+      <label class="big" for="text">{{ site.ask_label }}</label>
       <textarea id="text" name="text" rows="4" required maxlength="2000">{{ q }}</textarea>
     {% else %}
       <label class="big" for="question">您想找什么问题的依据？</label>
-      <textarea id="question" name="question" rows="3" maxlength="2000" placeholder="例：客户的应收账款余额很大，可以不发函证吗？">{{ q }}</textarea>
+      <textarea id="question" name="question" rows="3" maxlength="2000" placeholder="{{ site.question_placeholder }}">{{ q }}</textarea>
       <label for="text" class="quiet">搜索词（两三个关键词效果最好）</label>
-      <input id="text" name="text" type="search" required maxlength="2000" placeholder="例：应收账款 函证">
+      <input id="text" name="text" type="search" required maxlength="2000" placeholder="{{ site.search_placeholder }}">
     {% endif %}
-    <p class="warn">请勿输入客户名称或案件细节。{% if mode == 'ask' %}问题会交给外部模型处理。{% endif %}</p>
+    <p class="warn">{{ site.warning }}{% if mode == 'ask' %}问题会交给外部模型处理。{% endif %}</p>
     <button class="primary">{{ '提问' if mode == 'ask' else '搜索' }}</button>
     {% if mode == 'ask' %}<p class="quiet" style="text-align:center;margin:0">今日还可提问 {{ left }} 次 · 搜条文不限次数</p>{% endif %}
   </form>
+  {% if starters %}
   <section style="display:flex;flex-direction:column;gap:8px;margin-top:8px">
     <h2 class="quiet" style="margin:0;font-size:15px;font-weight:500">没想好问什么？试试这些</h2>
     {% for s in starters %}<a class="starter" href="/?{{ {'mode': mode, 'q': s}|urlencode }}">{{ s }}</a>{% endfor %}
   </section>
+  {% endif %}
 </main>
 {% endblock %}

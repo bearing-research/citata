@@ -22,6 +22,9 @@ The service still calls no model when it is queried: the model sits in this app,
 - No working data. Testers are told on every page not to type client names or case details; questions go to an
   external model.
 - No secrets in the repository. Settings and keys live in `.env` (ignored by git).
+- No deployment's wording in the repository. The model's system prompt, the example questions and the pages'
+  placeholders and footer come from a TOML file named by `TRIAL_SITE` (`deploy/site.example.toml`; keys left out
+  keep neutral defaults), kept with the deployment.
 - Sign-in is by one-time invite links (`citata-trial add-tester NAME`); sessions last 30 days. Only hashes of
   invite codes and session tokens are stored.
 
@@ -30,7 +33,7 @@ The service still calls no model when it is queried: the model sits in this app,
 | Path | Contents |
 |---|---|
 | `src/citata_trial/web.py` | FastAPI app: pages, judging, admin, export; 问答 runs as a task in the process and the page polls it |
-| `src/citata_trial/agent.py` | The agent: instructions (Chinese), output (`Reply`: text and citations), citata's MCP server per answer, quote checks |
+| `src/citata_trial/agent.py` | The agent: instructions from `TRIAL_SITE` (`config.Site`), output (`Reply`: text and citations), citata's MCP server per answer, quote checks |
 | `src/citata_trial/kb.py` | citata's `Service`, as the tester (citata's access log shows the tester's code) |
 | `src/citata_trial/store.py` | Questions, searches, answers, judgements, misses; every write checks the question is the tester's |
 | `src/citata_trial/auth.py` | Testers, invite links, sessions |
@@ -56,6 +59,7 @@ Run locally against a citata database:
 ```
 export CITATA_DSN=postgresql://.../citata TRIAL_DSN=postgresql://.../trial TRIAL_SECURE_COOKIES=0
 export TRIAL_MODEL=... TRIAL_MODEL_BASE_URL=... TRIAL_MODEL_API_KEY=...
+export TRIAL_SITE=path/to/site.toml   # optional: the prompt and wording
 uv run --package citata-trial citata-trial init
 uv run --package citata-trial citata-trial add-tester 管理员 --admin   # prints an invite link
 uv run --package citata-trial citata-trial serve
