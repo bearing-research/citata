@@ -7,12 +7,27 @@ from typing import Any
 
 import psycopg
 from psycopg.rows import dict_row
+from psycopg_pool import ConnectionPool
 
 SCHEMA = Path(__file__).resolve().parent / "schema.sql"
 
 
 def connect(dsn: str) -> psycopg.Connection[Any]:
     return psycopg.connect(dsn, row_factory=dict_row, autocommit=True)  # ty: ignore[invalid-argument-type]
+
+
+def pool(dsn: str, max_size: int, name: str) -> ConnectionPool:
+    """A pool of connections like connect()'s, not yet open (open it where the app starts, close it where it stops).
+    A connection is checked before it is lent, so one the server dropped is replaced, not handed out."""
+    return ConnectionPool(
+        dsn,
+        min_size=1,
+        max_size=max_size,
+        kwargs={"row_factory": dict_row, "autocommit": True},
+        check=ConnectionPool.check_connection,
+        open=False,
+        name=name,
+    )
 
 
 def install(conn: psycopg.Connection[Any]) -> None:

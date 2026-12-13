@@ -7,19 +7,21 @@ import datetime as dt
 from collections.abc import Generator
 from contextlib import contextmanager
 
-from citata.db import connect
 from citata.service import NotFound, Service, Session
+from psycopg_pool import ConnectionPool
 
 __all__ = ["KB", "NotFound"]
 
 
 class KB:
-    def __init__(self, dsn: str):
-        self.dsn = dsn
+    """citata's Service over a pool of connections to its database (the app opens and closes the pool)."""
+
+    def __init__(self, pool: ConnectionPool):
+        self.pool = pool
 
     @contextmanager
     def service(self, person: str, as_of: dt.date) -> Generator[Service]:
-        with connect(self.dsn) as conn:
+        with self.pool.connection() as conn:
             yield Service(conn, Session(person=person, as_of=as_of))
 
     def search(self, person: str, as_of: dt.date, query: str, limit: int = 10) -> dict:

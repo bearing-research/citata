@@ -25,9 +25,8 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic_ai.models import Model
 
-from citata_trial import agent, auth, export, i18n, store
+from citata_trial import agent, auth, db, export, i18n, store
 from citata_trial.config import TZ, Settings, from_env
-from citata_trial.db import connect
 from citata_trial.kb import KB, NotFound
 
 log = logging.getLogger("citata_trial")
@@ -71,7 +70,12 @@ LINK_COOKIE = "trial_link"  # a new invite code, on its way from the POST that m
 def create_app(settings: Settings | None = None, model: Model | None = None) -> FastAPI:
     """The app. Tests pass settings and a scripted model; in production both come from the environment."""
     s = settings or from_env()
-    kb = KB(s.kb_dsn)
+    trial_pool = db.pool(s.trial_dsn, s.db_pool, "trial")
+    kb = KB(db.pool(s.kb_dsn, s.db_pool, "citata"))
+    # answers running at once, all testers together: each holds a tool server process and model calls, so the
+    # rest wait here (status "running", shown as queued) rather than overload the machine or the model's limits
+    slots = asyncio.Semaphore(s.max_running)
+    queued: set[int] = set()  # answers waiting for a slot
     templates = Jinja2Templates(directory=HERE / "templates")
     chosen: dict[str, Any] = {"lang": None, "at": 0.0}
 
@@ -112,14 +116,20 @@ def create_app(settings: Settings | None = None, model: Model | None = None) -> 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         loop[:] = [asyncio.get_running_loop()]
-        with connect(s.trial_dsn) as conn:
-            n = store.fail_stale(conn)
-            if n:
-                log.warning("marked %d unfinished answers as failed", n)
-        yield
-        for t in tasks:
-            t.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
+        trial_pool.open()
+        kb.pool.open()
+        try:
+            with trial_pool.connection() as conn:
+                n = store.fail_stale(conn)
+                if n:
+                    log.warning("marked %d unfinished answers as failed", n)
+            yield
+            for t in tasks:
+                t.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+        finally:
+            trial_pool.close()
+            kb.pool.close()
 
     app = FastAPI(title="citata trial", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
     app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
@@ -155,7 +165,7 @@ def create_app(settings: Settings | None = None, model: Model | None = None) -> 
         return JSONResponse({"error": str(exc)}, status_code=404)
 
     def get_conn() -> Iterator[Any]:
-        with connect(s.trial_dsn) as conn:
+        with trial_pool.connection() as conn:
             yield conn
 
     Conn = Annotated[Any, Depends(get_conn)]
@@ -238,7 +248,7 @@ def create_app(settings: Settings | None = None, model: Model | None = None) -> 
 
     async def run_answer(question: dict, answer_id: int, person: str, prompt: str, history: list | None) -> None:
         def write(fn, *a):
-            with connect(s.trial_dsn) as c:
+            with trial_pool.connection() as c:
                 return fn(c, *a)
 
         async def on_step(step: dict) -> None:
@@ -261,18 +271,26 @@ def create_app(settings: Settings | None = None, model: Model | None = None) -> 
 
         try:
             instructions = await asyncio.to_thread(lambda: s.site.get("instructions", lang()))  # lang() may query
-            out = await agent.run(
-                s,
-                get_model(),
-                kb,
-                person,
-                question["as_of"],
-                prompt,
-                history,
-                on_step,
-                instructions,
-                on_usage,
-            )
+            queued.add(answer_id)
+            try:
+                await slots.acquire()
+            finally:
+                queued.discard(answer_id)
+            try:
+                out = await agent.run(
+                    s,
+                    get_model(),
+                    kb,
+                    person,
+                    question["as_of"],
+                    prompt,
+                    history,
+                    on_step,
+                    instructions,
+                    on_usage,
+                )
+            finally:
+                slots.release()
         except asyncio.CancelledError:
             await asyncio.to_thread(write, store.fail_answer, answer_id, "cancelled")
             raise
@@ -331,7 +349,7 @@ def create_app(settings: Settings | None = None, model: Model | None = None) -> 
 
     @app.get("/a/{answer_id}/status")
     def answer_status(answer_id: int, t: Tester, conn: Conn):
-        return store.answer_status(conn, answer_id, t["tester_id"])
+        return store.answer_status(conn, answer_id, t["tester_id"]) | {"queued": answer_id in queued}
 
     # --- 搜条文 ---------------------------------------------------------------------------------------------------
 
@@ -383,6 +401,7 @@ def create_app(settings: Settings | None = None, model: Model | None = None) -> 
             outcomes=store.OUTCOMES,
             left=max(0, s.daily_limit - store.asked_today(conn, t["tester_id"])),
             rate_id=rate,
+            queued=queued,
         )
 
     @app.post("/judge")

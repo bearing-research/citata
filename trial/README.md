@@ -23,6 +23,10 @@ The pages are in Chinese when every corpus testers can read is Chinese, and in E
   the search-eval scorer, plus `judgments.tsv`, `misses.tsv` and `answers.tsv`. Testers appear by code (`t01`),
   never by name. A person reviews conflicts before anything becomes gold.
 
+One process serves everything. Answers run as tasks inside it, at most `TRIAL_MAX_RUNNING` at once (default 4),
+each with its own `citata mcp` subprocess; the rest wait their turn and say so. Database connections come from a pool
+per database (`TRIAL_DB_POOL`, default 10).
+
 The service still calls no model when it is queried: the model sits in this app, a client of citata like any agent.
 
 ## Rules

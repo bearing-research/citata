@@ -99,6 +99,9 @@ class Settings:
     # (genai-prices), which knows the large providers' models but not every model at every provider
     model_price: tuple[Decimal, Decimal] | None = None
     daily_limit: int = 30  # 问答 questions per tester per day
+    max_running: int = 4  # answers running at once, all testers together; the rest wait their turn
+    db_pool: int = 10  # connections per database (trial, citata) the app keeps; each running answer's tool server
+    # opens one more of its own to citata
     citata_cmd: str = "citata"  # the citata command, which runs the MCP server
     secure_cookies: bool = True  # False only for local development over http
     base_url: str = "http://localhost:8000"  # where invite links point
@@ -108,6 +111,13 @@ class Settings:
     @property
     def day(self) -> dt.date:
         return self.as_of or _today()
+
+
+def _positive(name: str, value: str) -> int:
+    n = int(value)
+    if n < 1:
+        raise ValueError(f"{name} must be at least 1: {value!r}")
+    return n
 
 
 def _price(value: str) -> tuple[Decimal, Decimal] | None:
@@ -137,6 +147,8 @@ def from_env() -> Settings:
             forced_tool_choice=e.get("TRIAL_MODEL_FORCED_TOOL_CHOICE", "1").lower() not in ("0", "false", "no"),
             model_price=_price(e.get("TRIAL_MODEL_PRICE", "")),
             daily_limit=int(e.get("TRIAL_DAILY_LIMIT", "30")),
+            max_running=_positive("TRIAL_MAX_RUNNING", e.get("TRIAL_MAX_RUNNING", "4")),
+            db_pool=_positive("TRIAL_DB_POOL", e.get("TRIAL_DB_POOL", "10")),
             citata_cmd=e.get("TRIAL_CITATA_CMD", "citata"),
             secure_cookies=e.get("TRIAL_SECURE_COOKIES", "1").lower() not in ("0", "false", "no"),
             base_url=e.get("TRIAL_BASE_URL", "http://localhost:8000").rstrip("/"),

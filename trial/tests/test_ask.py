@@ -1,5 +1,6 @@
 """问答 end to end: a scripted model drives citata's real MCP server (a subprocess) and the app checks quotes."""
 
+import asyncio
 import datetime as dt
 import json
 import re
@@ -496,3 +497,34 @@ def test_a_provision_read_as_context_counts_as_read():
     )
     other = ToolReturnPart("kb_search", {"citation": "A@2024-01-01#第六条"}, tool_call_id="2")
     assert agent.read_citations([ModelRequest(parts=[ret, other])]) == {"A@2024-01-01#第四条", "A@2024-01-01#第五条"}
+
+
+def test_answers_beyond_the_cap_wait_their_turn(settings, signed_in):
+    gate = {"open": False}
+    base = script()
+
+    async def slow(messages, info):
+        while not gate["open"]:
+            await asyncio.sleep(0.05)
+        return base(messages, info)
+
+    c = signed_in(FunctionModel(slow, model_name="scripted"), settings=replace(settings, max_running=1))
+    q1, q2 = ask(c), ask(c, "另一个问题")
+    time.sleep(0.5)
+    first, second = (c.get(f"/q/{q}").text for q in (q1, q2))
+    assert "正在查找条文" in first and "前面还有别人的问题在回答" in second
+    aid = int(re.search(r'data-poll="(\d+)"', second).group(1))
+    assert c.get(f"/a/{aid}/status").json()["queued"] is True
+    gate["open"] = True
+    for q in (q1, q2):
+        assert "原文核对一致" in wait(c, q)
+
+
+def test_pool_and_cap_settings(monkeypatch):
+    monkeypatch.setenv("TRIAL_MAX_RUNNING", "2")
+    monkeypatch.setenv("TRIAL_DB_POOL", "3")
+    s = config.from_env()
+    assert (s.max_running, s.db_pool) == (2, 3)
+    monkeypatch.setenv("TRIAL_MAX_RUNNING", "0")
+    with pytest.raises(ConfigError):
+        config.from_env()

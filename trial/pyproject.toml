@@ -7,7 +7,7 @@ dependencies = [
     "citata",
     "fastapi>=0.120",
     "jinja2>=3.1",
-    "psycopg[binary]>=3.2",
+    "psycopg[binary,pool]>=3.2",
     "pydantic-ai-slim[mcp,openai]>=2.81",
     "python-multipart>=0.0.20",
     "typer>=0.29",

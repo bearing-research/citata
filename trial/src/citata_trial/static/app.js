@@ -57,6 +57,7 @@ if (poll) {
     wait = 1500;
     const a = await r.json();
     base = a.elapsed; since = Date.now(); usage = a.usage; show();
+    poll.querySelector(".state").textContent = a.queued ? M.queued : M.running;
     list.replaceChildren(...a.steps.map((s) => {
       const li = document.createElement("li");
       const n = (s.hits || []).length;
