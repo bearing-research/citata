@@ -457,7 +457,8 @@ dependencies = [
     { name = "citata" },
     { name = "fastapi" },
     { name = "jinja2" },
-    { name = "psycopg", extra = ["binary", "pool"] },
+    { name = "psycopg", extra = ["binary"] },
+    { name = "psycopg-pool" },
     { name = "pydantic-ai-slim", extra = ["mcp", "openai"] },
     { name = "python-multipart" },
     { name = "typer" },
@@ -469,7 +470,8 @@ requires-dist = [
     { name = "citata", editable = "." },
     { name = "fastapi", specifier = ">=0.120" },
     { name = "jinja2", specifier = ">=3.1" },
-    { name = "psycopg", extras = ["binary", "pool"], specifier = ">=3.2" },
+    { name = "psycopg", extras = ["binary"], specifier = ">=3.2" },
+    { name = "psycopg-pool", specifier = ">=3.2" },
     { name = "pydantic-ai-slim", extras = ["mcp", "openai"], specifier = ">=2.81" },
     { name = "python-multipart", specifier = ">=0.0.20" },
     { name = "typer", specifier = ">=0.29" },
@@ -1447,9 +1449,6 @@ wheels = [
 [package.optional-dependencies]
 binary = [
     { name = "psycopg-binary", marker = "implementation_name != 'pypy'" },
-]
-pool = [
-    { name = "psycopg-pool" },
 ]
 
 [[package]]

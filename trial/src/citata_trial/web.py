@@ -11,7 +11,7 @@ import logging
 import time
 import zipfile
 from collections.abc import Iterator
-from contextlib import asynccontextmanager
+from contextlib import ExitStack, asynccontextmanager
 from contextvars import ContextVar
 from decimal import Decimal
 from pathlib import Path
@@ -70,7 +70,10 @@ LINK_COOKIE = "trial_link"  # a new invite code, on its way from the POST that m
 def create_app(settings: Settings | None = None, model: Model | None = None) -> FastAPI:
     """The app. Tests pass settings and a scripted model; in production both come from the environment."""
     s = settings or from_env()
-    trial_pool = db.pool(s.trial_dsn, s.db_pool, "trial")
+    trial_pool = db.pool(s.trial_dsn, s.db_pool, "trial")  # pages and polls
+    # running answers write their steps through a pool of their own, one connection per slot, so busy pages can
+    # never make an answer wait for a connection (and fail)
+    answer_pool = db.pool(s.trial_dsn, s.max_running, "trial-answers")
     kb = KB(db.pool(s.kb_dsn, s.db_pool, "citata"))
     # answers running at once, all testers together: each holds a tool server process and model calls, so the
     # rest wait here (status "running", shown as queued) rather than overload the machine or the model's limits
@@ -116,9 +119,10 @@ def create_app(settings: Settings | None = None, model: Model | None = None) -> 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         loop[:] = [asyncio.get_running_loop()]
-        trial_pool.open()
-        kb.pool.open()
-        try:
+        with ExitStack() as pools:
+            for p in (trial_pool, answer_pool, kb.pool):
+                p.open()
+                pools.callback(p.close)  # closed last, after the answers below are marked
             with trial_pool.connection() as conn:
                 n = store.fail_stale(conn)
                 if n:
@@ -127,9 +131,6 @@ def create_app(settings: Settings | None = None, model: Model | None = None) -> 
             for t in tasks:
                 t.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
-        finally:
-            trial_pool.close()
-            kb.pool.close()
 
     app = FastAPI(title="citata trial", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
     app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
@@ -248,7 +249,7 @@ def create_app(settings: Settings | None = None, model: Model | None = None) -> 
 
     async def run_answer(question: dict, answer_id: int, person: str, prompt: str, history: list | None) -> None:
         def write(fn, *a):
-            with trial_pool.connection() as c:
+            with answer_pool.connection() as c:
                 return fn(c, *a)
 
         async def on_step(step: dict) -> None:
@@ -277,6 +278,7 @@ def create_app(settings: Settings | None = None, model: Model | None = None) -> 
             finally:
                 queued.discard(answer_id)
             try:
+                await asyncio.to_thread(write, store.start_answer, answer_id)
                 out = await agent.run(
                     s,
                     get_model(),

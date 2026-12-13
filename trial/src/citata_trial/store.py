@@ -95,9 +95,11 @@ def new_answer_within(conn, tester_id: int, question_id: int, prompt: str, model
 
 
 def answers(conn, question_id: int) -> list[dict]:
-    """The question's answers, oldest first, each with elapsed: seconds from start to finish (to now while running)."""
+    """The question's answers, oldest first, each with elapsed: seconds from its turn (or, while it waits for one, from
+    when it was asked) to its finish (to now while running)."""
     return conn.execute(
-        """SELECT *, extract(epoch FROM coalesce(finished_at, now()) - created_at)::float AS elapsed
+        """SELECT *, extract(epoch FROM coalesce(finished_at, now()) - coalesce(started_at, created_at))::float
+                     AS elapsed
              FROM trial.answer WHERE question_id = %s ORDER BY answer_id""",
         (question_id,),
     ).fetchall()
@@ -106,7 +108,8 @@ def answers(conn, question_id: int) -> list[dict]:
 def answer_status(conn, answer_id: int, tester_id: int) -> dict:
     row = conn.execute(
         """SELECT a.answer_id, a.status, a.steps, a.usage,
-                  extract(epoch FROM coalesce(a.finished_at, now()) - a.created_at)::float AS elapsed
+                  extract(epoch FROM coalesce(a.finished_at, now()) - coalesce(a.started_at, a.created_at))::float
+                    AS elapsed
              FROM trial.answer a JOIN trial.question q USING (question_id)
             WHERE a.answer_id = %s AND q.tester_id = %s""",
         (answer_id, tester_id),
@@ -118,6 +121,11 @@ def answer_status(conn, answer_id: int, tester_id: int) -> dict:
 
 def add_step(conn, answer_id: int, step: dict) -> None:
     conn.execute("UPDATE trial.answer SET steps = steps || %s WHERE answer_id = %s", (Jsonb([step]), answer_id))
+
+
+def start_answer(conn, answer_id: int) -> None:
+    """The answer has its turn: its time counts from now."""
+    conn.execute("UPDATE trial.answer SET started_at = now() WHERE answer_id = %s", (answer_id,))
 
 
 def set_usage(conn, answer_id: int, usage: dict) -> None:

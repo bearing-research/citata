@@ -105,7 +105,9 @@ def export(conn) -> dict[str, str]:
             a["rating"] or "",
             _flat(a["correction"]),
             _flat(next(q["comment"] for q in qs if q["question_id"] == a["question_id"])),
-            f"{(a['finished_at'] - a['created_at']).total_seconds():.1f}" if a["finished_at"] else "",
+            f"{(a['finished_at'] - (a['started_at'] or a['created_at'])).total_seconds():.1f}"
+            if a["finished_at"]
+            else "",
             *[(a["usage"] or {}).get(k, "") for k in ("requests", "input_tokens", "output_tokens", "cost")],
         ]
         for a in answers

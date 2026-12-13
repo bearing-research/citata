@@ -16,6 +16,9 @@ def connect(dsn: str) -> psycopg.Connection[Any]:
     return psycopg.connect(dsn, row_factory=dict_row, autocommit=True)  # ty: ignore[invalid-argument-type]
 
 
+POOL_TIMEOUT = 10.0  # seconds to wait for a connection: a database that is down fails a request soon, not after 30
+
+
 def pool(dsn: str, max_size: int, name: str) -> ConnectionPool:
     """A pool of connections like connect()'s, not yet open (open it where the app starts, close it where it stops).
     A connection is checked before it is lent, so one the server dropped is replaced, not handed out."""
@@ -23,6 +26,7 @@ def pool(dsn: str, max_size: int, name: str) -> ConnectionPool:
         dsn,
         min_size=1,
         max_size=max_size,
+        timeout=POOL_TIMEOUT,
         kwargs={"row_factory": dict_row, "autocommit": True},
         check=ConnectionPool.check_connection,
         open=False,

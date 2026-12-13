@@ -499,7 +499,7 @@ def test_a_provision_read_as_context_counts_as_read():
     assert agent.read_citations([ModelRequest(parts=[ret, other])]) == {"A@2024-01-01#第四条", "A@2024-01-01#第五条"}
 
 
-def test_answers_beyond_the_cap_wait_their_turn(settings, signed_in):
+def test_answers_beyond_the_cap_wait_their_turn(settings, signed_in, trial_conn):
     gate = {"open": False}
     base = script()
 
@@ -510,14 +510,21 @@ def test_answers_beyond_the_cap_wait_their_turn(settings, signed_in):
 
     c = signed_in(FunctionModel(slow, model_name="scripted"), settings=replace(settings, max_running=1))
     q1, q2 = ask(c), ask(c, "另一个问题")
-    time.sleep(0.5)
+    aid = int(re.search(r'data-poll="(\d+)"', c.get(f"/q/{q2}").text).group(1))
+    end = time.monotonic() + 30
+    while not c.get(f"/a/{aid}/status").json()["queued"]:  # the second has reached the queue
+        assert time.monotonic() < end, "the second answer never queued"
+        time.sleep(0.1)
     first, second = (c.get(f"/q/{q}").text for q in (q1, q2))
     assert "正在查找条文" in first and "前面还有别人的问题在回答" in second
-    aid = int(re.search(r'data-poll="(\d+)"', second).group(1))
-    assert c.get(f"/a/{aid}/status").json()["queued"] is True
     gate["open"] = True
     for q in (q1, q2):
         assert "原文核对一致" in wait(c, q)
+    # the second answer's time counts from its turn, not from when it was asked
+    row = trial_conn.execute(
+        "SELECT started_at > created_at AS waited FROM trial.answer WHERE answer_id = %s", (aid,)
+    ).fetchone()
+    assert row["waited"]
 
 
 def test_pool_and_cap_settings(monkeypatch):
