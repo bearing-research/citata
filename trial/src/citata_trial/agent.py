@@ -45,7 +45,7 @@ ENV_PASSED = (
     "PGSSLROOTCERT",
 )
 MIN_QUOTE = 4  # characters, white space aside: a shorter "quotation" is found anywhere and proves nothing
-TOOLS = ("kb_search", "kb_get", "kb_versions", "kb_related")
+TOOLS = ("kb_search", "kb_expand", "kb_get", "kb_versions", "kb_related")  # the calls shown as steps
 MAX_REQUESTS = 12  # model calls per answer; a bound on cost and on loops
 
 
@@ -98,7 +98,7 @@ async def run(
     on_step: Callable[[dict], Awaitable[None]],
     instructions: str,
 ) -> dict:
-    """Answer one prompt. on_step gets each tool call as it happens ({tool, query|ref, hits?}). Returns
+    """Answer one prompt. on_step gets each tool call as it happens ({tool, query|seeds|ref, hits?, error?}). Returns
     {text, citations, messages}; each citation is checked against citata (resolves, quote_found)."""
     agent = Agent(model, output_type=Reply, instructions=instructions)
     calls: dict[str, dict] = {}
@@ -116,6 +116,10 @@ async def run(
                         step = {"tool": part.tool_name}
                         if part.tool_name == "kb_search":
                             step["query"] = str(args.get("query", ""))
+                        elif part.tool_name == "kb_expand":
+                            seeds = args.get("seeds")
+                            seeds = [seeds] if isinstance(seeds, str) else seeds  # one seed not in a list
+                            step["seeds"] = [str(x) for x in seeds] if isinstance(seeds, list) else []
                         elif "ref" in args:
                             step["ref"] = str(args["ref"])
                         calls[part.tool_call_id] = step
@@ -134,6 +138,9 @@ async def run(
                     if step["tool"] == "kb_search" and out is not None:
                         step["hits"] = [h.get("citation") for h in out.get("hits", []) if isinstance(h, dict)]
                         step["match_mode"] = out.get("match_mode")
+                    elif step["tool"] == "kb_expand" and out is not None:
+                        found = [*out.get("references", []), *out.get("hits", [])]
+                        step["hits"] = [h.get("citation") for h in found if isinstance(h, dict)]
                     await on_step(step)
         result = run_.result
     if result is None:
