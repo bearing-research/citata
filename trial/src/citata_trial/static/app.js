@@ -44,7 +44,7 @@ if (poll) {
       const li = document.createElement("li");
       const n = (s.hits || []).length;
       li.textContent = s.tool === "kb_search" ? fill(M.step_search, { q: s.query, n })
-        : s.tool === "kb_expand" ? fill(M.step_expand, { r: (s.seeds || []).join(M.sep), n })
+        : s.tool === "kb_expand" ? fill(M.step_expand, { r: (s.seeds || []).join(M.sep), n }) + (s.error ? M.step_none : "")
         : fill(M.step_read, { r: s.ref || s.tool }) + (s.error ? M.step_none : "");
       return li;
     }));
