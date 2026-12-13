@@ -25,17 +25,19 @@ and a DNS A record for the host name you put in `TRIAL_DOMAIN` pointing at it. C
      to the VM and, instead of `citata init --pg-search` in step 3:
      ```
      docker compose exec -T db pg_restore -U citata -d citata --no-owner < citata.dump
-     docker compose run --rm --user 0 -v $PWD:/in app tar -C /objects -xf /in/objects.tar
+     docker compose run --rm -v $PWD:/in app tar --no-same-owner -C /objects -xf /in/objects.tar
      docker compose run --rm app citata verify
      ```
-     `pg_restore` reports that the schema `paradedb` exists already; that is expected. `citata verify` must say the
+     The tar is unpacked as the app's own user, so the store stays writable for later loads. `pg_restore` reports
+     that the schema `paradedb` exists already; that is expected. `citata verify` must say the
      store matches the database. The dump must come from the same citata version as the image (there are no
      migrations).
 5. `docker compose up -d`, then `docker compose run --rm app citata-trial add-tester NAME --admin` prints your
    invite link. Open it on your phone; add the other testers from the 管理 page.
 
 Health: the app's `/healthz` answers 200 when both databases answer and 503 otherwise; compose checks it every
-30 s (`docker compose ps` shows it). Caddy does not serve it outside: an uptime monitor of your choice can poll
+30 s (`docker compose ps` shows it). It says only that the databases answer, not that pages work: the log shows
+`PoolTimeout` when the app runs out of connections (raise `TRIAL_DB_POOL`). Caddy does not serve it outside: an uptime monitor of your choice can poll
 `https://<TRIAL_DOMAIN>/robots.txt`. Logs: `docker compose logs app`; each container's log is kept to five files of
 10 MB.
 
@@ -61,14 +63,14 @@ docker compose up -d db
 docker compose exec db createdb -U citata trial
 docker compose exec -T db pg_restore -U citata -d citata --no-owner < backups/citata-<stamp>.dump
 docker compose exec -T db pg_restore -U citata -d trial --no-owner < backups/trial-<stamp>.dump
-docker compose run --rm --user 0 -v $PWD/backups:/backups app tar -C /objects -xf /backups/objects-<stamp>.tar
+docker compose run --rm -v $PWD/backups:/backups app tar --no-same-owner -C /objects -xf /backups/objects-<stamp>.tar
 docker compose run --rm app citata verify
 ```
 
 `pg_restore` of citata reports that the schema `paradedb` exists already; that is expected (the image makes it).
 
-Updating: `git pull`, `docker compose build app && docker compose up -d app`, then
-`docker compose run --rm app citata-trial init` (the schema file is idempotent).
+Updating: `git pull`, `docker compose build app`, `docker compose run --rm app citata-trial init` (the schema file
+is idempotent, and the new code may need what it adds), then `docker compose up -d app`.
 
 The image is built from uv's own image (Python 3.14 with uv). CI builds it and starts its commands; a deployment
 and the VM's size are not verified.

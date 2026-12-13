@@ -45,8 +45,9 @@ if (poll) {
   const list = poll.querySelector(".steps");
   const line = poll.querySelector(".meter");
   // the clock runs here between polls, from the server's elapsed time, so a wrong clock on the phone does not matter
-  let base = Number(line.dataset.elapsed) || 0, since = Date.now(), usage = null;
-  const show = () => { line.textContent = meter(base + (Date.now() - since) / 1000, usage); };
+  // (stopped while the answer waits for its turn: its time counts from its turn)
+  let base = Number(line.dataset.elapsed) || 0, since = Date.now(), usage = null, waiting = "queued" in line.dataset;
+  const show = () => { line.textContent = meter(waiting ? 0 : base + (Date.now() - since) / 1000, usage); };
   const clock = setInterval(show, 1000);
   let wait = 1500;
   const tick = async () => {
@@ -56,7 +57,7 @@ if (poll) {
     if (!r || !r.ok) { wait = Math.min(wait * 2, 15000); setTimeout(tick, wait); return; }
     wait = 1500;
     const a = await r.json();
-    base = a.elapsed; since = Date.now(); usage = a.usage; show();
+    base = a.elapsed; since = Date.now(); usage = a.usage; waiting = a.queued; show();
     poll.querySelector(".state").textContent = a.queued ? M.queued : M.running;
     list.replaceChildren(...a.steps.map((s) => {
       const li = document.createElement("li");

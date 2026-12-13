@@ -75,7 +75,8 @@ def create_app(settings: Settings | None = None, model: Model | None = None) -> 
     # running answers write their steps through a pool of their own, one connection per slot, so busy pages can
     # never make an answer wait for a connection (and fail)
     answer_pool = db.pool(s.trial_dsn, s.max_running, "trial-answers")
-    kb = KB(db.pool(s.kb_dsn, s.db_pool, "citata"))
+    kb = KB(db.pool(s.kb_dsn, s.db_pool, "citata"))  # pages and searches
+    answer_kb = KB(db.pool(s.kb_dsn, s.max_running, "citata-answers"))  # running answers' quote checks, likewise
     # answers running at once, all testers together: each holds a tool server process and model calls, so the
     # rest wait here (status "running", shown as queued) rather than overload the machine or the model's limits
     slots = asyncio.Semaphore(s.max_running)
@@ -123,7 +124,7 @@ def create_app(settings: Settings | None = None, model: Model | None = None) -> 
     async def lifespan(app: FastAPI):
         loop[:] = [asyncio.get_running_loop()]
         with ExitStack() as pools:
-            for p in (trial_pool, answer_pool, kb.pool):
+            for p in (trial_pool, answer_pool, kb.pool, answer_kb.pool):
                 p.open()
                 pools.callback(p.close)  # closed last, after the answers below are marked
             with trial_pool.connection() as conn:
@@ -274,6 +275,23 @@ def create_app(settings: Settings | None = None, model: Model | None = None) -> 
 
     # --- 问答 -----------------------------------------------------------------------------------------------------
 
+    async def take_slot() -> bool:
+        """Wait for a slot to run an answer: True once one is taken, False if the app starts stopping first."""
+        got = asyncio.ensure_future(slots.acquire())
+        stop = asyncio.ensure_future(closing.wait())
+        try:
+            await asyncio.wait({got, stop}, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            stop.cancel()
+            if not got.done():
+                got.cancel()
+        if got.cancelled():
+            return False
+        if closing.is_set():  # both happened: give the slot back
+            slots.release()
+            return False
+        return True
+
     async def run_answer(question: dict, answer_id: int, person: str, prompt: str, history: list | None) -> None:
         def write(fn, *a):
             with answer_pool.connection() as c:
@@ -301,11 +319,10 @@ def create_app(settings: Settings | None = None, model: Model | None = None) -> 
             instructions = await asyncio.to_thread(lambda: s.site.get("instructions", lang()))  # lang() may query
             queued.add(answer_id)
             try:
-                await slots.acquire()
+                started = await take_slot()
             finally:
                 queued.discard(answer_id)
-            if closing.is_set():  # the app is stopping: this one never started
-                slots.release()
+            if not started:  # the app is stopping: this one never started
                 await asyncio.to_thread(write, store.fail_answer, answer_id, "app restarted")
                 return
             try:
@@ -313,7 +330,7 @@ def create_app(settings: Settings | None = None, model: Model | None = None) -> 
                 out = await agent.run(
                     s,
                     get_model(),
-                    kb,
+                    answer_kb,
                     person,
                     question["as_of"],
                     prompt,

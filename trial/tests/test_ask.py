@@ -518,6 +518,7 @@ def test_answers_beyond_the_cap_wait_their_turn(settings, signed_in, trial_conn)
         time.sleep(0.1)
     first, second = (c.get(f"/q/{q}").text for q in (q1, q2))
     assert "正在查找条文" in first and "前面还有别人的问题在回答" in second
+    assert "data-queued" in second and c.get(f"/a/{aid}/status").json()["elapsed"] == 0  # no clock while it waits
     gate["open"] = True
     for q in (q1, q2):
         assert "原文核对一致" in wait(c, q)
@@ -564,7 +565,7 @@ def test_stopping_the_app_lets_running_answers_finish(settings, signed_in, trial
     timer = threading.Timer(1.0, lambda: gate.update(open=True))
     timer.start()
     try:
-        c.__exit__(None, None, None)  # the app stops while q1 runs and q2 waits (the fixture's exit then does nothing)
+        c.__exit__(None, None, None)  # the app stops while q1 runs and q2 waits (the fixture then leaves it closed)
     finally:
         timer.cancel()
         timer.join()
@@ -574,5 +575,5 @@ def test_stopping_the_app_lets_running_answers_finish(settings, signed_in, trial
         (q1, q2),
     ).fetchall()
     assert rows[0]["status"] == ("done" if finished else "failed")
-    # the waiting one never starts: refused once a slot frees, or cancelled with the rest when the grace runs out
-    assert rows[1]["status"] == "failed" and rows[1]["error"] == ("app restarted" if finished else "cancelled")
+    # the waiting one never starts: it is refused as soon as the app starts stopping, not when a slot frees
+    assert rows[1]["status"] == "failed" and rows[1]["error"] == "app restarted"

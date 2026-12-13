@@ -25,8 +25,9 @@ The pages are in Chinese when every corpus testers can read is Chinese, and in E
 
 One process serves everything. Answers run as tasks inside it, at most `TRIAL_MAX_RUNNING` at once (default 4),
 each with its own `citata mcp` subprocess; the rest wait their turn and say so. Database connections come from a pool
-per database (`TRIAL_DB_POOL`, default 10). A stopping app gives running answers `TRIAL_SHUTDOWN_GRACE` seconds
-(default 60) to finish and starts no waiting ones.
+per database (`TRIAL_DB_POOL`, default 20), and running answers have pools of their own, one connection per answer.
+A stopping app gives running answers `TRIAL_SHUTDOWN_GRACE` seconds (default 60) to finish and starts no waiting
+ones.
 
 The service still calls no model when it is queried: the model sits in this app, a client of citata like any agent.
 
