@@ -10,7 +10,7 @@ from collections import defaultdict
 
 from citata_trial.config import TZ
 
-FILES = ("questions.tsv", "gold.tsv", "judgments.tsv", "misses.tsv", "answers.tsv")
+FILES = ("questions.tsv", "gold.tsv", "judgments.tsv", "misses.tsv", "answers.tsv", "outcomes.tsv")
 
 
 FLAG = {True: "1", False: "0", None: "-"}
@@ -34,13 +34,14 @@ def _tsv(rows: list[list]) -> str:
 
 
 def export(conn) -> dict[str, str]:
-    """The five files, name -> text. A question is exported once it is finished, has a rated answer, a judgement
-    or a miss. Gold for a question: articles marked 能回答 or 引用正确, or named as the answer, less those marked
+    """The six files, name -> text. A question is exported once it is finished, has an answer rated or corrected, a
+    judgement or a miss. Gold for a question: articles marked 能回答 or 引用正确, or named as the answer, less those marked
     不相关 in search, and less versions not in force on the question's day (引用不对 is about the citation, which may be misquoted, so it does not take an article out)."""
     qs = conn.execute(
         """SELECT q.*, t.code FROM trial.question q JOIN trial.tester t USING (tester_id)
             WHERE q.finished_at IS NOT NULL
-               OR EXISTS (SELECT 1 FROM trial.answer a WHERE a.question_id = q.question_id AND a.rating IS NOT NULL)
+               OR EXISTS (SELECT 1 FROM trial.answer a WHERE a.question_id = q.question_id
+                           AND (a.rating IS NOT NULL OR a.correction IS NOT NULL))
                OR EXISTS (SELECT 1 FROM trial.judgment j WHERE j.question_id = q.question_id)
                OR EXISTS (SELECT 1 FROM trial.miss m WHERE m.question_id = q.question_id)
             ORDER BY q.question_id"""
@@ -133,10 +134,23 @@ def export(conn) -> dict[str, str]:
         ]
         for a in answers
     ]
+    # how a 搜条文 question went, in the tester's own words: one row a question, whether or not it held a judgement
+    orows = [["id", "outcome", "comment", "tester", "date"]] + [
+        [
+            qid[q["question_id"]],
+            q["outcome"] or "",
+            _flat(q["comment"]),
+            q["code"],
+            q["finished_at"].astimezone(TZ).date().isoformat(),
+        ]
+        for q in qs
+        if q["outcome"] or q["comment"]
+    ]
     return {
         "questions.tsv": _tsv(questions),
         "gold.tsv": _tsv(gold),
         "judgments.tsv": _tsv(jrows),
         "misses.tsv": _tsv(mrows),
         "answers.tsv": _tsv(arows),
+        "outcomes.tsv": _tsv(orows),
     }

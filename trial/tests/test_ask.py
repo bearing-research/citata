@@ -321,6 +321,22 @@ def test_export_includes_answers(signed_in, trial_conn, grab, wait):
     assert "DAM#第五条" in files["gold.tsv"]
 
 
+def test_a_correction_without_a_rating_is_exported_and_listed(signed_in, trial_conn, grab, wait):
+    from citata_trial import export
+
+    c, admin = signed_in(scripted()), signed_in(name="管理员", admin=True)
+    qid = ask(c)
+    aid = int(grab(r'id="a(\d+)"', wait(c, qid)))
+    c.post(f"/q/{qid}/feedback", data={"answer_id": aid, "correction": "还要看第五条"})
+    assert (
+        f"p{qid:04d}\tscripted\t档案 移交\t{DAM4}\t1\t1\t\t还要看第五条\t" in export.export(trial_conn)["answers.tsv"]
+    )
+    page = admin.get("/admin").text
+    assert "正确答案：还要看第五条" in page and "回答评价" not in page
+    c.post(f"/q/{qid}/feedback", data={"answer_id": aid, "rating": "wrong", "correction": "还要看第五条"})
+    assert "回答评价：错误" in admin.get("/admin").text
+
+
 def test_the_models_cut_searches_are_recorded(signed_in, trial_conn, wait):
     from citata_trial import export
 

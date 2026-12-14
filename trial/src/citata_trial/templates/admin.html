@@ -26,5 +26,24 @@
     {% endfor %}
   </table>
   <a class="secondary" style="text-align:center" href="/admin/export.zip">{{ t('admin.export') }}</a>
+  <h2 style="margin:12px 0 0;font-size:17px">{{ t('admin.feedback') }}</h2>
+  {% for f in feedback %}
+    <section class="card">
+      <h3>{{ f.text }}</h3>
+      <p class="quiet" style="margin:0">{{ f.code }} · {{ t('mode.ask') if f.mode == 'ask' else t('mode.search') }} · {{ (f.created_at|local).strftime('%Y-%m-%d %H:%M') }}</p>
+      {% if f.outcome %}<p style="margin:0">{{ t('admin.outcome', o=t('outcome.' ~ f.outcome)) }}</p>{% endif %}
+      {% if f.comment %}<p style="margin:0;white-space:pre-line">{{ t('admin.comment', c=f.comment) }}</p>{% endif %}
+      {% for a in f.rated or [] %}
+        {% if a.prompt != f.text %}<p class="quiet" style="margin:0">{{ t('q.rating_of', p=a.prompt) }}</p>{% endif %}
+        {% if a.rating %}<p style="margin:0">{{ t('admin.rating', r=t('rating.' ~ a.rating)) }}</p>{% endif %}
+        {% if a.correction %}<p style="margin:0;white-space:pre-line">{{ t('admin.correction', c=a.correction) }}</p>{% endif %}
+      {% endfor %}
+      {% for m in f.notes or [] %}
+        <p style="margin:0">{{ t('admin.where', w=m.text) }} {% if m.citation %}<span class="ok">→ {{ m.citation }}</span>{% else %}<span class="quiet">{{ t('q.miss_raw') }}</span>{% endif %}</p>
+      {% endfor %}
+    </section>
+  {% else %}
+    <p class="quiet">{{ t('admin.no_feedback') }}</p>
+  {% endfor %}
 </main>
 {% endblock %}

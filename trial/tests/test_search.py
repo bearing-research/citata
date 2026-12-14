@@ -130,7 +130,27 @@ def test_finish_and_export(settings, signed_in, trial_conn, grab):
     assert f"{pid}\t档案多久要移交？\t档案 移交|移交 期限\t2025-01-01\n" in files["questions.tsv"]
     assert files["gold.tsv"] == f"{pid}\tDAM#第四条\n"
     assert f"{pid}\t档案 移交\t{DAM4}\t2\t{c.tester['code']}\t" in files["judgments.tsv"]
+    assert f"{pid}\tfound\t我们叫归档\t{c.tester['code']}\t" in files["outcomes.tsv"]
     assert c.tester["name"] not in "".join(files.values())
+
+
+def test_a_comment_alone_is_exported_and_listed_for_admins(signed_in, trial_conn):
+    from citata_trial import export
+
+    c, admin = signed_in(name="甲"), signed_in(name="管理员", admin=True)
+    assert "还没有反馈" in admin.get("/admin").text
+    qid, _ = search(c, "档案 移交", "谁负责移交？")
+    quiet, _ = search(c, "档案 销毁", "没有反馈的问题")
+    c.post(f"/q/{quiet}/feedback", data={})  # finished, with nothing said
+    c.post(f"/q/{qid}/feedback", data={"comment": "第一行\n<b>第二行</b>", "where": "示例办法第九十九条"})
+    rows = [r.split("\t") for r in export.export(trial_conn)["outcomes.tsv"].splitlines()]
+    assert [r[:4] for r in rows[1:]] == [[f"p{qid:04d}", "", "第一行 <b>第二行</b>", c.tester["code"]]]
+    page = admin.get("/admin").text
+    assert "谁负责移交？" in page and "没有反馈的问题" not in page
+    assert "&lt;b&gt;第二行&lt;/b&gt;" in page and "<b>第二行" not in page  # shown as typed, never as markup
+    assert "答案所在条文：示例办法第九十九条" in page
+    assert page.count("甲") == 1  # by name in the testers' table only
+    assert c.get("/admin").status_code == 403
 
 
 def test_a_wrong_judgement_keeps_a_citation_out_of_gold(signed_in, trial_conn, grab):

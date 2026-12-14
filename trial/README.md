@@ -23,8 +23,11 @@ The pages are in Chinese when every corpus testers can read is Chinese, and in E
   找到了 / 找到一部分 / 没找到 and a comment, and in both, with a button of its own, where the answer is
   (`会计法第二十三条`), which citata's citation parser resolves. In 问答 the tester's own search (自己搜一搜) is
   folded away below it.
+- **Recent feedback** (`/admin`): the 50 newest questions that have an outcome, a comment, a rating, a right answer or
+  a note of where the answer is, with what was written. Testers appear by code there too.
 - **Export** (`/admin/export.zip` or `citata-trial export DIR`): `questions.tsv` and `gold.tsv` in the format of
-  the search-eval scorer (`questions.tsv` ends with `as_of`, the day the question is about), plus `judgments.tsv`, `misses.tsv` and `answers.tsv`. `truncated` there (in
+  the search-eval scorer (`questions.tsv` ends with `as_of`, the day the question is about), plus `judgments.tsv`, `misses.tsv`, `answers.tsv`
+  and `outcomes.tsv` (搜条文: 找到了 / 找到一部分 / 没找到 and the comment). `truncated` there (in
   `answers.tsv`, `searches_truncated`, one for each search) is 1 where a search had more hits than it returned, 0
   where it returned them all, `-` where that was not recorded. Testers appear by code (`t01`), never by name. A person reviews conflicts before anything becomes gold.
 
@@ -60,7 +63,7 @@ The service still calls no model when it is queried: the model sits in this app,
 | `src/citata_trial/kb.py` | citata's `Service`, as the tester (citata's access log shows the tester's code) |
 | `src/citata_trial/store.py` | Questions, searches, answers, judgements, misses; every write checks the question is the tester's |
 | `src/citata_trial/auth.py` | Testers, invite links, sessions |
-| `src/citata_trial/export.py` | The five TSV files |
+| `src/citata_trial/export.py` | The six TSV files |
 | `src/citata_trial/schema.sql` | The `trial` schema, in its own database (never in citata's) |
 | `deploy/` | Docker Compose for one VM: ParadeDB PostgreSQL 18, the app, Caddy (HTTPS for the host in `TRIAL_DOMAIN`) |
 

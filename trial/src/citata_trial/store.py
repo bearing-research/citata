@@ -1,5 +1,6 @@
 """Questions, searches, answers, judgements and misses in the trial database. Every function that takes a
-question id also takes the tester, and touches nothing of another tester's."""
+question id also takes the tester, and touches nothing of another tester's; only feedback(), for admins, reads
+everyone's."""
 
 from __future__ import annotations
 
@@ -279,4 +280,25 @@ def mine(conn, tester_id: int, limit: int = 50) -> list[dict]:
         """SELECT q.*, (SELECT count(*) FROM trial.judgment j WHERE j.question_id = q.question_id) AS judged
              FROM trial.question q WHERE q.tester_id = %s ORDER BY q.question_id DESC LIMIT %s""",
         (tester_id, limit),
+    ).fetchall()
+
+
+def feedback(conn, limit: int = 50) -> list[dict]:
+    """What testers wrote or rated, for the admin page: the newest questions (of every tester) that have an outcome, a
+    comment, an answer rated or corrected, or a note of where the answer is. A rating has no time of its own, so the
+    order is the questions'. Testers by code, as in the export."""
+    return conn.execute(
+        """SELECT q.question_id, q.text, q.mode, q.outcome, q.comment, q.created_at, t.code, a.rated, m.notes
+             FROM trial.question q JOIN trial.tester t USING (tester_id)
+             LEFT JOIN LATERAL (
+                  SELECT jsonb_agg(jsonb_build_object('prompt', prompt, 'rating', rating, 'correction', correction)
+                                   ORDER BY answer_id) AS rated
+                    FROM trial.answer
+                   WHERE question_id = q.question_id AND (rating IS NOT NULL OR correction IS NOT NULL)) a ON true
+             LEFT JOIN LATERAL (
+                  SELECT jsonb_agg(jsonb_build_object('text', text, 'citation', citation) ORDER BY miss_id) AS notes
+                    FROM trial.miss WHERE question_id = q.question_id) m ON true
+            WHERE q.outcome IS NOT NULL OR q.comment IS NOT NULL OR a.rated IS NOT NULL OR m.notes IS NOT NULL
+            ORDER BY q.question_id DESC LIMIT %s""",
+        (limit,),
     ).fetchall()
