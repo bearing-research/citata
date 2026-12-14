@@ -8,7 +8,7 @@
 {% if n.title %}</details>{% endif %}
 {% endmacro %}
 {% block body %}
-<h1>{{ work.title }} <span class=cite>{{ work.cite_key }}@{{ version.version_date }}</span>
+<h1>{{ version.title }}{% if version.doc_number %} <span class=muted>{{ version.doc_number }}</span>{% endif %} <span class=cite>{{ work.cite_key }}@{{ version.version_date }}</span>
 {% if not version.live %}<span class="tag draft">draft</span>{% endif %}</h1>
 <p class=small>Status on {{ as_of }}: {{ version.status }} · in force {{ version.effective_from or '?' }} – {{ version.effective_to or '' }}
 · {{ version.provisions }} provisions, {{ version.indexed }} indexed · splitter <code>{{ work.splitter_profile }}</code>

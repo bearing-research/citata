@@ -38,10 +38,10 @@ CREATE TABLE kb.work (
     work_id     bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     corpus_key  text NOT NULL REFERENCES kb.corpus,
     cite_key    text NOT NULL UNIQUE CHECK (cite_key <> '' AND cite_key !~ '[@#[:space:]]'),  -- first part of a citation key
-    title       text NOT NULL,
+    title       text NOT NULL,                          -- as first loaded; each version keeps its own
     issuer      text,
     doc_type    text,
-    doc_number  text,                                   -- the issuer's own number, where there is one
+    doc_number  text,                                   -- the issuer's own number, as first loaded; each version keeps its own
     attrs       jsonb NOT NULL DEFAULT '{}',            -- set by the corpus: authors, year and DOI for a paper
     created_at  timestamptz NOT NULL DEFAULT now()
 );
@@ -50,6 +50,8 @@ CREATE TABLE kb.version (
     version_id          bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     work_id             bigint NOT NULL REFERENCES kb.work,
     version_date        date NOT NULL,                  -- second part of a citation key
+    title               text NOT NULL CHECK (title <> ''),  -- as this version gives it: an amendment may rename a work
+    doc_number          text CHECK (doc_number <> ''),  -- the issuer's number of this version; null if not known
     promulgated_on      date,
     effective_from      date,
     effective_to        date,                           -- first day it no longer applies; null while no end is known
@@ -232,11 +234,12 @@ BEGIN
                     USING ERRCODE = 'restrict_violation';
             END IF;
         END IF;
-        RETURN NEW;                                             -- unconfirmed: dates may still be worked out
+        RETURN NEW;                                             -- unconfirmed: dates, title and number may change
     END IF;
 
     -- Confirmed: the only change left is to record its end, once.
-    IF (NEW.confirmed_by, NEW.confirmed_at) IS DISTINCT FROM (OLD.confirmed_by, OLD.confirmed_at)
+    IF (NEW.confirmed_by, NEW.confirmed_at, NEW.title, NEW.doc_number)
+       IS DISTINCT FROM (OLD.confirmed_by, OLD.confirmed_at, OLD.title, OLD.doc_number)
        OR NEW.promulgated_on IS DISTINCT FROM OLD.promulgated_on
        OR NEW.effective_from IS DISTINCT FROM OLD.effective_from
        OR NEW.replaces_version_id IS DISTINCT FROM OLD.replaces_version_id

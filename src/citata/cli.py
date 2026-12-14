@@ -187,14 +187,14 @@ def load_cmd(
     file: ExistingFile,
     corpus: Annotated[str, typer.Option()],
     work: Annotated[str, typer.Option(help="Citation key of the work.")],
-    title: Annotated[str, typer.Option()],
+    title: Annotated[str, typer.Option(help="As this version gives it; an amendment may rename a work.")],
     version_date: DateOpt,
     effective_from: OptDateOpt = None,
     promulgated_on: OptDateOpt = None,
     source_url: Annotated[str | None, typer.Option()] = None,
     issuer: Annotated[str | None, typer.Option()] = None,
     doc_type: Annotated[str | None, typer.Option()] = None,
-    doc_number: Annotated[str | None, typer.Option()] = None,
+    doc_number: Annotated[str | None, typer.Option(help="The issuer's number of this version.")] = None,
 ) -> None:
     """Load one version of a work. Refused unless the file passes its profile's checks."""
     with _refusals(), connect() as conn:
@@ -223,10 +223,14 @@ def confirm(
     version_date: DateArg,
     by: Annotated[str, typer.Option(help="Who confirms (the librarian).")],
     effective_from: OptDateOpt = None,
+    title: Annotated[str | None, typer.Option(help="Corrects the title it was loaded with.")] = None,
+    doc_number: Annotated[
+        str | None, typer.Option(help="Corrects or adds the issuer's number; empty removes it.")
+    ] = None,
 ) -> None:
     """Confirm a version; the version it replaces ends."""
     with _refusals(), connect() as conn:
-        load.confirm(conn, work, version_date, by, effective_from)
+        load.confirm(conn, work, version_date, by, effective_from, title=title, doc_number=doc_number)
 
 
 @app.command()

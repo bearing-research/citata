@@ -100,6 +100,8 @@ def load_version(
     doc_number: str | None = None,
     attrs: dict | None = None,
 ) -> tuple[int, SplitResult]:
+    """Load a file as a version of the work, made on its first load. The title and number are kept with the version,
+    as it gives them; issuer, doc_type and attrs are the work's, and count on its first load only."""
     # One read: the bytes that are hashed and stored are the bytes that are split.
     data, text = read_text(path)
     c = _corpus(conn, corpus)
@@ -124,12 +126,14 @@ def load_version(
             (work["work_id"], version_date),
         ).fetchone()
         v = conn.execute(
-            """INSERT INTO kb.version (work_id, version_date, promulgated_on, effective_from, replaces_version_id,
+            """INSERT INTO kb.version (work_id, version_date, title, doc_number, promulgated_on, effective_from, replaces_version_id,
                                        source_url, source_hash, source_type, retrieved_at)
-               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING version_id""",
+               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING version_id""",
             (
                 work["work_id"],
                 version_date,
+                title,
+                doc_number or None,
                 promulgated_on,
                 effective_from,
                 prev["version_id"] if prev else None,
@@ -179,10 +183,20 @@ def _version(conn, cite_key: str, version_date: dt.date) -> dict:
     return row
 
 
-def confirm(conn, cite_key: str, version_date: dt.date, by: str, effective_from: dt.date | None = None) -> None:
+def confirm(
+    conn,
+    cite_key: str,
+    version_date: dt.date,
+    by: str,
+    effective_from: dt.date | None = None,
+    *,
+    title: str | None = None,
+    doc_number: str | None = None,
+) -> None:
     """Confirm a version. Every earlier confirmed version of the work that has no end yet ends (amended) on the day
     this one takes effect, in the same transaction, whichever versions were loaded in between and left
-    unconfirmed."""
+    unconfirmed. A title or number given here replaces the one it was loaded with (an empty number removes it); both
+    are fixed from then on."""
     with conn.transaction():
         v = _version(conn, cite_key, version_date)
         start = effective_from or v["effective_from"]
@@ -198,7 +212,9 @@ def confirm(conn, cite_key: str, version_date: dt.date, by: str, effective_from:
                 {"s": start, "w": v["work_id"], "d": v["version_date"]},
             )
         conn.execute(
-            "UPDATE kb.version SET confirmed_by = %s, confirmed_at = now() WHERE version_id = %s", (by, v["version_id"])
+            """UPDATE kb.version SET confirmed_by = %s, confirmed_at = now(), title = %s, doc_number = %s
+                WHERE version_id = %s""",
+            (by, title or v["title"], v["doc_number"] if doc_number is None else doc_number or None, v["version_id"]),
         )
 
 

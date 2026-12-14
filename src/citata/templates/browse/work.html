@@ -7,10 +7,11 @@
 <tr><th>Number</th><td>{{ work.doc_number or '' }}</td></tr><tr><th>Attributes</th><td class=mono>{{ work.attrs | tojson }}</td></tr>
 <tr><th>work_id</th><td>{{ work.work_id }}</td></tr></table>
 <h2>Versions</h2>
-<table><tr><th>Version</th><th>Status on {{ as_of }}</th><th>Promulgated</th><th>In force</th><th>End</th><th>Replaces</th>
+<table><tr><th>Version</th><th>Title</th><th>Number</th><th>Status on {{ as_of }}</th><th>Promulgated</th><th>In force</th><th>End</th><th>Replaces</th>
 <th>Confirmed</th><th>Provisions</th><th>Indexed</th><th>Source</th><th>Changes from previous</th></tr>
 {% for v in versions %}<tr>
 <td><a class=mono href="{{ href('/browse/version', key=work.cite_key, date=v.version_date) }}">{{ v.version_date }}</a></td>
+<td>{{ v.title }}</td><td>{{ v.doc_number or '' }}</td>
 <td>{% if not v.live %}<span class="tag draft">draft</span>{% else %}{{ v.status }}{% endif %}</td>
 <td>{{ v.promulgated_on or '' }}</td><td>{{ v.effective_from or '' }} – {{ v.effective_to or '' }}</td><td>{{ v.end_reason or '' }}</td>
 <td>{{ v.replaces or '' }}</td><td class=small>{{ v.confirmed_by or '' }}{% if v.confirmed_at %} {{ v.confirmed_at.date() }}{% endif %}</td>

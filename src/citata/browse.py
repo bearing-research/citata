@@ -97,7 +97,7 @@ class Browser:
         ).fetchone()
         if w is None:
             raise NotFound(f"no work {cite_key!r} in the corpora this session may read")
-        return w
+        return w | {k: v for k, v in self.svc.work_named(w["work_id"]).items() if k in ("title", "doc_number")}
 
     def _versions(self, w: dict) -> list[dict]:
         """Every version of a work, drafts included, oldest first, each with `live` and `status`."""
@@ -183,6 +183,9 @@ class Browser:
                 WHERE w.corpus_key = %(c)s ORDER BY w.cite_key""",
             {"c": key, "d": self.s.as_of, "nc": c["needs_confirmation"]},
         ).fetchall()
+        named = {n["work_id"]: n for n in self.svc.works_named([key])}
+        for w in works:
+            w.update({k: named[w["work_id"]][k] for k in ("title", "doc_number")})
         synonyms = self.conn.execute(
             "SELECT term, equivalent, added_by, added_at FROM kb.synonym WHERE corpus_key = %s ORDER BY term, equivalent",
             (key,),
@@ -197,13 +200,15 @@ class Browser:
             ch = self.svc._matching(prev, cur).changes()
             cur["changes"] = {k: len(v) for k, v in ch.items()}
         relations = self.conn.execute(
-            """SELECT r.kind, 'outgoing' AS direction, t.cite_key AS other, t.title FROM kb.relation r
+            """SELECT r.kind, 'outgoing' AS direction, t.cite_key AS other, t.work_id FROM kb.relation r
                  JOIN kb.work t ON t.work_id = r.to_work_id WHERE r.from_work_id = %(w)s AND t.corpus_key = ANY(%(r)s)
                UNION ALL
-               SELECT r.kind, 'incoming', f.cite_key, f.title FROM kb.relation r
+               SELECT r.kind, 'incoming', f.cite_key, f.work_id FROM kb.relation r
                  JOIN kb.work f ON f.work_id = r.from_work_id WHERE r.to_work_id = %(w)s AND f.corpus_key = ANY(%(r)s)""",
             {"w": w["work_id"], "r": self.svc._readable()},
         ).fetchall()
+        for r in relations:
+            r["title"] = self.svc.work_named(r["work_id"])["title"]
         return {"work": w, "versions": versions, "relations": relations}
 
     def version(self, cite_key: str, version_date: dt.date) -> dict:
@@ -362,7 +367,7 @@ class Browser:
     def _other(self, work_id: int | None, provision_id: int | None, readable: list[str]) -> dict | None:
         if provision_id:
             r = self.conn.execute(
-                """SELECT p.provision_id, p.path, v.version_date, w.cite_key, w.title, w.corpus_key
+                """SELECT p.provision_id, p.path, v.version_date, w.cite_key, v.title, w.corpus_key
                      FROM kb.provision p JOIN kb.version v USING (version_id) JOIN kb.work w USING (work_id)
                     WHERE p.provision_id = %s""",
                 (provision_id,),
@@ -370,9 +375,7 @@ class Browser:
             if r is None or r["corpus_key"] not in readable:
                 return None
             return {"target": _citation(r), "title": r["title"], "provision_id": r["provision_id"]}
-        r = self.conn.execute(
-            "SELECT cite_key, title, corpus_key FROM kb.work WHERE work_id = %s", (work_id,)
-        ).fetchone()
+        r = self.svc.work_named(work_id) if work_id else None
         if r is None or r["corpus_key"] not in readable:
             return None
         return {"target": r["cite_key"], "title": r["title"], "work": r["cite_key"]}

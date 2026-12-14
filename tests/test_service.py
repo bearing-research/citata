@@ -620,3 +620,72 @@ def test_names_of_a_work():
     assert _work_names({**law, "short": "WHO", "cite_key": "LAW"}) == {"中华人民共和国示例法", "示例法"}
     std = {"title": "示例准则第12号——仓库 盘点", "short": "盘点准则", "cite_key": "S12"}
     assert _work_names(std) == {"示例准则第12号仓库盘点", "盘点准则", "s12", "仓库盘点"}
+
+
+def test_each_version_keeps_its_own_title_and_number(law_conn, service, texts):
+    """An amendment renames the work: each version is shown under its own title and number, and either title finds it."""
+    conn = law_conn
+    for file, day, title, number in (
+        ("law_v1.txt", dt.date(2024, 12, 1), "示例档案管理暂行办法", "示例〔2024〕1号"),
+        ("law_v2.txt", dt.date(2026, 5, 1), "示例档案管理办法", None),
+    ):
+        load.load_version(conn, "law", "REN", title, texts / file, day, effective_from=day, doc_number=number)
+        load.confirm(conn, "REN", day, "librarian")
+    old, new = service(conn, dt.date(2025, 6, 30)), service(conn, dt.date(2026, 8, 1))
+    named = [{k: s.kb_get("REN#第四条")["work"][k] for k in ("title", "doc_number")} for s in (old, new)]
+    assert named == [
+        {"title": "示例档案管理暂行办法", "doc_number": "示例〔2024〕1号"},
+        {"title": "示例档案管理办法", "doc_number": None},
+    ]
+    versions = new.kb_versions("REN")
+    assert versions["work"]["title"] == "示例档案管理办法"
+    assert old.kb_versions("REN")["work"]["title"] == "示例档案管理暂行办法"
+    assert [(v["title"], v["doc_number"]) for v in versions["versions"]] == [tuple(n.values()) for n in named]
+    held = [w["title"] for c in old.contents()["corpora"] for w in c["works"] if w["cite_key"] == "REN"]
+    assert held == ["示例档案管理暂行办法"]
+    # by either title, on either day; a hit carries its version's title
+    for s, title in ((old, named[0]["title"]), (new, named[1]["title"])):
+        assert s.kb_get("《示例档案管理暂行办法》第四条")["citation"].startswith("REN@")
+        hits = s.kb_search("示例档案管理暂行办法 移交")["hits"]
+        assert hits and {h["title"] for h in hits if h["citation"].startswith("REN@")} == {title}
+
+
+def test_a_name_goes_to_the_work_that_has_it_now(law_conn, service, texts):
+    """A renamed work's former title now belongs to another work: the name finds that one, the key still finds both."""
+    for key, title, file, day in (
+        ("A", "示例管理办法", "law_v1.txt", dt.date(2024, 12, 1)),
+        ("A", "示例管理条例", "law_v2.txt", dt.date(2026, 5, 1)),
+        ("B", "示例管理办法", "law_v1.txt", dt.date(2026, 6, 1)),
+    ):
+        load.load_version(law_conn, "law", key, title, texts / file, day, effective_from=day)
+        load.confirm(law_conn, key, day, "librarian")
+    new, old = service(law_conn, dt.date(2026, 8, 1)), service(law_conn, dt.date(2025, 6, 30))
+    assert new.kb_get("《示例管理办法》第四条")["citation"].startswith("B@")
+    assert new.kb_get("《示例管理条例》第四条")["citation"].startswith("A@")
+    assert new.kb_search("示例管理办法 移交")["hits"][0]["citation"].startswith("B@")
+    assert old.kb_get("《示例管理办法》第四条")["citation"].startswith("A@")  # B is not in force yet
+    between = service(law_conn, dt.date(2026, 5, 15))  # A has its new title, and B is still to come
+    assert between.kb_get("《示例管理办法》第四条")["citation"].startswith("A@")
+    # a draft takes no name from a published work, and is not found by its own
+    for key, title in (("C", "示例管理条例"), ("D", "示例草案办法")):
+        load.load_version(law_conn, "law", key, title, texts / "law_v1.txt", dt.date(2026, 7, 1))
+    assert new.kb_get("《示例管理条例》第四条")["citation"].startswith("A@")
+    with pytest.raises(NotFound, match="no work"):
+        new.kb_get("《示例草案办法》第四条")
+
+
+def test_title_and_number_can_be_corrected_until_confirmed(law_conn, service, load_dam):
+    day = dt.date(2024, 12, 1)
+    load_dam(law_conn, effective_from=day)
+    load.confirm(law_conn, "DAM", day, "librarian", title="更正后的示例办法", doc_number="示例〔2024〕2号")
+    s = service(law_conn, dt.date(2025, 6, 30))
+    assert s.kb_get("DAM#第四条")["work"]["doc_number"] == "示例〔2024〕2号"
+    assert s.kb_get("《更正后的示例办法》第四条")["work"]["title"] == "更正后的示例办法"
+    with pytest.raises(NotFound):  # the title it was loaded with was never published
+        s.kb_get("《示例档案管理办法》第四条")
+    later = dt.date(2026, 5, 1)
+    load_dam(law_conn, "law_v2.txt", later, effective_from=later, doc_number="示例〔2024〕2号")
+    load.confirm(law_conn, "DAM", later, "librarian", doc_number="")  # the earlier version's, given by mistake
+    assert service(law_conn, later).kb_get("DAM#第四条")["work"]["doc_number"] is None
+    with pytest.raises(psycopg.errors.RestrictViolation):
+        law_conn.execute("UPDATE kb.version SET title = 'x'")
