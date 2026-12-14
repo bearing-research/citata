@@ -359,7 +359,7 @@ def pdb_sql(
 
 # ----------------------------------------------------------------------------------------------- explaining
 # For the browsing pages: how a word is cut, what a provision's index holds, and whether one word matches one
-# provision. Read only; nothing here is used to answer a search.
+# provision. Read only; of these only query_tokens plays a part in a search (`Service._searchable`).
 
 
 def _pdb_field(cur, name: str, column: str) -> str:

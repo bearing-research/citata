@@ -452,7 +452,8 @@ class Browser:
                 out.append(entry)
                 continue
             try:
-                # As kb_search runs it by default: every word, then any word if that finds nothing.
+                # The full-text step of kb_search, as it runs by default: every word, then any word if that finds
+                # nothing. The provisions it puts before these (cited, or found by a name or a title) are not explained.
                 mode = "all"
                 terms, sql, params = fts.plan(cur, ck, c["tokenizer"], query, self.s.as_of, {}, limit, mode)
                 if sql is not None:
