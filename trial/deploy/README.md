@@ -13,26 +13,36 @@ and a DNS A record for the host name you put in `TRIAL_DOMAIN` pointing at it. C
    cd trial/deploy
    docker compose up -d db
    docker compose exec db createdb -U citata trial
-   docker compose run --rm app citata init --pg-search
-   docker compose run --rm app citata-trial init
+   docker compose run --rm loader citata init --pg-search
+   docker compose run --rm loader citata-trial init
    ```
 4. Load the documents into citata, one of two ways:
    - from the files (corpora, `citata convert`, `citata load`, `citata confirm`, synonyms, names), as in citata's
      README: copy the text files to the VM and run the loads with
-     `docker compose run --rm -v $PWD/texts:/texts app citata ...`;
+     `docker compose run --rm -v $PWD/texts:/texts loader citata ...`;
    - or from a knowledge base already loaded and checked elsewhere (a developer's machine): a dump of its database
      and a tar of its object store (`pg_dump -Fc --no-owner`, `tar -C $CITATA_OBJECTS -cf objects.tar .`). Copy both
      to the VM and, instead of `citata init --pg-search` in step 3:
      ```
      docker compose exec -T db pg_restore -U citata -d citata --no-owner < citata.dump
-     docker compose run --rm -v $PWD:/in app tar --no-same-owner -C /objects -xf /in/objects.tar
-     docker compose run --rm app citata verify
+     docker compose run --rm -v $PWD:/in loader tar --no-same-owner -C /objects -xf /in/objects.tar
+     docker compose run --rm loader citata verify
      ```
-     The tar is unpacked as the app's own user, so the store stays writable for later loads. `pg_restore` reports
+     The tar is unpacked as the image's user, so the store stays writable for later loads. `pg_restore` reports
      that the schema `paradedb` exists already; that is expected. `citata verify` must say the
      store matches the database. The dump must come from the same citata version as the image (there are no
      migrations).
-5. `docker compose up -d`, then `docker compose run --rm app citata-trial add-tester NAME --admin` prints your
+5. Make the app's own login, `trial_app` (`TRIAL_APP_PASSWORD` in `.env`), which reads the knowledge base, writes
+   only citata's access log, and reads and writes the trial database:
+   ```
+   set -a; . ./.env; set +a
+   docker compose exec -T db psql -v ON_ERROR_STOP=1 -U citata -d citata -v app_password="$TRIAL_APP_PASSWORD" < roles.sql
+   ```
+   Everything that changes a database (loads, confirmations, `init`) runs as the owner through the `loader`
+   service, never through `app`; the app's container does not get the owner's password. These grants were tried
+   on PostgreSQL 16 (search, fetch, quote check, the trial pages' writes, and refusals of writes to `kb`), not yet
+   on ParadeDB: after the first start, check a search on the site.
+6. `docker compose up -d`, then `docker compose run --rm app citata-trial add-tester NAME --admin` prints your
    invite link. Open it on your phone; add the other testers from the 管理 page.
 
 Health: the app's `/healthz` answers 200 when both databases answer and 503 otherwise; compose checks it every
@@ -51,8 +61,10 @@ backup now` makes one at once.
 To restore the trial database on a running deployment:
 
 ```
+set -a; . ./.env; set +a
 docker compose stop app
 docker compose exec -T db pg_restore -U citata -d trial --clean --if-exists < backups/trial-<stamp>.dump
+docker compose exec -T db psql -v ON_ERROR_STOP=1 -U citata -d citata -v app_password="$TRIAL_APP_PASSWORD" < roles.sql
 docker compose start app
 ```
 
@@ -61,16 +73,17 @@ On a new VM, before step 5 above (instead of step 4, and of `citata init` and `c
 ```
 docker compose up -d db
 docker compose exec db createdb -U citata trial
-docker compose exec -T db pg_restore -U citata -d citata --no-owner < backups/citata-<stamp>.dump
-docker compose exec -T db pg_restore -U citata -d trial --no-owner < backups/trial-<stamp>.dump
-docker compose run --rm -v $PWD/backups:/backups app tar --no-same-owner -C /objects -xf /backups/objects-<stamp>.tar
-docker compose run --rm app citata verify
+docker compose exec -T db pg_restore -U citata -d citata --no-owner --no-acl < backups/citata-<stamp>.dump
+docker compose exec -T db pg_restore -U citata -d trial --no-owner --no-acl < backups/trial-<stamp>.dump
+docker compose run --rm -v $PWD/backups:/backups loader tar --no-same-owner -C /objects -xf /backups/objects-<stamp>.tar
+docker compose run --rm loader citata verify
 ```
 
 `pg_restore` of citata reports that the schema `paradedb` exists already; that is expected (the image makes it).
+`--no-acl` leaves out the grants to `trial_app`, which does not exist yet: step 5 makes it and grants again.
 
-Updating: `git pull`, `docker compose build app`, `docker compose run --rm app citata-trial init` (the schema file
-is idempotent, and the new code may need what it adds), then `docker compose up -d app`.
+Updating: `git pull`, `docker compose build app loader`, `docker compose run --rm loader citata-trial init` (the
+schema file is idempotent, and the new code may need what it adds), `roles.sql` again as in step 5, then `docker compose up -d app`.
 
 That does not change citata's own schema, which has no migrations. Where the new code needs a column the citata
 database lacks (`git log` of `src/citata/schema/kb.sql` since the last update says so), build a new citata database by
