@@ -11,7 +11,11 @@
 --   * once confirmed, a version can only be given its end (effective_to, end_reason), once;
 --   * a version of a corpus with effective dates cannot be confirmed without a start date or without provisions;
 --   * two confirmed versions of one work are never in force on the same day;
---   * the access log is insert-only.
+--   * the access log is insert-only;
+--   * none of these tables can be emptied with TRUNCATE, which skips row triggers;
+--   * a work keeps its citation key and corpus;
+--   * once a corpus has works, its key, splitter profile and the rules for what is live
+--     (needs_confirmation, has_effective_dates) are fixed.
 -- Not built yet: correcting a confirmed version's dates. The earlier value is meant to be
 -- kept, so that needs a history table; until then such an update is refused.
 
@@ -183,6 +187,64 @@ CREATE TRIGGER access_log_insert_only BEFORE UPDATE OR DELETE ON kb.access_log
     FOR EACH ROW EXECUTE FUNCTION kb.refuse_change();
 CREATE TRIGGER version_no_delete BEFORE DELETE ON kb.version
     FOR EACH ROW EXECUTE FUNCTION kb.refuse_change();
+
+-- Row triggers do not fire on TRUNCATE.
+CREATE FUNCTION kb.refuse_truncate() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    RAISE EXCEPTION 'citata: TRUNCATE is not allowed on %.%', TG_TABLE_SCHEMA, TG_TABLE_NAME
+        USING ERRCODE = 'restrict_violation';
+END $$;
+CREATE TRIGGER provision_no_truncate BEFORE TRUNCATE ON kb.provision
+    FOR EACH STATEMENT EXECUTE FUNCTION kb.refuse_truncate();
+CREATE TRIGGER asset_no_truncate BEFORE TRUNCATE ON kb.asset
+    FOR EACH STATEMENT EXECUTE FUNCTION kb.refuse_truncate();
+CREATE TRIGGER version_no_truncate BEFORE TRUNCATE ON kb.version
+    FOR EACH STATEMENT EXECUTE FUNCTION kb.refuse_truncate();
+CREATE TRIGGER access_log_no_truncate BEFORE TRUNCATE ON kb.access_log
+    FOR EACH STATEMENT EXECUTE FUNCTION kb.refuse_truncate();
+CREATE TRIGGER work_no_truncate BEFORE TRUNCATE ON kb.work
+    FOR EACH STATEMENT EXECUTE FUNCTION kb.refuse_truncate();
+
+-- A citation key names one work forever: a work is never moved or renamed. Its title, issuer, type, number and
+-- attributes as first loaded may be corrected (each version keeps its own title and number).
+CREATE FUNCTION kb.guard_work_update() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF (NEW.work_id, NEW.corpus_key, NEW.cite_key, NEW.created_at)
+       IS DISTINCT FROM (OLD.work_id, OLD.corpus_key, OLD.cite_key, OLD.created_at) THEN
+        RAISE EXCEPTION 'citata: work % keeps its citation key and corpus', OLD.cite_key
+            USING ERRCODE = 'restrict_violation';
+    END IF;
+    RETURN NEW;
+END $$;
+CREATE TRIGGER work_guard_update BEFORE UPDATE ON kb.work
+    FOR EACH ROW EXECUTE FUNCTION kb.guard_work_update();
+
+-- What is live and in force follows from a corpus's rules, and pinpoints from its splitter: once the corpus holds a
+-- work these stay. Turning confirmation off would publish every draft at once. Its title, read rule, language and
+-- tokenizer may change (after a change of language or tokenizer, `citata reindex`; searches warn until then).
+CREATE FUNCTION kb.guard_corpus_update() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF (NEW.corpus_key, NEW.splitter_profile, NEW.needs_confirmation, NEW.has_effective_dates, NEW.created_at)
+       IS DISTINCT FROM (OLD.corpus_key, OLD.splitter_profile, OLD.needs_confirmation, OLD.has_effective_dates,
+                         OLD.created_at)
+       AND EXISTS (SELECT 1 FROM kb.work WHERE corpus_key = OLD.corpus_key) THEN
+        RAISE EXCEPTION 'citata: corpus % holds works; its key, splitter and rules for what is live are fixed',
+            OLD.corpus_key USING ERRCODE = 'restrict_violation';
+    END IF;
+    RETURN NEW;
+END $$;
+CREATE TRIGGER corpus_guard_update BEFORE UPDATE ON kb.corpus
+    FOR EACH ROW EXECUTE FUNCTION kb.guard_corpus_update();
+
+-- A corpus's first work and a change of its rules must not pass each other unseen: the guard above sees only
+-- committed works, and the foreign key's lock does not wait for an update of the corpus's other columns. This one does.
+CREATE FUNCTION kb.lock_corpus_for_work() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    PERFORM 1 FROM kb.corpus WHERE corpus_key = NEW.corpus_key FOR SHARE;
+    RETURN NEW;
+END $$;
+CREATE TRIGGER work_locks_corpus BEFORE INSERT ON kb.work
+    FOR EACH ROW EXECUTE FUNCTION kb.lock_corpus_for_work();
 
 -- Text can only be added while the version is unconfirmed.
 CREATE FUNCTION kb.guard_provision_insert() RETURNS trigger LANGUAGE plpgsql AS $$
