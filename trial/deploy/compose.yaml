@@ -77,8 +77,11 @@ services:
       CITATA_DSN: postgresql://citata:${PGPASSWORD}@db/citata
       TRIAL_DSN: postgresql://citata:${PGPASSWORD}@db/trial
       CITATA_OBJECTS: /objects
+      # the ingestion ledger: its files here, its records in the citata database (schema ledger)
+      CITATA_LEDGER: /ledger
     volumes:
       - objects:/objects
+      - ledger:/ledger
 
   # nightly dumps of both databases and the object store into ./backups on the VM (backup.sh); copy that directory
   # off the VM yourself
@@ -100,6 +103,7 @@ services:
       - ./backup.sh:/backup.sh:ro
       - ./backups:/backups
       - objects:/objects:ro
+      - ledger:/ledger:ro
 
   caddy:
     image: caddy:2
@@ -120,5 +124,6 @@ services:
 volumes:
   pgdata:
   objects:
+  ledger:
   caddy_data:
   caddy_config:

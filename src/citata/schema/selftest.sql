@@ -59,10 +59,6 @@ SELECT pg_temp.must_fail('a cite key with @',
     $$INSERT INTO kb.work (corpus_key, cite_key, title) VALUES ('law', 'BAD@KEY', 'x')$$);
 
 -- Version 1 of the law, with two provisions.
--- The text files the versions below were loaded from.
-INSERT INTO kb.file (file_hash, media_type, size, added_by)
-SELECT repeat(h, 64), 'text/plain', 1, 'tester' FROM unnest(ARRAY['a', 'b', 'c', 'd', 'e', 'f', '7']) AS h;
-
 INSERT INTO kb.version (work_id, title, version_date, source_hash, source_type, retrieved_at)
 SELECT work_id, title, DATE '2020-01-01', repeat('a', 64), 'text/plain', now() FROM kb.work WHERE cite_key = 'TESTLAW';
 
@@ -101,6 +97,17 @@ SELECT pg_temp.must_fail('changing a confirmed version''s effective date',
     $$UPDATE kb.version SET effective_from = DATE '2020-04-01' WHERE version_date = DATE '2020-01-01'$$);
 SELECT pg_temp.must_fail('changing a version''s source hash',
     $$UPDATE kb.version SET source_hash = repeat('b', 64) WHERE version_date = DATE '2020-01-01'$$);
+-- The ledger record may be filled once where it was missing, never changed; who loaded it never changes.
+UPDATE kb.version SET ledger_ref = 'text.abc@v=1' WHERE version_date = DATE '2020-01-01';
+SELECT pg_temp.must_refuse('changing a version''s ledger record',
+    $$UPDATE kb.version SET ledger_ref = 'text.abc@v=2' WHERE version_date = DATE '2020-01-01'$$);
+SELECT pg_temp.must_refuse('removing a version''s ledger record',
+    $$UPDATE kb.version SET ledger_ref = NULL WHERE version_date = DATE '2020-01-01'$$);
+SELECT pg_temp.must_refuse('changing who loaded a version',
+    $$UPDATE kb.version SET loaded_by = 'someone else' WHERE version_date = DATE '2020-01-01'$$);
+SELECT pg_temp.must_fail('a ledger record that is not id@v=N',
+    $$INSERT INTO kb.version (work_id, title, version_date, source_hash, source_type, retrieved_at, ledger_ref)
+      SELECT work_id, 't', DATE '1999-01-01', repeat('a', 64), 'text/plain', now(), 'a/b@v=1' FROM kb.work LIMIT 1$$);
 SELECT pg_temp.must_fail('changing a version''s source media type',
     $$UPDATE kb.version SET source_type = 'text/markdown' WHERE version_date = DATE '2020-01-01'$$);
 SELECT pg_temp.must_fail('unconfirming a version',

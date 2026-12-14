@@ -316,3 +316,61 @@ def test_convert_html_with_headings(tmp_path):
     (tmp_path / "law.docx").write_bytes(b"not read")
     r = run("convert", tmp_path / "law.docx", "--headings", code=2)
     assert "HTML and PDF files only" in r.output and not (tmp_path / "law.md").exists()
+
+
+def test_fetch_load_trace_and_verify_the_ledger(ledger, web_files, texts, tmp_path, monkeypatch):
+    """The ingestion trail end to end: a fetched original, a corrected text loaded from it, and its trace."""
+    monkeypatch.chdir(tmp_path)
+    original = (texts / "law_v1.txt").read_bytes()
+    url = web_files.put("law.txt", original)
+    out = json.loads(run("fetch", url, "--by", "fetcher").output)
+    assert out["file"] == "law.txt" and Path("law.txt").read_bytes() == original
+    run("fetch", url, code=0)  # the same bytes again: the file is left as it is
+    Path("law.txt").write_text("other")
+    assert "exists with other content" in run("fetch", url, code=2).output
+    fixed = tmp_path / "fixed.txt"
+    fixed.write_text(original.decode().replace("制定本办法", "制定本规定"), encoding="utf-8")
+    run(
+        "corpus",
+        "add",
+        "law",
+        "--title",
+        "Test",
+        "--language",
+        "zh",
+        "--tokenizer",
+        "cjk_bigram",
+        "--profile",
+        "legal_zh",
+    )
+    run(
+        "load", fixed, "--corpus", "law", "--work", "DAM", "--title", "示例档案管理办法", "--version-date", "2024-12-01",
+        "--from", out["ledger"], "--note", "typo", "--by", "editor",
+    )  # fmt: skip
+    r = run("trace", "DAM@2024-12-01", "--diff")
+    head, _, diff = r.output.partition("\n# edit ")
+    t = json.loads(head)
+    assert t["loaded_by"] == "editor" and t["origin"] == {"kind": "fetched", "edited_by_hand": True, "urls": [url]}
+    assert t["trace"]["step"] == "edit" and t["trace"]["inputs"][0]["step"] == "fetch"
+    assert "by editor" in diff and "+第一条　为了规范示例档案的管理，保障档案真实、完整，制定本规定。" in diff
+    assert "ledger matches the database" in run("verify", "--ledger").output
+    assert "neither a ledger record" in run(
+        "load", fixed, "--corpus", "law", "--work", "DAM", "--title", "t", "--version-date", "2025-01-01",
+        "--from", "nowhere.txt", code=2,
+    ).output  # fmt: skip
+
+
+def test_fetch_without_a_ledger_is_refused(dsn, monkeypatch):
+    monkeypatch.delenv("CITATA_LEDGER", raising=False)
+    assert "CITATA_LEDGER" in run("fetch", "http://127.0.0.1:9/x", code=2).output
+
+
+def test_init_makes_the_ledger_and_its_guards(dsn, tmp_path, monkeypatch):
+    monkeypatch.setenv("CITATA_LEDGER", str(tmp_path / "ledger"))
+    run("init")
+    with connect(dsn) as c:
+        row = c.execute(
+            """SELECT count(*) AS n FROM pg_trigger t JOIN pg_class r ON r.oid = t.tgrelid
+                JOIN pg_namespace s ON s.oid = r.relnamespace WHERE s.nspname = 'ledger' AND NOT t.tgisinternal"""
+        ).fetchone()
+    assert row is not None and row["n"] > 0

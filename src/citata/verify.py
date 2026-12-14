@@ -1,9 +1,8 @@
 """Check the object store against the database: `citata verify`.
 
-- missing: a version, a recorded file (kb.file: originals, converted texts, scripts) or an asset names a file the
-  store does not have;
+- missing: a version or asset names a file the store does not have;
 - damaged: a stored file's bytes no longer match the hash it is stored under;
-- orphans: stored files no version, recorded file or asset names (left when a load failed at commit, after its file was stored);
+- orphans: stored files no version or asset names (left when a load failed at commit, after its file was stored);
 - leftovers: temporary files from a writer that was killed mid-write.
 
 Missing and damaged files are problems: a citation's source can no longer be shown. Orphans and leftovers are not;
@@ -25,9 +24,6 @@ from citata import objstore
 REFERENCES = """
 SELECT v.source_hash AS hash, w.cite_key || '@' || v.version_date AS ref
   FROM kb.version v JOIN kb.work w USING (work_id)
-UNION ALL
-SELECT f.file_hash, 'file ' || coalesce(f.name, '') FROM kb.file f
- WHERE NOT EXISTS (SELECT 1 FROM kb.version v WHERE v.source_hash = f.file_hash)
 UNION ALL
 SELECT a.object_hash, w.cite_key || '@' || v.version_date || '#' || p.path || ' asset ' || a.ordinal
   FROM kb.asset a JOIN kb.provision p USING (provision_id) JOIN kb.version v USING (version_id)
@@ -52,7 +48,6 @@ class Report:
 
 
 UNNAMED = """SELECT NOT EXISTS (SELECT 1 FROM kb.version WHERE source_hash = %(h)s)
-                  AND NOT EXISTS (SELECT 1 FROM kb.file WHERE file_hash = %(h)s)
                   AND NOT EXISTS (SELECT 1 FROM kb.asset WHERE object_hash = %(h)s) AS unnamed"""
 
 

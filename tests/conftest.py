@@ -10,6 +10,9 @@ Databases: `empty_db` (a fresh database with the schema), `conn` (a connection t
 the corpus `law`: cjk_bigram, legal_zh, confirmation and dates on), `load_dam` (loads a test regulation into
 `law` as work DAM), `kb` and `kb_bm25` (loaded knowledge bases shared by read-only tests), `service` (a Service
 for a database and a date).
+Ingestion ledger: `ledger` (a vestigo ledger in `empty_db`'s database, schema `ledger`, guards installed, its bytes in
+the test's own directory; CITATA_LEDGER and CITATA_DSN point at them), `web_files` (a directory served over HTTP on
+localhost: `web_files.put(name, bytes)` returns the URL).
 
 Where the PostgreSQL server comes from is set by CITATA_TEST_DB:
 
@@ -23,7 +26,9 @@ Where the PostgreSQL server comes from is set by CITATA_TEST_DB:
 from __future__ import annotations
 
 import datetime as dt
+import http.server
 import os
+import threading
 import uuid
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -31,8 +36,9 @@ from typing import Any
 
 import psycopg
 import pytest
+from vestigo.store import ArtifactStore
 
-from citata import load
+from citata import load, provenance
 from citata.db import connect, install_schema
 from citata.service import Service, Session
 
@@ -284,3 +290,50 @@ def kb_bm25(make_db) -> str:
         load.confirm(conn, "DAM", dt.date(2026, 5, 1), "librarian", effective_from=dt.date(2026, 7, 1))
         load.add_synonym(conn, "law", "电子档案", "数字档案", "librarian")
     return dsn
+
+
+# ----------------------------------------------------------------------------------------------- ingestion ledger
+
+
+@pytest.fixture
+def ledger(empty_db, tmp_path, monkeypatch) -> Iterator[ArtifactStore]:
+    """A vestigo ledger beside `empty_db`'s schema (schema `ledger`), with its guards; CITATA_DSN and CITATA_LEDGER
+    point at it for the test, as the command line reads them."""
+    monkeypatch.setenv("CITATA_DSN", empty_db)
+    monkeypatch.setenv(provenance.LEDGER_ENV, str(tmp_path / "ledger"))
+    monkeypatch.delenv(provenance.SCHEMA_ENV, raising=False)
+    store = provenance.open_ledger(create=True)
+    provenance.install_guards(store)
+    yield store
+    store.close()
+
+
+class _Files(http.server.SimpleHTTPRequestHandler):
+    def log_message(self, format, *args) -> None:  # noqa: A002 - the base class's name
+        pass
+
+
+@pytest.fixture
+def web_files(tmp_path) -> Iterator[Any]:
+    """Files served over HTTP from a directory of the test's own: `web_files.put("a.html", b"...")` returns its
+    URL; `web_files.url(path)` the URL of any path (a missing one answers 404)."""
+    root = tmp_path / "www"
+    root.mkdir()
+    handler = lambda *a, **kw: _Files(*a, directory=str(root), **kw)  # noqa: E731
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base = f"http://127.0.0.1:{server.server_address[1]}/"
+
+    class Web:
+        def url(self, path: str) -> str:
+            return base + path
+
+        def put(self, name: str, data: bytes) -> str:
+            (root / name).write_bytes(data)
+            return base + name
+
+    yield Web()
+    server.shutdown()
+    server.server_close()
+    thread.join()
