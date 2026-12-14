@@ -92,3 +92,15 @@ if (filter) {
     document.getElementById("shown").textContent = shown;
   });
 }
+
+// The home page: switching between 问答 and 搜条文, or taking an example, keeps the day chosen.
+const day = document.querySelector("form[action='/ask'] #on, form[action='/search'] #on");
+if (day) {
+  document.addEventListener("click", (e) => {
+    const a = e.target.closest(".tabs a, a.starter");
+    if (!a || day.value === day.defaultValue && !new URLSearchParams(location.search).has("on")) return;
+    const u = new URL(a.href);
+    u.searchParams.set("on", day.value);
+    a.href = u;
+  });
+}

@@ -43,6 +43,10 @@ class Blank(Exception):
     """A form field held only white space."""
 
 
+class BadDate(Exception):
+    """A form or address gave something that is not a date."""
+
+
 def clean(text: str) -> str:
     """Form text without surrounding white space; nothing left is refused (422), as an empty form is."""
     text = text.strip()
@@ -175,6 +179,10 @@ def create_app(settings: Settings | None = None, model: Model | None = None) -> 
     def blank(request: Request, exc: Blank):
         return JSONResponse({"detail": msg("err.blank")}, status_code=422)
 
+    @app.exception_handler(BadDate)
+    def bad_date(request: Request, exc: BadDate):
+        return JSONResponse({"detail": msg("err.date")}, status_code=422)
+
     @app.exception_handler(store.Refused)
     def refused(request: Request, exc: store.Refused):
         return JSONResponse({"error": str(exc)}, status_code=404)
@@ -205,6 +213,15 @@ def create_app(settings: Settings | None = None, model: Model | None = None) -> 
 
     def back(question_id: int, anchor: str = "") -> RedirectResponse:
         return RedirectResponse(f"/q/{question_id}{anchor}", status_code=303)
+
+    def day_of(on: str) -> dt.date:
+        """The day asked for; left empty, today (TRIAL_AS_OF where it is set)."""
+        if not on.strip():
+            return s.day
+        try:
+            return dt.date.fromisoformat(on.strip())
+        except ValueError:
+            raise BadDate() from None
 
     # --- sign-in -----------------------------------------------------------------------------------------------
 
@@ -260,7 +277,7 @@ def create_app(settings: Settings | None = None, model: Model | None = None) -> 
     # --- home ----------------------------------------------------------------------------------------------------
 
     @app.get("/", response_class=HTMLResponse)
-    def home(request: Request, t: Tester, conn: Conn, mode: str = "ask", q: str = ""):
+    def home(request: Request, t: Tester, conn: Conn, mode: str = "ask", q: str = "", on: str = ""):
         left = max(0, s.daily_limit - store.asked_today(conn, t["tester_id"]))
         return page(
             request,
@@ -268,6 +285,7 @@ def create_app(settings: Settings | None = None, model: Model | None = None) -> 
             t,
             mode="search" if mode == "search" else "ask",
             q=q,
+            on=day_of(on),
             left=left,
             starters=s.site.starters,
             limit=s.daily_limit,
@@ -291,6 +309,11 @@ def create_app(settings: Settings | None = None, model: Model | None = None) -> 
             slots.release()
             return False
         return True
+
+    def instructions_for(as_of: dt.date) -> str:
+        """The deployment's prompt, and for another day than today, which day the question is about."""
+        text = s.site.get("instructions", lang())
+        return text if as_of == s.day else f"{text}\n{i18n.OTHER_DAY[lang()].format(d=as_of)}"
 
     async def run_answer(question: dict, answer_id: int, person: str, prompt: str, history: list | None) -> None:
         def write(fn, *a):
@@ -319,7 +342,7 @@ def create_app(settings: Settings | None = None, model: Model | None = None) -> 
         try:
             # lang() may query the corpora
             instructions, answer_now = await asyncio.to_thread(
-                lambda: (s.site.get("instructions", lang()), s.site.get("answer_now", lang()))
+                lambda: (instructions_for(question["as_of"]), s.site.get("answer_now", lang()))
             )
             queued.add(answer_id)
             try:
@@ -396,10 +419,15 @@ def create_app(settings: Settings | None = None, model: Model | None = None) -> 
     # the event loop (polling, other testers, running answers) never waits on them.
 
     @app.post("/ask")
-    def ask(t: Tester, conn: Conn, text: Annotated[str, Form(min_length=1, max_length=2000)]):
-        text = clean(text)
+    def ask(
+        t: Tester,
+        conn: Conn,
+        text: Annotated[str, Form(min_length=1, max_length=2000)],
+        on: Annotated[str, Form(max_length=20)] = "",
+    ):
+        text, as_of = clean(text), day_of(on)
         with conn.transaction():  # a question refused by the daily limit is not kept
-            qid = store.new_question(conn, t["tester_id"], text, "ask", s.day)
+            qid = store.new_question(conn, t["tester_id"], text, "ask", as_of)
             q = store.question(conn, qid, t["tester_id"])
             answer_id = begin(q, t, text, conn)
         launch(q, answer_id, t, text, None)
@@ -443,9 +471,10 @@ def create_app(settings: Settings | None = None, model: Model | None = None) -> 
         conn: Conn,
         text: Annotated[str, Form(min_length=1, max_length=2000)],
         question: Annotated[str, Form(max_length=2000)] = "",
+        on: Annotated[str, Form(max_length=20)] = "",
     ):
-        text = clean(text)
-        qid = store.new_question(conn, t["tester_id"], question.strip() or text, "search", s.day)
+        text, as_of = clean(text), day_of(on)
+        qid = store.new_question(conn, t["tester_id"], question.strip() or text, "search", as_of)
         run_search(conn, t, store.question(conn, qid, t["tester_id"]), text)
         return back(qid)
 
@@ -468,6 +497,7 @@ def create_app(settings: Settings | None = None, model: Model | None = None) -> 
             "question.html",
             t,
             q=q,
+            today=s.day,
             answers=store.answers(conn, question_id),
             queries=store.queries(conn, question_id, "tester"),
             judged=store.judgments(conn, question_id),
@@ -549,8 +579,8 @@ def create_app(settings: Settings | None = None, model: Model | None = None) -> 
     # --- what the knowledge base holds ---------------------------------------------------------------------------
 
     @app.get("/kb", response_class=HTMLResponse)
-    def contents(request: Request, t: Tester):
-        c = kb.contents(t["code"], s.day)
+    def contents(request: Request, t: Tester, on: str = ""):
+        c = kb.contents(t["code"], day_of(on))
         corpora = [x for x in c["corpora"] if x["works"]]
         total = sum(len(x["works"]) for x in corpora)
         return page(request, "contents.html", t, as_of=c["as_of"], corpora=corpora, total=total)

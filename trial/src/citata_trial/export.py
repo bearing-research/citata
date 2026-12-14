@@ -1,5 +1,5 @@
-"""Export for the search-eval scorer: questions.tsv and gold.tsv in the format it already reads, plus
-judgments.tsv, misses.tsv and answers.tsv. Testers appear by code, never by name. A person reviews conflicts
+"""Export for the search-eval scorer: questions.tsv and gold.tsv in the format it already reads (and, last in
+questions.tsv, the day the question is about: gold is for the versions in force that day), plus judgments.tsv, misses.tsv and answers.tsv. Testers appear by code, never by name. A person reviews conflicts
 before anything here is treated as gold."""
 
 from __future__ import annotations
@@ -62,8 +62,14 @@ def export(conn) -> dict[str, str]:
     by_q: dict[int, list[str]] = defaultdict(list)
     for r in queries:
         by_q[r["question_id"]].append(_flat(r["text"]))
-    questions = [["id", "question", "queries"]] + [
-        [qid[q["question_id"]], _flat(q["text"]), "|".join(dict.fromkeys(by_q[q["question_id"]]))] for q in qs
+    questions = [["id", "question", "queries", "as_of"]] + [
+        [
+            qid[q["question_id"]],
+            _flat(q["text"]),
+            "|".join(dict.fromkeys(by_q[q["question_id"]])),
+            q["as_of"].isoformat(),
+        ]
+        for q in qs
     ]
 
     good: dict[int, set[str]] = defaultdict(set)

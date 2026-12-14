@@ -16,6 +16,8 @@
       <label for="text" class="quiet">{{ t('home.words') }}</label>
       <input id="text" name="text" type="search" required maxlength="2000" placeholder="{{ site('search_placeholder') }}">
     {% endif %}
+    <div class="row"><label for="on" class="quiet">{{ t('home.on') }}</label><input id="on" name="on" type="date" value="{{ on }}" aria-describedby="on-hint"></div>
+    <p class="quiet" id="on-hint" style="margin:0">{{ t('home.on_hint') }}</p>
     <p class="warn">{{ site('warning') }}{% if mode == 'ask' %} {{ t('home.external') }}{% endif %}</p>
     <button class="primary">{{ t('home.ask') if mode == 'ask' else t('home.search') }}</button>
     {% if mode == 'ask' %}<p class="quiet" style="text-align:center;margin:0">{{ t('home.left', n=left) }}</p>{% endif %}

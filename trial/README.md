@@ -13,14 +13,18 @@ The pages are in Chinese when every corpus testers can read is Chinese, and in E
   answer shows its time, model calls, tokens and cost, live while it runs (the cost from `TRIAL_MODEL_PRICE` when
   set, else Pydantic AI's price list, genai-prices; not shown when neither knows the model).
 - **搜条文**: the tester searches citata directly (no model) and marks each hit 能回答 / 部分相关 / 不相关.
-- **收录** (`/kb`): the documents in force, by corpus, with a filter box (citata's `Service.contents`).
+- **The day**: both modes answer from the provisions in force on one day, today unless the tester chooses another (a
+  question about an earlier year). The question keeps its day, follow-ups and further searches included; for another
+  day than today the model is told which, and the page says that a version of that time may not be held.
+- **收录** (`/kb`): the documents in force on a day (today by default), by corpus, with a filter box (citata's
+  `Service.contents`).
 - **Feedback**: one panel at the end of the question, hidden while an answer runs: in 问答 an answer's rating
   正确 / 部分正确 / 错误 and the right answer (the latest answer; an earlier one through its 评价这个回答 link), in 搜条文
   找到了 / 找到一部分 / 没找到 and a comment, and in both, with a button of its own, where the answer is
   (`会计法第二十三条`), which citata's citation parser resolves. In 问答 the tester's own search (自己搜一搜) is
   folded away below it.
 - **Export** (`/admin/export.zip` or `citata-trial export DIR`): `questions.tsv` and `gold.tsv` in the format of
-  the search-eval scorer, plus `judgments.tsv`, `misses.tsv` and `answers.tsv`. `truncated` there (in
+  the search-eval scorer (`questions.tsv` ends with `as_of`, the day the question is about), plus `judgments.tsv`, `misses.tsv` and `answers.tsv`. `truncated` there (in
   `answers.tsv`, `searches_truncated`, one for each search) is 1 where a search had more hits than it returned, 0
   where it returned them all, `-` where that was not recorded. Testers appear by code (`t01`), never by name. A person reviews conflicts before anything becomes gold.
 

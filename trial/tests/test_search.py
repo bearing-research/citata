@@ -127,7 +127,7 @@ def test_finish_and_export(settings, signed_in, trial_conn, grab):
     assert r.status_code == 303
     files = export.export(trial_conn)
     pid = f"p{qid:04d}"
-    assert f"{pid}\t档案多久要移交？\t档案 移交|移交 期限\n" in files["questions.tsv"]
+    assert f"{pid}\t档案多久要移交？\t档案 移交|移交 期限\t2025-01-01\n" in files["questions.tsv"]
     assert files["gold.tsv"] == f"{pid}\tDAM#第四条\n"
     assert f"{pid}\t档案 移交\t{DAM4}\t2\t{c.tester['code']}\t" in files["judgments.tsv"]
     assert c.tester["name"] not in "".join(files.values())

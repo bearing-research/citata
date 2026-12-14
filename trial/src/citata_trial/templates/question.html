@@ -38,6 +38,7 @@
 {% set running = answers and answers[-1].status == 'running' %}
 <main>
   <p class="quiet" style="margin:0"><a href="/?mode={{ q.mode }}">{{ t('q.new') }}</a> · {{ t('mode.ask') if q.mode == 'ask' else t('mode.search') }} · {{ t('q.as_of', d=q.as_of) }}</p>
+  {% if q.as_of != today %}<p class="note" style="margin:0">{{ t('q.other_day') }}</p>{% endif %}
 
   {% for a in answers %}
     <div class="bubble" {% if loop.last %}id="latest"{% endif %}>{{ a.prompt }}</div>
