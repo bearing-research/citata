@@ -688,11 +688,9 @@ class Service:
                 }
                 for r in rows
             ]
-        # what amends or repeals this provision (or its work) from another document, as kb_related lists it, so a
-        # reader of an old rule learns of the newer one without asking
-        out["changed_by"] = [
-            r for r in self._relations(work, v, p)[0] if r["direction"] == "incoming" and r["kind"] in CHANGING
-        ]
+        # what amends or repeals this provision (or its work) from another document, so a reader of an old rule
+        # learns of the newer one without asking
+        out["changed_by"] = self._changed_by(work, v, p)
         newer = self.conn.execute(
             """SELECT version_id, version_date, source_hash FROM kb.v_version_live
                 WHERE work_id = %s AND version_date > %s ORDER BY version_date DESC LIMIT 1""",
@@ -781,6 +779,40 @@ class Service:
             "relations": rel,
             "external_links": links,
         }
+
+    def _changed_by(self, work: dict, v: dict, p: dict) -> list[dict]:
+        """The amends and repeals relations made on this provision (or an unchanged twin of it in another version, as
+        kb_related carries them) or on its work, from another work, whose source came after this version and is in
+        force on `as_of`: a source provision's version has started by then, a source work has a version in force."""
+        twins = [r["provision_id"] for r in self.conn.execute(lineage.TWINS_SQL, self._twin_args(work, v, p))]
+        rows = self.conn.execute(
+            """SELECT DISTINCT r.kind, r.from_work_id, r.from_provision_id, r.relation_id
+                 FROM kb.relation r
+                 LEFT JOIN kb.provision fp ON fp.provision_id = r.from_provision_id
+                 LEFT JOIN kb.v_version_live fv ON fv.version_id = fp.version_id
+                 LEFT JOIN kb.versions_on(%(on)s) wv ON wv.work_id = r.from_work_id
+                WHERE r.kind = ANY(%(kinds)s)
+                  AND (r.to_provision_id = ANY(%(ps)s) OR r.to_work_id = %(w)s)
+                  AND coalesce(fv.work_id, r.from_work_id) <> %(w)s
+                  AND coalesce(fv.version_date, wv.version_date) > %(vd)s
+                  AND (fv.version_id IS NULL OR coalesce(fv.effective_from, fv.version_date) <= %(on)s)
+                  AND (r.from_work_id IS NULL OR wv.version_id IS NOT NULL)
+                ORDER BY r.relation_id""",
+            {
+                "kinds": list(CHANGING),
+                "ps": twins or [p["provision_id"]],
+                "w": work["work_id"],
+                "vd": v["version_date"],
+                "on": self.s.as_of,
+            },
+        ).fetchall()
+        readable = self._readable()
+        out = []
+        for r in rows:
+            target = self._describe(r["from_work_id"], r["from_provision_id"], readable)
+            if target:
+                out.append({"kind": r["kind"], "direction": "incoming", **target})
+        return out
 
     def _relations(self, work: dict, v: dict, p: dict | None) -> tuple[list[dict], list[dict]]:
         """kb_related's relations and external links of a resolved work, version and provision (see kb_related)."""

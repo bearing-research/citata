@@ -339,6 +339,15 @@ def test_get_lists_what_amends_or_repeals_a_provision(law_conn, load_dam, texts,
         ("repeals", "incoming", "WH1"),
     ]
     assert s.kb_get("WH1#3.1.2")["changed_by"] == []  # outgoing: it does the amending
+    # before the amending standard is in force (2025-06-01), nothing has changed the text yet
+    assert service(law_conn, dt.date(2025, 4, 1)).kb_get("DAM#第六条")["changed_by"] == []
+    # an article of the same work changing another is that work's own business, not a later document
+    load.add_relation(law_conn, "amends", "DAM@2024-12-01#第五条", "DAM@2024-12-01#第六条")
+    assert len(s.kb_get("DAM#第六条")["changed_by"]) == 2
+    # a version of DAM issued after the standard already holds the change: nothing is listed against it
+    load_dam(law_conn, "law_v2.txt", dt.date(2026, 5, 1))
+    load.confirm(law_conn, "DAM", dt.date(2026, 5, 1), "librarian", effective_from=dt.date(2026, 7, 1))
+    assert service(law_conn, dt.date(2026, 8, 1)).kb_get("DAM#第六条")["changed_by"] == []
 
 
 def test_a_long_provision_warns_that_phrases_will_be_missed(conn, texts, service, tmp_path):

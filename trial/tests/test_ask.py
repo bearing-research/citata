@@ -131,7 +131,7 @@ def test_a_long_search_ends_in_an_answer(signed_in, settings):
     seen = []  # per call: the tools offered, and whether it was told to answer now
 
     def endless(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
-        seen.append(({t.name for t in info.function_tools}, "Answer now" in (info.instructions or "")))
+        seen.append(({t.name for t in info.function_tools}, "请根据已经读到的条文作答" in (info.instructions or "")))
         done = returns(messages)
         if info.function_tools:
             if len(done) == 1:
@@ -141,7 +141,7 @@ def test_a_long_search_ends_in_an_answer(signed_in, settings):
         out = {"text": "业务结束后三十日内移交。[1]", "citations": [{"ref": DAM4, "quote": QUOTE}]}
         return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, out)])
 
-    c = signed_in(FunctionModel(endless, model_name="scripted"), settings=replace(settings, max_model_calls=5))
+    c = signed_in(FunctionModel(endless, model_name="scripted"), settings=replace(settings, max_model_calls=6))
     page = wait(c, ask(c))
     assert "原文核对一致" in page and "这次没有答出来" not in page
     assert len(seen) == 4  # three with the tools, then the answer
@@ -576,9 +576,9 @@ def test_pool_and_cap_settings(monkeypatch):
     monkeypatch.setenv("TRIAL_MODEL_MAX_TOKENS", "4096")
     s = config.from_env()
     assert (s.max_running, s.db_pool, s.max_tokens) == (2, 3, 4096)
-    monkeypatch.setenv("TRIAL_MAX_MODEL_CALLS", "2")
+    monkeypatch.setenv("TRIAL_MAX_MODEL_CALLS", "3")
     with pytest.raises(ConfigError):
-        config.from_env()  # one call to look and one to answer is too few
+        config.from_env()  # three are kept for answering, so none would be left to look
     monkeypatch.delenv("TRIAL_MAX_MODEL_CALLS")
     monkeypatch.setenv("TRIAL_MODEL_MAX_TOKENS", "0")
     assert config.from_env().max_tokens == 0  # none sent

@@ -184,8 +184,8 @@ class Provision(BaseModel):
     superseded_by: SupersededBy | None = None
     changed_by: list[Relation] = Field(
         default_factory=list,
-        description="Provisions or works of other documents that amend or repeal this one (as kb_related lists "
-        "them, incoming): read them before relying on this text",
+        description="Provisions or works of other documents, issued after this version and in force on as_of, that "
+        "amend or repeal this one: read them before relying on this text",
     )
 
 

@@ -85,7 +85,7 @@ def build(session: Session, conn) -> MCPServer:
         description=(
             "Fetch one provision by citation, with its tables and figures, version dates and status, and the newer "
             "version if there is one (the same article there, under its new number if it was renumbered), and in "
-            "'changed_by' the provisions of other documents that amend or repeal it. context=N adds up to 5 "
+            "'changed_by' the provisions of later documents in force that amend or repeal it. context=N adds up to 5 "
             "neighbouring provisions on each side. A citation that "
             "names a paragraph or item (第二款, 第三项) also returns that part as 'pinpoint'. " + FORMS
         )
