@@ -52,7 +52,7 @@ def invite(code: str) -> None:
 
 @app.command("export")
 def export_files(out: Annotated[Path, typer.Argument(file_okay=False)]) -> None:
-    """Write questions.tsv, gold.tsv, judgments.tsv, misses.tsv and answers.tsv into a new directory."""
+    """Write questions.tsv, gold.tsv, judgments.tsv, misses.tsv, answers.tsv and outcomes.tsv into a new directory."""
     if out.exists():
         typer.echo(f"refused: {out} exists", err=True)
         raise typer.Exit(2)

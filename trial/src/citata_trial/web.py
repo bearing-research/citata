@@ -644,7 +644,15 @@ def create_app(settings: Settings | None = None, model: Model | None = None) -> 
         # A new invite link is shown once: it comes in a short-lived cookie, never in the URL, and is dropped here.
         code = request.cookies.get(LINK_COOKIE, "")
         link = f"{s.base_url}/invite/{code}" if code else ""
-        r = page(request, "admin.html", t, testers=testers, link=link)
+        r = page(
+            request,
+            "admin.html",
+            t,
+            testers=testers,
+            link=link,
+            feedback=store.feedback(conn),
+            feedback_limit=store.FEEDBACK_LIMIT,
+        )
         if code:
             r.delete_cookie(LINK_COOKIE, path="/admin")
         return r

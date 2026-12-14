@@ -1,5 +1,6 @@
 """Questions, searches, answers, judgements and misses in the trial database. Every function that takes a
-question id also takes the tester, and touches nothing of another tester's."""
+question id also takes the tester, and touches nothing of another tester's; only feedback(), for admins, reads
+everyone's."""
 
 from __future__ import annotations
 
@@ -13,6 +14,7 @@ from citata_trial.config import TZ
 GRADES = {"hit": {"yes": 2, "partial": 1, "no": 0}, "cite": {"right": 2, "wrong": 0}}
 RATINGS = ("right", "partial", "wrong")
 OUTCOMES = ("found", "partial", "none")
+FEEDBACK_LIMIT = 50  # questions in the admin page's list
 
 
 class Refused(Exception):
@@ -230,7 +232,7 @@ def rate(conn, answer_id: int, tester_id: int, label: str | None, correction: st
     if label is not None and label not in RATINGS:
         raise Refused("unknown rating")
     row = conn.execute(
-        """UPDATE trial.answer a SET rating = %s, correction = nullif(%s, '')
+        """UPDATE trial.answer a SET rating = %s, correction = nullif(%s, ''), rated_at = now()
              FROM trial.question q
             WHERE a.answer_id = %s AND q.question_id = a.question_id AND q.tester_id = %s AND a.status = 'done'
         RETURNING a.question_id""",
@@ -279,4 +281,27 @@ def mine(conn, tester_id: int, limit: int = 50) -> list[dict]:
         """SELECT q.*, (SELECT count(*) FROM trial.judgment j WHERE j.question_id = q.question_id) AS judged
              FROM trial.question q WHERE q.tester_id = %s ORDER BY q.question_id DESC LIMIT %s""",
         (tester_id, limit),
+    ).fetchall()
+
+
+def feedback(conn, limit: int = FEEDBACK_LIMIT) -> list[dict]:
+    """What testers wrote or rated, for the admin page: the questions (of every tester) that have an outcome, a
+    comment, an answer rated or corrected, or a note of where the answer is, the latest feedback first, whenever the
+    question was asked (said_at: when it was last given). Testers by code, as in the export."""
+    return conn.execute(
+        """SELECT q.question_id, q.text, q.mode, q.outcome, q.comment, t.code, a.rated, m.notes,
+                  coalesce(greatest(q.finished_at, a.at, m.at), q.created_at) AS said_at
+             FROM trial.question q JOIN trial.tester t USING (tester_id)
+             LEFT JOIN LATERAL (
+                  SELECT jsonb_agg(jsonb_build_object('prompt', prompt, 'rating', rating, 'correction', correction)
+                                   ORDER BY answer_id) AS rated, max(rated_at) AS at
+                    FROM trial.answer
+                   WHERE question_id = q.question_id AND (rating IS NOT NULL OR correction IS NOT NULL)) a ON true
+             LEFT JOIN LATERAL (
+                  SELECT jsonb_agg(jsonb_build_object('text', text, 'citation', citation) ORDER BY miss_id) AS notes,
+                         max(created_at) AS at
+                    FROM trial.miss WHERE question_id = q.question_id) m ON true
+            WHERE q.outcome IS NOT NULL OR q.comment IS NOT NULL OR a.rated IS NOT NULL OR m.notes IS NOT NULL
+            ORDER BY said_at DESC, q.question_id DESC LIMIT %s""",
+        (limit,),
     ).fetchall()
