@@ -508,3 +508,50 @@ def test_contents_lists_what_is_in_force_and_readable(svc):
     assert {c["corpus_key"]: c for c in later["corpora"]}["law"]["works"][0]["version_date"] == "2026-05-01"
     early = svc(as_of=dt.date(2024, 1, 1)).contents()
     assert {c["corpus_key"]: c for c in early["corpora"]}["law"]["works"] == []  # nothing in force yet
+
+
+def test_a_title_searches_its_work_first(svc):
+    """The text of an act does not hold its own title: the other words are searched in the work the title names."""
+    s = svc()
+    for q in ("示例档案管理办法 开放格式", "《示例档案管理办法》 开放格式", "dam 开放格式"):
+        r = s.kb_search(q)
+        assert (r["match_mode"], r["hits"][0]["citation"], r["hits"][0]["match"]) == (
+            "all",
+            "DAM@2024-12-01#第六条",
+            "title",
+        ), q
+    # the version in force on the date, each provision once
+    hits = svc(dt.date(2026, 8, 1)).kb_search("示例档案管理办法 档案", limit=50)["hits"]
+    cited = [h["citation"] for h in hits]
+    assert cited[0].startswith("DAM@2026-05-01#") and len(cited) == len(set(cited))
+    # several words make one name, in a spaced language too
+    r = s.kb_search("a short paper written for the tests depth")
+    assert r["hits"][0]["match"] == "title" and r["hits"][0]["citation"].startswith("OB2025@")
+
+
+def test_a_title_alone_finds_its_work(svc):
+    r = svc().kb_search("示例仓储建筑设计标准")
+    assert r["hits"][0]["match"] == "title" and r["hits"][0]["citation"].startswith("WH1@")
+
+
+def test_a_title_keeps_filters_read_rules_and_the_fallback(svc):
+    s = svc()
+    assert s.kb_search("示例档案管理办法 开放格式", corpus="std", match="all")["hits"] == []
+    assert s.kb_search("示例档案管理办法 开放格式", filters={"doc_type": "规程"})["hits"] == []
+    assert all(h["match"] != "title" for h in s.kb_search("内部示例规定 档案")["hits"])  # only 'legal' reads it
+    assert svc(groups=("legal",)).kb_search("内部示例规定 档案")["hits"][0]["citation"].startswith("SECRET@")
+    # another word that its work lacks: any word, its work still first
+    r = s.kb_search("示例档案管理办法 开放格式 飞机")
+    assert r["match_mode"] == "any" and r["hits"][0]["match"] == "title"
+    assert s.kb_search("示例档案管理办法 飞机", match="all")["hits"] == []
+    # part of a title is not a name
+    assert all(h["match"] != "title" for h in s.kb_search("档案 格式")["hits"])
+
+
+def test_names_of_a_work():
+    from citata.service import _work_names
+
+    law = {"title": "中华人民共和国示例法", "short": None, "cite_key": "示例法"}
+    assert _work_names(law) == {"中华人民共和国示例法", "示例法"}
+    std = {"title": "示例准则第12号——仓库 盘点", "short": "盘点准则", "cite_key": "S12"}
+    assert _work_names(std) == {"示例准则第12号——仓库盘点", "盘点准则", "s12", "仓库盘点"}
