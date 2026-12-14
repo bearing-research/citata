@@ -362,7 +362,7 @@ class Browser:
     def _other(self, work_id: int | None, provision_id: int | None, readable: list[str]) -> dict | None:
         if provision_id:
             r = self.conn.execute(
-                """SELECT p.provision_id, p.path, v.version_date, w.cite_key, w.title, w.corpus_key
+                """SELECT p.provision_id, p.path, v.version_date, w.cite_key, v.title, w.corpus_key
                      FROM kb.provision p JOIN kb.version v USING (version_id) JOIN kb.work w USING (work_id)
                     WHERE p.provision_id = %s""",
                 (provision_id,),

@@ -615,8 +615,35 @@ def test_the_longest_name_wins(law_conn, load_dam, texts):
 def test_names_of_a_work():
     from citata.service import _work_names
 
-    law = {"title": "中华人民共和国示例法", "short": None, "cite_key": "示例法"}
+    law = {"titles": ["中华人民共和国示例法"], "short": None, "cite_key": "示例法"}
     assert _work_names(law) == {"中华人民共和国示例法", "示例法"}
     assert _work_names({**law, "short": "WHO", "cite_key": "LAW"}) == {"中华人民共和国示例法", "示例法"}
-    std = {"title": "示例准则第12号——仓库 盘点", "short": "盘点准则", "cite_key": "S12"}
+    std = {"titles": ["示例准则第12号——仓库 盘点"], "short": "盘点准则", "cite_key": "S12"}
     assert _work_names(std) == {"示例准则第12号仓库盘点", "盘点准则", "s12", "仓库盘点"}
+
+
+def test_each_version_keeps_its_own_title_and_number(law_conn, service, texts):
+    """An amendment renames the work: each version is shown under its own title and number, and either title finds it."""
+    conn = law_conn
+    for file, day, title, number in (
+        ("law_v1.txt", dt.date(2024, 12, 1), "示例档案管理暂行办法", "示例〔2024〕1号"),
+        ("law_v2.txt", dt.date(2026, 5, 1), "示例档案管理办法", None),
+    ):
+        load.load_version(conn, "law", "REN", title, texts / file, day, effective_from=day, doc_number=number)
+        load.confirm(conn, "REN", day, "librarian")
+    old, new = service(conn, dt.date(2025, 6, 30)), service(conn, dt.date(2026, 8, 1))
+    named = [{k: s.kb_get("REN#第四条")["work"][k] for k in ("title", "doc_number")} for s in (old, new)]
+    assert named == [
+        {"title": "示例档案管理暂行办法", "doc_number": "示例〔2024〕1号"},
+        {"title": "示例档案管理办法", "doc_number": None},
+    ]
+    versions = new.kb_versions("REN")
+    assert versions["work"]["title"] == "示例档案管理办法"
+    assert [(v["title"], v["doc_number"]) for v in versions["versions"]] == [tuple(n.values()) for n in named]
+    held = [w["title"] for c in old.contents()["corpora"] for w in c["works"] if w["cite_key"] == "REN"]
+    assert held == ["示例档案管理暂行办法"]
+    # by either title, on either day; a hit carries its version's title
+    for s, title in ((old, named[0]["title"]), (new, named[1]["title"])):
+        assert s.kb_get("《示例档案管理暂行办法》第四条")["citation"].startswith("REN@")
+        hits = s.kb_search("示例档案管理暂行办法 移交")["hits"]
+        assert hits and {h["title"] for h in hits if h["citation"].startswith("REN@")} == {title}

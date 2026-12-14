@@ -38,6 +38,8 @@ PER_TERM = 10  # provisions kept for each term, after the seeds and those alread
 MAX_REFERENCES = 20
 MAX_VOCAB = 2000  # seed tokens whose document frequency is counted, taken from each seed in turn
 CANDIDATES = 3  # terms ranked for each one asked for, since some find nothing new
+# SQL: every title work `w` goes by, as an array: its own and those of its live versions, as an amendment may rename it
+TITLES = """ARRAY(SELECT w.title UNION SELECT t.title FROM kb.v_version_live t WHERE t.work_id = w.work_id)"""
 CHANGING = ("amends", "repeals")  # the relation kinds kb_get lists as changed_by
 _MATCHINGS: dict[tuple, lineage.Matching] = {}  # see Service._matching
 _MATCHINGS_LOCK = threading.Lock()
@@ -116,10 +118,13 @@ class Service:
         # A strict key (KEY@DATE, KEY#PATH) is only ever a citation key: a typo must not land on another work.
         if not rows and t and not c.strict:
             rows = self.conn.execute(
-                base + " AND (w.title = %(t)s OR w.attrs->>'short_title' = %(t)s)", {"r": readable, "t": t}
+                base + f" AND (w.attrs->>'short_title' = %(t)s OR %(t)s = ANY({TITLES}))", {"r": readable, "t": t}
             ).fetchall()
             if not rows:
-                rows = self.conn.execute(base + " AND strpos(w.title, %(t)s) > 0", {"r": readable, "t": t}).fetchall()
+                rows = self.conn.execute(
+                    base + f" AND EXISTS (SELECT 1 FROM unnest({TITLES}) n WHERE strpos(n, %(t)s) > 0)",
+                    {"r": readable, "t": t},
+                ).fetchall()
             if len(rows) > 1:
                 raise NotFound(f"{t!r} matches {len(rows)} works: " + ", ".join(r["cite_key"] for r in rows[:10]))
         if not rows:
@@ -177,6 +182,8 @@ class Service:
     def _version_info(self, work: dict, v: dict) -> dict:
         return {
             "version_date": _d(v["version_date"]),
+            "title": v["title"],
+            "doc_number": v["doc_number"],
             "promulgated_on": _d(v["promulgated_on"]),
             "effective_from": _d(v["effective_from"]),
             "effective_to": _d(v["effective_to"]),
@@ -526,12 +533,13 @@ class Service:
         out: list[tuple[int, str, int, str]] = []
         seen = set(skip)
         readable = self._readable()
-        holders: dict[str, set[int]] = {}  # title or short title of each readable work, to the works that have it
+        holders: dict[str, set[int]] = {}  # titles and short title of each readable work, to the works that have them
         for r in self.conn.execute(
-            "SELECT work_id, title, attrs->>'short_title' AS short FROM kb.work WHERE corpus_key = ANY(%s)",
+            f"""SELECT w.work_id, {TITLES} AS titles, w.attrs->>'short_title' AS short
+                  FROM kb.work w WHERE w.corpus_key = ANY(%s)""",
             (readable,),
         ).fetchall():
-            for t in (r["title"], r["short"]):
+            for t in (*r["titles"], r["short"]):
                 if t:
                     holders.setdefault(t, set()).add(r["work_id"])
         # A title several works share names none of them: a citation under it is followed nowhere.
@@ -667,7 +675,7 @@ class Service:
         are the whole of one of its names (`_work_names`), or hold its number (第1312号) and are part of its title;
         a name two works share names neither."""
         rows = self.conn.execute(
-            """SELECT w.work_id, w.corpus_key, w.cite_key, w.title, w.issuer, w.doc_type,
+            f"""SELECT w.work_id, w.corpus_key, w.cite_key, {TITLES} AS titles, w.issuer, w.doc_type,
                       w.attrs->>'short_title' AS short,
                       (SELECT p.provision_id FROM kb.provision p WHERE p.version_id = v.version_id
                         ORDER BY p.ordinal LIMIT 1) AS first
@@ -699,7 +707,7 @@ class Service:
                     break
                 held = names.get(key, [])
                 if j == i and not held and RE_DOC_NUMBER.search(key):
-                    held = [r for r in rows if key in _name_key(r["title"])]
+                    held = [r for r in rows if any(key in _name_key(t) for t in r["titles"])]
                 if held and not (j == i and found):  # a longer name that works share leaves no shorter one either
                     found, end = (held[0] if len(held) == 1 else None), j + 1
             if found is None:
@@ -714,7 +722,7 @@ class Service:
     def _hit(self, provision_id: int, words: list[str] | None, match: str, rank: float | None = None) -> dict:
         r = self.conn.execute(
             """SELECT p.*, v.version_date, v.effective_from, v.effective_to, v.end_reason, v.work_id,
-                      w.cite_key, w.title, w.corpus_key,
+                      w.cite_key, v.title, w.corpus_key,
                       EXISTS (SELECT 1 FROM kb.v_version_live n WHERE n.work_id = v.work_id
                                  AND n.version_date > v.version_date) AS newer_version
                  FROM kb.provision p JOIN kb.v_version_live v USING (version_id) JOIN kb.work w ON w.work_id = v.work_id
@@ -746,7 +754,11 @@ class Service:
             "notice": NOTICE,
             "as_of": _d(self.s.as_of),
             "citation": _citation({**work, **v, "path": p["path"]}),
-            "work": {k: work[k] for k in ("cite_key", "title", "issuer", "doc_type", "doc_number", "corpus_key")},
+            # named as the version read names itself
+            "work": {
+                **{k: work[k] for k in ("cite_key", "issuer", "doc_type", "corpus_key")},
+                **{k: v[k] for k in ("title", "doc_number")},
+            },
             "version": self._version_info(work, v),
             "heading_path": p["heading_path"],
             "text": p["body"],
@@ -811,12 +823,12 @@ class Service:
         self.log("contents", {})
         corpora = [{**c, "works": []} for c in self.corpora()]
         rows = self.conn.execute(
-            """SELECT v.corpus_key, w.cite_key, w.title, w.issuer, w.doc_type, w.doc_number,
+            """SELECT v.corpus_key, w.cite_key, v.title, w.issuer, w.doc_type, v.doc_number,
                       v.version_date, v.effective_from,
                       (SELECT count(*) FROM kb.provision p WHERE p.version_id = v.version_id) AS provisions
                  FROM kb.versions_on(%(d)s) v JOIN kb.work w USING (work_id)
                 WHERE v.corpus_key = ANY(%(r)s)
-                ORDER BY v.corpus_key, w.title, w.cite_key""",
+                ORDER BY v.corpus_key, v.title, w.cite_key""",
             {"d": self.s.as_of, "r": [c["corpus_key"] for c in corpora]},
         ).fetchall()
         by_key = {c["corpus_key"]: c for c in corpora}
@@ -851,7 +863,11 @@ class Service:
         return {
             "notice": NOTICE,
             "as_of": _d(self.s.as_of),
-            "work": {k: w[k] for k in ("cite_key", "title", "issuer", "doc_type", "doc_number", "corpus_key")},
+            # named as its latest version names itself
+            "work": {
+                **{k: w[k] for k in ("cite_key", "issuer", "doc_type", "corpus_key")},
+                **{k: (vs[-1] if vs else w)[k] for k in ("title", "doc_number")},
+            },
             "versions": out,
         }
 
@@ -966,8 +982,8 @@ class Service:
     def _describe(self, work_id, provision_id, readable) -> dict | None:
         if provision_id:
             r = self.conn.execute(
-                """SELECT p.path, v.version_date, v.cite_key, w.title, v.corpus_key FROM kb.provision p
-                     JOIN kb.v_version_live v USING (version_id) JOIN kb.work w USING (work_id)
+                """SELECT p.path, v.version_date, v.cite_key, v.title, v.corpus_key FROM kb.provision p
+                     JOIN kb.v_version_live v USING (version_id)
                     WHERE p.provision_id = %s""",
                 (provision_id,),
             ).fetchone()
@@ -976,8 +992,8 @@ class Service:
                 return None
             return {"target": _citation(r), "title": r["title"]}
         r = self.conn.execute(
-            """SELECT w.cite_key, w.title, w.corpus_key FROM kb.work w
-                WHERE w.work_id = %s AND EXISTS (SELECT 1 FROM kb.v_version_live v WHERE v.work_id = w.work_id)""",
+            """SELECT cite_key, title, corpus_key FROM kb.v_version_live
+                WHERE work_id = %s ORDER BY version_date DESC LIMIT 1""",
             (work_id,),
         ).fetchone()
         # A work with no published version is left out too.
@@ -1058,15 +1074,17 @@ def _name_key(s: str) -> str:
 
 
 def _work_names(work: dict) -> set[str]:
-    """The names a work goes by in a search, as `_name_key` gives them: its title, short title and citation key; a
+    """The names a work goes by in a search, as `_name_key` gives them: its titles (`TITLES`), short title and citation key; a
     Chinese law's title without 中华人民共和国; and what follows the dash in a numbered title
     (中国注册会计师审计准则第1312号——函证). A key or short title that is one word of Latin letters is left out: it
     may be an ordinary word (DAM), so a key counts only as it is written (`_titled`)."""
-    title = _name_key(work["title"])
-    names = {title, title.removeprefix("中华人民共和国")}
+    names = set()
+    for title in work["titles"]:
+        key = _name_key(title)
+        names |= {key, key.removeprefix("中华人民共和国")}
+        if RE_DOC_NUMBER.search(key) and "——" in title:
+            names.add(_name_key(title.rsplit("——", 1)[1]))
     names |= {_name_key(n) for n in (work["short"] or "", work["cite_key"]) if not re.fullmatch(r"[A-Za-z]+", n)}
-    if RE_DOC_NUMBER.search(title) and "——" in work["title"]:
-        names.add(_name_key(work["title"].rsplit("——", 1)[1]))
     return {n for n in names if len(n) >= 2}
 
 

@@ -111,6 +111,8 @@ class Changes(BaseModel):
 
 class VersionInfo(BaseModel):
     version_date: str
+    title: str = Field(description="The work's title as this version gives it")
+    doc_number: str | None = Field(description="The issuer's number of this version; null if not recorded")
     promulgated_on: str | None
     effective_from: str | None
     effective_to: str | None

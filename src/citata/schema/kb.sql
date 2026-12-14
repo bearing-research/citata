@@ -38,10 +38,10 @@ CREATE TABLE kb.work (
     work_id     bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     corpus_key  text NOT NULL REFERENCES kb.corpus,
     cite_key    text NOT NULL UNIQUE CHECK (cite_key <> '' AND cite_key !~ '[@#[:space:]]'),  -- first part of a citation key
-    title       text NOT NULL,
+    title       text NOT NULL,                          -- the name the work goes by; each version keeps its own
     issuer      text,
     doc_type    text,
-    doc_number  text,                                   -- the issuer's own number, where there is one
+    doc_number  text,                                   -- the issuer's own number, as first loaded; each version keeps its own
     attrs       jsonb NOT NULL DEFAULT '{}',            -- set by the corpus: authors, year and DOI for a paper
     created_at  timestamptz NOT NULL DEFAULT now()
 );
@@ -50,6 +50,8 @@ CREATE TABLE kb.version (
     version_id          bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     work_id             bigint NOT NULL REFERENCES kb.work,
     version_date        date NOT NULL,                  -- second part of a citation key
+    title               text NOT NULL CHECK (title <> ''),  -- as this version gives it: an amendment may rename a work
+    doc_number          text,                           -- the issuer's number of this version; null if not known
     promulgated_on      date,
     effective_from      date,
     effective_to        date,                           -- first day it no longer applies; null while no end is known
@@ -211,9 +213,10 @@ DECLARE
     dated boolean;
 BEGIN
     -- Identity and source never change.
-    IF (NEW.work_id, NEW.version_date, NEW.source_hash, NEW.source_type, NEW.retrieved_at, NEW.created_at)
-       IS DISTINCT FROM (OLD.work_id, OLD.version_date, OLD.source_hash, OLD.source_type, OLD.retrieved_at,
-                         OLD.created_at)
+    IF (NEW.work_id, NEW.version_date, NEW.title, NEW.source_hash, NEW.source_type, NEW.retrieved_at, NEW.created_at)
+       IS DISTINCT FROM (OLD.work_id, OLD.version_date, OLD.title, OLD.source_hash, OLD.source_type,
+                         OLD.retrieved_at, OLD.created_at)
+       OR NEW.doc_number IS DISTINCT FROM OLD.doc_number
        OR NEW.source_url IS DISTINCT FROM OLD.source_url THEN
         RAISE EXCEPTION 'citata: the identity and source of version % cannot change', OLD.version_id
             USING ERRCODE = 'restrict_violation';

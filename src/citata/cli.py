@@ -187,14 +187,14 @@ def load_cmd(
     file: ExistingFile,
     corpus: Annotated[str, typer.Option()],
     work: Annotated[str, typer.Option(help="Citation key of the work.")],
-    title: Annotated[str, typer.Option()],
+    title: Annotated[str, typer.Option(help="As this version gives it; an amendment may rename a work.")],
     version_date: DateOpt,
     effective_from: OptDateOpt = None,
     promulgated_on: OptDateOpt = None,
     source_url: Annotated[str | None, typer.Option()] = None,
     issuer: Annotated[str | None, typer.Option()] = None,
     doc_type: Annotated[str | None, typer.Option()] = None,
-    doc_number: Annotated[str | None, typer.Option()] = None,
+    doc_number: Annotated[str | None, typer.Option(help="The issuer's number of this version.")] = None,
 ) -> None:
     """Load one version of a work. Refused unless the file passes its profile's checks."""
     with _refusals(), connect() as conn:

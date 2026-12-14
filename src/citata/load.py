@@ -100,6 +100,8 @@ def load_version(
     doc_number: str | None = None,
     attrs: dict | None = None,
 ) -> tuple[int, SplitResult]:
+    """Load a file as a version of the work, made on its first load. The title and number are kept with the version,
+    as it gives them; issuer, doc_type and attrs are the work's, and count on its first load only."""
     # One read: the bytes that are hashed and stored are the bytes that are split.
     data, text = read_text(path)
     c = _corpus(conn, corpus)
@@ -124,12 +126,14 @@ def load_version(
             (work["work_id"], version_date),
         ).fetchone()
         v = conn.execute(
-            """INSERT INTO kb.version (work_id, version_date, promulgated_on, effective_from, replaces_version_id,
+            """INSERT INTO kb.version (work_id, version_date, title, doc_number, promulgated_on, effective_from, replaces_version_id,
                                        source_url, source_hash, source_type, retrieved_at)
-               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING version_id""",
+               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING version_id""",
             (
                 work["work_id"],
                 version_date,
+                title,
+                doc_number,
                 promulgated_on,
                 effective_from,
                 prev["version_id"] if prev else None,
