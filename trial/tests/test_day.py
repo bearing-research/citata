@@ -1,7 +1,7 @@
 """The day a question is about: today unless the tester chooses another."""
 
 import re
-import time
+from dataclasses import replace
 
 import pytest
 from pydantic_ai.messages import ModelResponse, ToolCallPart
@@ -40,9 +40,10 @@ def test_a_day_before_any_version_finds_nothing_and_says_why(signed_in):
     assert "没有找到结果" in page and "可能是当时的版本尚未收录" in page
 
 
+@pytest.mark.parametrize("on", ["2024-02-30", "0022-06-30", "2205-06-30", "x"])
 @pytest.mark.parametrize("url", ["/ask", "/search"])
-def test_a_bad_date_is_refused(signed_in, trial_conn, url):
-    r = signed_in().post(url, data={"text": "档案 移交", "on": "2024-02-30"})
+def test_a_bad_date_is_refused(signed_in, trial_conn, url, on):
+    r = signed_in().post(url, data={"text": "档案 移交", "on": on})
     assert r.status_code == 422 and "日期无效" in r.json()["detail"]
     assert trial_conn.execute("SELECT count(*) AS n FROM trial.question").fetchone()["n"] == 0
 
@@ -72,16 +73,7 @@ def answering(seen: list) -> FunctionModel:
     return FunctionModel(fn, model_name="scripted")
 
 
-def wait(c, qid: int) -> str:
-    for _ in range(600):
-        page = c.get(f"/q/{qid}").text
-        if "data-poll=" not in page:
-            return page
-        time.sleep(0.1)
-    raise AssertionError("the answer did not finish")
-
-
-def test_an_answer_and_its_follow_up_rest_on_that_day(signed_in, trial_conn, grab):
+def test_an_answer_and_its_follow_up_rest_on_that_day(signed_in, trial_conn, grab, wait):
     seen: list[str | None] = []
     c = signed_in(answering(seen))
     r = c.post("/ask", data={"text": "档案多久要移交？", "on": "2022-06-30"})
@@ -97,7 +89,7 @@ def test_an_answer_and_its_follow_up_rest_on_that_day(signed_in, trial_conn, gra
     assert rows[0][-1] == "as_of" and rows[1][-1] == "2022-06-30"
 
 
-def test_todays_prompt_does_not_mention_a_day(signed_in, grab):
+def test_todays_prompt_does_not_mention_a_day(signed_in, grab, wait):
     seen: list[str | None] = []
     c = signed_in(answering(seen))
     r = c.post("/ask", data={"text": "档案多久要移交？", "on": "2025-01-01"})
@@ -111,3 +103,47 @@ def test_the_list_of_documents_and_the_form_take_a_day(signed_in):
     assert "没有收录 2019-12-31 有效的文件" in c.get("/kb?on=2019-12-31").text
     assert 'type="date" value="2022-06-30"' in c.get("/?mode=search&on=2022-06-30").text
     assert 'type="date" value="2025-01-01"' in c.get("/").text
+
+
+def test_a_page_left_open_overnight_still_means_today(signed_in):
+    page = signed_in().post("/search", data={"text": "档案", "on": "2024-12-31", "shown": "2024-12-31"}).text
+    assert "依据 2025-01-01 有效的条文" in page
+
+
+def test_a_question_asked_for_today_stays_one_tomorrow(settings, signed_in, trial_conn):
+    c = signed_in(settings=replace(settings, as_of=None))
+    page = c.post("/search", data={"text": "档案 移交"}).text
+    qid = question_id(page)
+    assert NOT_TODAY not in page
+    trial_conn.execute("UPDATE trial.question SET as_of = as_of - 9, created_at = created_at - interval '9 days'")
+    trial_conn.commit()
+    assert NOT_TODAY not in c.get(f"/q/{qid}").text
+
+
+def test_a_day_to_come_is_worded_as_one(signed_in):
+    page = signed_in().post("/search", data={"text": "档案 移交", "on": "2026-01-01"}).text
+    assert "所选日期尚未到来" in page and NOT_TODAY not in page
+
+
+def test_the_next_question_keeps_the_day(signed_in):
+    c = signed_in()
+    page = c.post("/search", data={"text": "档案", "on": "2022-06-30"}).text
+    assert '"/?mode=search&amp;on=2022-06-30"' in page
+    r = c.post(f"/q/{question_id(page)}/feedback", data={"outcome": "found"})
+    assert 'name="on" type="date" value="2022-06-30"' in r.text
+
+
+def test_a_citation_of_another_days_version_is_marked(signed_in, grab, wait):
+    def fn(messages, info):
+        if not any(getattr(p, "tool_name", "") == "kb_get" for m in messages for p in m.parts):
+            return ModelResponse(parts=[ToolCallPart("kb_get", {"ref": "DAM@2024-01-01#第四条"})])
+        cite = {"ref": "DAM@2024-01-01#第四条", "quote": "业务活动结束后三十日内，经办人员应当将档案移交"}
+        return ModelResponse(
+            parts=[ToolCallPart(info.output_tools[0].name, {"text": "三十日 [1]", "citations": [cite]})]
+        )
+
+    c = signed_in(FunctionModel(fn, model_name="scripted"))
+    for on, marked in (("2022-06-30", True), ("2025-01-01", False)):
+        r = c.post("/ask", data={"text": "档案多久要移交？", "on": on})
+        page = wait(c, int(grab(r"/q/(\d+)", str(r.url))))
+        assert ("这一版本在 2022-06-30 并不有效" in page) is marked

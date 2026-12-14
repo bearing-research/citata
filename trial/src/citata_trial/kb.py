@@ -48,4 +48,4 @@ class KB:
 
     def check(self, person: str, as_of: dt.date, ref: str, quote: str | None) -> dict:
         with self.service(person, as_of) as svc:
-            return svc.check_quote(ref, quote, None)
+            return svc.check_quote(ref, quote, as_of)

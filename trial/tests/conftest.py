@@ -8,6 +8,7 @@ import datetime as dt
 import re
 import shutil
 import sys
+import time
 import uuid
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -151,3 +152,19 @@ def grab() -> Callable[[str, str], str]:
         return m.group(1)
 
     return find
+
+
+@pytest.fixture
+def wait() -> Callable[..., str]:
+    """wait(client, question_id, timeout=60): the question's page once no answer is running."""
+
+    def until_done(c, qid: int, timeout: float = 60) -> str:
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            page = c.get(f"/q/{qid}").text
+            if "data-poll" not in page:
+                return page
+            time.sleep(0.3)
+        raise AssertionError("the answer did not finish")
+
+    return until_done

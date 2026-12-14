@@ -93,14 +93,17 @@ if (filter) {
   });
 }
 
-// The home page: switching between 问答 and 搜条文, or taking an example, keeps the day chosen.
-const day = document.querySelector("form[action='/ask'] #on, form[action='/search'] #on");
+// The home page: the links to the other mode and to the examples carry the day chosen, none when it is today.
+const day = document.querySelector("#on[data-today]");
 if (day) {
-  document.addEventListener("click", (e) => {
-    const a = e.target.closest(".tabs a, a.starter");
-    if (!a || day.value === day.defaultValue && !new URLSearchParams(location.search).has("on")) return;
-    const u = new URL(a.href);
-    u.searchParams.set("on", day.value);
-    a.href = u;
-  });
+  const carry = () => {
+    for (const a of document.querySelectorAll(".tabs a, a.starter")) {
+      const u = new URL(a.href);
+      if (day.value && day.value !== day.dataset.today) u.searchParams.set("on", day.value);
+      else u.searchParams.delete("on");
+      a.href = u;
+    }
+  };
+  day.addEventListener("change", carry);
+  window.addEventListener("pageshow", carry); // also a page the browser restored, with the day as it was left
 }

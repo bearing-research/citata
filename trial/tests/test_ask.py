@@ -81,17 +81,7 @@ def ask(c, text="档案多久要移交？"):
     return int(r.headers["location"].rsplit("/", 1)[1])
 
 
-def wait(c, qid: int, timeout: float = 60) -> str:
-    end = time.monotonic() + timeout
-    while time.monotonic() < end:
-        page = c.get(f"/q/{qid}").text
-        if "data-poll" not in page:
-            return page
-        time.sleep(0.3)
-    raise AssertionError("the answer did not finish")
-
-
-def test_answer_with_checked_citation(signed_in, grab):
+def test_answer_with_checked_citation(signed_in, grab, wait):
     c = signed_in(scripted())
     qid = ask(c)
     page = wait(c, qid)
@@ -110,7 +100,7 @@ def test_answer_with_checked_citation(signed_in, grab):
     assert "已评价：正确" in c.get(f"/q/{qid}").text
 
 
-def test_reply_limit_sent_and_reported_model_shown(signed_in, settings):
+def test_reply_limit_sent_and_reported_model_shown(signed_in, settings, wait):
     """Every model call carries the reply limit; the answer shows the name the provider reported, not the one asked."""
     limits = []
     fn = script()
@@ -126,7 +116,7 @@ def test_reply_limit_sent_and_reported_model_shown(signed_in, settings):
     assert "模型：provider-v1-1017" in page and "模型：scripted" not in page
 
 
-def test_a_long_search_ends_in_an_answer(signed_in, settings):
+def test_a_long_search_ends_in_an_answer(signed_in, settings, wait):
     """A model that would search for ever is made to answer from what it has read when its calls run low."""
     seen = []  # per call: the tools offered, and whether it was told to answer now
 
@@ -149,7 +139,7 @@ def test_a_long_search_ends_in_an_answer(signed_in, settings):
     assert seen[3] == (set(), True)
 
 
-def test_one_feedback_panel_and_own_search_folded(signed_in, grab):
+def test_one_feedback_panel_and_own_search_folded(signed_in, grab, wait):
     c = signed_in(per_prompt(script()))
     qid = ask(c)
     page = wait(c, qid)
@@ -178,7 +168,7 @@ def test_one_feedback_panel_and_own_search_folded(signed_in, grab):
     assert f'name="answer_id" value="{last}"' in page and "已评价：部分正确" in page and "已评价：错误" in page
 
 
-def test_feedback_refuses_another_questions_answer(signed_in, grab):
+def test_feedback_refuses_another_questions_answer(signed_in, grab, wait):
     c = signed_in(scripted())
     q1 = ask(c)
     a1 = int(grab(r'id="a(\d+)"', wait(c, q1)))
@@ -187,7 +177,7 @@ def test_feedback_refuses_another_questions_answer(signed_in, grab):
     assert c.post(f"/q/{q2}/feedback", data={"answer_id": a1, "rating": "right"}).status_code == 404
 
 
-def test_time_tokens_and_cost(signed_in, trial_conn, grab):
+def test_time_tokens_and_cost(signed_in, trial_conn, grab, wait):
     from citata_trial import web
 
     c = signed_in(scripted())
@@ -238,7 +228,7 @@ def test_model_price_setting(monkeypatch, value, ok):
             config.from_env()
 
 
-def test_misquote_and_unknown_citation_are_flagged(signed_in):
+def test_misquote_and_unknown_citation_are_flagged(signed_in, wait):
     c = signed_in(scripted(quote="经办人员可以自行保管档案"))
     page = wait(c, ask(c))
     assert "原文中未找到这段引文" in page
@@ -247,7 +237,7 @@ def test_misquote_and_unknown_citation_are_flagged(signed_in):
     assert "引用的条文不存在" in page
 
 
-def test_model_searches_open_in_search(signed_in):
+def test_model_searches_open_in_search(signed_in, wait):
     c = signed_in(scripted())
     qid = ask(c)
     wait(c, qid)
@@ -255,7 +245,7 @@ def test_model_searches_open_in_search(signed_in):
     assert 'data-kind="hit"' in page and DAM4 in page
 
 
-def test_follow_up_continues_the_chat(signed_in):
+def test_follow_up_continues_the_chat(signed_in, wait):
     seen: list[int] = []
     base = script()
 
@@ -273,7 +263,7 @@ def test_follow_up_continues_the_chat(signed_in):
     assert seen[first] > seen[0]  # the follow-up's first request carried the earlier messages
 
 
-def test_failure_ends_the_answer_only(signed_in):
+def test_failure_ends_the_answer_only(signed_in, wait):
     def boom(messages, info):
         raise ValueError("model is down")
 
@@ -287,7 +277,7 @@ def test_failure_ends_the_answer_only(signed_in):
     assert f"→ {DAM4}" in c.get(f"/q/{qid}").text
 
 
-def test_a_note_alone_keeps_the_rating(signed_in, grab):
+def test_a_note_alone_keeps_the_rating(signed_in, grab, wait):
     c = signed_in(scripted())
     qid = ask(c)
     aid = int(grab(r'id="a(\d+)"', wait(c, qid)))
@@ -299,7 +289,7 @@ def test_a_note_alone_keeps_the_rating(signed_in, grab):
     assert '<input id="where" name="where" type="text" required' in page and page.count('name="where"') == 1
 
 
-def test_daily_limit(settings, signed_in):
+def test_daily_limit(settings, signed_in, wait):
     c = signed_in(scripted())
     for _ in range(settings.daily_limit):
         wait(c, ask(c))
@@ -308,7 +298,7 @@ def test_daily_limit(settings, signed_in):
     assert c.post("/search", data={"text": "档案"}).status_code == 200
 
 
-def test_export_includes_answers(signed_in, trial_conn, grab):
+def test_export_includes_answers(signed_in, trial_conn, grab, wait):
     from citata_trial import export
 
     c = signed_in(scripted())
@@ -331,7 +321,7 @@ def test_export_includes_answers(signed_in, trial_conn, grab):
     assert "DAM#第五条" in files["gold.tsv"]
 
 
-def test_the_models_cut_searches_are_recorded(signed_in, trial_conn):
+def test_the_models_cut_searches_are_recorded(signed_in, trial_conn, wait):
     from citata_trial import export
 
     base = script()
@@ -359,12 +349,12 @@ def test_status_of_unknown_answer(signed_in, path):
     assert signed_in().get(path).status_code == 404
 
 
-def test_a_tiny_quote_proves_nothing(signed_in):
+def test_a_tiny_quote_proves_nothing(signed_in, wait):
     c = signed_in(scripted(quote=" 档案 "))
     assert "原文中未找到这段引文" in wait(c, ask(c))
 
 
-def test_failed_answers_do_not_use_the_daily_limit(settings, signed_in):
+def test_failed_answers_do_not_use_the_daily_limit(settings, signed_in, wait):
     def boom(messages, info):
         raise ValueError("model is down")
 
@@ -374,7 +364,7 @@ def test_failed_answers_do_not_use_the_daily_limit(settings, signed_in):
     assert c.post("/ask", data={"text": "还能问"}, follow_redirects=False).status_code == 303
 
 
-def test_ask_judgements_export_without_a_rating(signed_in, trial_conn, grab):
+def test_ask_judgements_export_without_a_rating(signed_in, trial_conn, grab, wait):
     from citata_trial import export
 
     c = signed_in(scripted())
@@ -391,7 +381,7 @@ def test_ask_judgements_export_without_a_rating(signed_in, trial_conn, grab):
     assert f"{pid}\tDAM#第四条\n" in files["gold.tsv"]  # 引用有误 is about the quote, not the article
 
 
-def test_a_refused_read_shows_in_the_steps(signed_in):
+def test_a_refused_read_shows_in_the_steps(signed_in, wait):
     base = script()
 
     def fn(messages, info):
@@ -414,7 +404,7 @@ def test_a_refused_read_shows_in_the_steps(signed_in):
     assert "读取：DAM@2024-01-01#第九十九条（条文不存在）" in page
 
 
-def test_the_deployments_prompt_and_wording_are_used(settings, signed_in, tmp_path):
+def test_the_deployments_prompt_and_wording_are_used(settings, signed_in, tmp_path, wait):
     (tmp_path / "site.toml").write_text(
         'instructions = "只按条文回答。测试提示词。"\nstarters = ["档案多久要移交？"]\nfooter = "测试页脚"\n',
         encoding="utf-8",
@@ -467,7 +457,7 @@ def test_one_answer_at_a_time_per_question(trial_conn):
 
 
 @pytest.mark.parametrize("missing", [False, True])
-def test_a_follow_on_search_shows_in_the_steps(signed_in, missing):
+def test_a_follow_on_search_shows_in_the_steps(signed_in, missing, wait):
     base = script()
     gone = "DAM@2024-01-01#第九十九条"
 
@@ -523,7 +513,7 @@ def snippet_citer(read_on_retry: bool) -> FunctionModel:
     return FunctionModel(fn, model_name="scripted")
 
 
-def test_a_citation_from_a_snippet_is_sent_back_to_be_read(signed_in, trial_conn):
+def test_a_citation_from_a_snippet_is_sent_back_to_be_read(signed_in, trial_conn, wait):
     c = signed_in(snippet_citer(read_on_retry=True))
     qid = ask(c)
     page = wait(c, qid)
@@ -532,13 +522,13 @@ def test_a_citation_from_a_snippet_is_sent_back_to_be_read(signed_in, trial_conn
     assert [x["read"] for x in row["citations"]] == [True]
 
 
-def test_a_citation_still_unread_is_marked(signed_in):
+def test_a_citation_still_unread_is_marked(signed_in, wait):
     c = signed_in(snippet_citer(read_on_retry=False))
     page = wait(c, ask(c))
     assert "引文与原文一致" in page and "模型没有读这一条的全文，只看了搜索摘要" in page
 
 
-def test_the_read_check_runs_after_another_retry(signed_in):
+def test_the_read_check_runs_after_another_retry(signed_in, wait):
     """An answer refused for another reason first (a malformed citation list) is still checked for unread citations."""
     base = snippet_citer(read_on_retry=False).function
     calls = []
@@ -564,7 +554,7 @@ def test_a_provision_read_as_context_counts_as_read():
     assert agent.read_citations([ModelRequest(parts=[ret, other])]) == {"A@2024-01-01#第四条", "A@2024-01-01#第五条"}
 
 
-def test_answers_beyond_the_cap_wait_their_turn(settings, signed_in, trial_conn):
+def test_answers_beyond_the_cap_wait_their_turn(settings, signed_in, trial_conn, wait):
     gate = {"open": False}
     base = script()
 
