@@ -615,10 +615,10 @@ def test_the_longest_name_wins(law_conn, load_dam, texts):
 def test_names_of_a_work():
     from citata.service import _work_names
 
-    law = {"titles": ["中华人民共和国示例法"], "short": None, "cite_key": "示例法"}
+    law = {"title": "中华人民共和国示例法", "short": None, "cite_key": "示例法"}
     assert _work_names(law) == {"中华人民共和国示例法", "示例法"}
     assert _work_names({**law, "short": "WHO", "cite_key": "LAW"}) == {"中华人民共和国示例法", "示例法"}
-    std = {"titles": ["示例准则第12号——仓库 盘点"], "short": "盘点准则", "cite_key": "S12"}
+    std = {"title": "示例准则第12号——仓库 盘点", "short": "盘点准则", "cite_key": "S12"}
     assert _work_names(std) == {"示例准则第12号仓库盘点", "盘点准则", "s12", "仓库盘点"}
 
 
@@ -639,6 +639,7 @@ def test_each_version_keeps_its_own_title_and_number(law_conn, service, texts):
     ]
     versions = new.kb_versions("REN")
     assert versions["work"]["title"] == "示例档案管理办法"
+    assert old.kb_versions("REN")["work"]["title"] == "示例档案管理暂行办法"
     assert [(v["title"], v["doc_number"]) for v in versions["versions"]] == [tuple(n.values()) for n in named]
     held = [w["title"] for c in old.contents()["corpora"] for w in c["works"] if w["cite_key"] == "REN"]
     assert held == ["示例档案管理暂行办法"]
@@ -647,3 +648,32 @@ def test_each_version_keeps_its_own_title_and_number(law_conn, service, texts):
         assert s.kb_get("《示例档案管理暂行办法》第四条")["citation"].startswith("REN@")
         hits = s.kb_search("示例档案管理暂行办法 移交")["hits"]
         assert hits and {h["title"] for h in hits if h["citation"].startswith("REN@")} == {title}
+
+
+def test_a_name_goes_to_the_work_that_has_it_now(law_conn, service, texts):
+    """A renamed work's former title now belongs to another work: the name finds that one, the key still finds both."""
+    for key, title, file, day in (
+        ("A", "示例管理办法", "law_v1.txt", dt.date(2024, 12, 1)),
+        ("A", "示例管理条例", "law_v2.txt", dt.date(2026, 5, 1)),
+        ("B", "示例管理办法", "law_v1.txt", dt.date(2026, 6, 1)),
+    ):
+        load.load_version(law_conn, "law", key, title, texts / file, day, effective_from=day)
+        load.confirm(law_conn, key, day, "librarian")
+    new, old = service(law_conn, dt.date(2026, 8, 1)), service(law_conn, dt.date(2025, 6, 30))
+    assert new.kb_get("《示例管理办法》第四条")["citation"].startswith("B@")
+    assert new.kb_get("《示例管理条例》第四条")["citation"].startswith("A@")
+    assert new.kb_search("示例管理办法 移交")["hits"][0]["citation"].startswith("B@")
+    assert old.kb_get("A#第四条")["work"]["title"] == "示例管理办法"
+
+
+def test_title_and_number_can_be_corrected_until_confirmed(law_conn, service, load_dam):
+    day = dt.date(2024, 12, 1)
+    load_dam(law_conn, effective_from=day)
+    load.confirm(law_conn, "DAM", day, "librarian", title="更正后的示例办法", doc_number="示例〔2024〕2号")
+    s = service(law_conn, dt.date(2025, 6, 30))
+    assert s.kb_get("DAM#第四条")["work"]["doc_number"] == "示例〔2024〕2号"
+    assert s.kb_get("《更正后的示例办法》第四条")["work"]["title"] == "更正后的示例办法"
+    with pytest.raises(NotFound):  # the title it was loaded with was never published
+        s.kb_get("《示例档案管理办法》第四条")
+    with pytest.raises(psycopg.errors.RestrictViolation):
+        law_conn.execute("UPDATE kb.version SET title = 'x'")

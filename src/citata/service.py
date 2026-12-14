@@ -38,8 +38,20 @@ PER_TERM = 10  # provisions kept for each term, after the seeds and those alread
 MAX_REFERENCES = 20
 MAX_VOCAB = 2000  # seed tokens whose document frequency is counted, taken from each seed in turn
 CANDIDATES = 3  # terms ranked for each one asked for, since some find nothing new
-# SQL: every title work `w` goes by, as an array: its own and those of its live versions, as an amendment may rename it
-TITLES = """ARRAY(SELECT w.title UNION SELECT t.title FROM kb.v_version_live t WHERE t.work_id = w.work_id)"""
+# SQL: each work under the title and number of its version in force on %(on)s, else of its latest published version,
+# else as it was first loaded (`live` is false); and in `titles` all its published versions', as an amendment may
+# rename a work.
+NAMES = """
+SELECT w.work_id, w.cite_key, w.corpus_key, w.attrs->>'short_title' AS short, l.version_id IS NOT NULL AS live,
+       CASE WHEN o.version_id IS NOT NULL THEN o.title WHEN l.version_id IS NOT NULL THEN l.title
+            ELSE w.title END AS title,
+       CASE WHEN o.version_id IS NOT NULL THEN o.doc_number WHEN l.version_id IS NOT NULL THEN l.doc_number
+            ELSE w.doc_number END AS doc_number,
+       ARRAY(SELECT DISTINCT t.title FROM kb.v_version_live t WHERE t.work_id = w.work_id) AS titles
+  FROM kb.work w
+  LEFT JOIN kb.versions_on(%(on)s) o ON o.work_id = w.work_id
+  LEFT JOIN (SELECT DISTINCT ON (work_id) work_id, version_id, title, doc_number
+               FROM kb.v_version_live ORDER BY work_id, version_date DESC) l ON l.work_id = w.work_id"""
 CHANGING = ("amends", "repeals")  # the relation kinds kb_get lists as changed_by
 _MATCHINGS: dict[tuple, lineage.Matching] = {}  # see Service._matching
 _MATCHINGS_LOCK = threading.Lock()
@@ -107,6 +119,18 @@ class Service:
     def _readable(self) -> list[str]:
         return [c["corpus_key"] for c in self.corpora()]
 
+    def works_named(self, corpora: list[str]) -> list[dict]:
+        """The works of these corpora, named as `NAMES` says."""
+        return self.conn.execute(
+            NAMES + " WHERE w.corpus_key = ANY(%(c)s) ORDER BY w.cite_key", {"on": self.s.as_of, "c": corpora}
+        ).fetchall()
+
+    def work_named(self, work_id: int) -> dict:
+        """One work, named as `NAMES` says."""
+        row = self.conn.execute(NAMES + " WHERE w.work_id = %(w)s", {"on": self.s.as_of, "w": work_id}).fetchone()
+        assert row is not None
+        return row
+
     def _work(self, c: Citation) -> dict:
         readable = self._readable()
         cols = "w.*, c.splitter_profile, c.has_effective_dates"
@@ -117,16 +141,22 @@ class Service:
         t = (c.title or c.work or "").strip()
         # A strict key (KEY@DATE, KEY#PATH) is only ever a citation key: a typo must not land on another work.
         if not rows and t and not c.strict:
-            rows = self.conn.execute(
-                base + f" AND (w.attrs->>'short_title' = %(t)s OR %(t)s = ANY({TITLES}))", {"r": readable, "t": t}
-            ).fetchall()
-            if not rows:
-                rows = self.conn.execute(
-                    base + f" AND EXISTS (SELECT 1 FROM unnest({TITLES}) n WHERE strpos(n, %(t)s) > 0)",
-                    {"r": readable, "t": t},
-                ).fetchall()
-            if len(rows) > 1:
-                raise NotFound(f"{t!r} matches {len(rows)} works: " + ", ".join(r["cite_key"] for r in rows[:10]))
+            named = self.works_named(readable)
+            # A work's name on this day comes before one that only another of its versions had.
+            for has in (
+                lambda n: t in (n["title"], n["short"]),
+                lambda n: t in n["titles"],
+                lambda n: t in n["title"],
+                lambda n: any(t in x for x in n["titles"]),
+            ):
+                found = [n for n in named if has(n)]
+                if len(found) > 1:
+                    raise NotFound(f"{t!r} matches {len(found)} works: " + ", ".join(n["cite_key"] for n in found[:10]))
+                if found:
+                    rows = self.conn.execute(
+                        base + " AND w.work_id = %(w)s", {"r": readable, "w": found[0]["work_id"]}
+                    ).fetchall()
+                    break
         if not rows:
             raise NotFound(f"no work {c.work or c.title!r} in the corpora this session may read")
         return rows[0]
@@ -533,15 +563,18 @@ class Service:
         out: list[tuple[int, str, int, str]] = []
         seen = set(skip)
         readable = self._readable()
-        holders: dict[str, set[int]] = {}  # titles and short title of each readable work, to the works that have them
-        for r in self.conn.execute(
-            f"""SELECT w.work_id, {TITLES} AS titles, w.attrs->>'short_title' AS short
-                  FROM kb.work w WHERE w.corpus_key = ANY(%s)""",
-            (readable,),
-        ).fetchall():
-            for t in (*r["titles"], r["short"]):
+        works = self.works_named(readable)
+        holders: dict[str, set[int]] = {}  # title or short title of each readable work, to the works that have it
+        for w in works:
+            for t in (w["title"], w["short"]):
                 if t:
-                    holders.setdefault(t, set()).add(r["work_id"])
+                    holders.setdefault(t, set()).add(w["work_id"])
+        former: dict[str, set[int]] = {}  # a title only another version had, unless it is now some work's name
+        for w in works:
+            for t in w["titles"]:
+                if t not in holders:
+                    former.setdefault(t, set()).add(w["work_id"])
+        holders |= former
         # A title several works share names none of them: a citation under it is followed nowhere.
         named = {t: next(iter(ws)) if len(ws) == 1 else None for t, ws in holders.items()}
 
@@ -675,7 +708,8 @@ class Service:
         are the whole of one of its names (`_work_names`), or hold its number (第1312号) and are part of its title;
         a name two works share names neither."""
         rows = self.conn.execute(
-            f"""SELECT w.work_id, w.corpus_key, w.cite_key, {TITLES} AS titles, w.issuer, w.doc_type,
+            """SELECT w.work_id, w.corpus_key, w.cite_key, v.title, w.issuer, w.doc_type,
+                      ARRAY(SELECT DISTINCT t.title FROM kb.v_version_live t WHERE t.work_id = w.work_id) AS titles,
                       w.attrs->>'short_title' AS short,
                       (SELECT p.provision_id FROM kb.provision p WHERE p.version_id = v.version_id
                         ORDER BY p.ordinal LIMIT 1) AS first
@@ -688,6 +722,11 @@ class Service:
         for r in rows:
             for n in _work_names(r):
                 names.setdefault(n, []).append(r)
+        former: dict[str, list[dict]] = {}  # names from other versions' titles, unless some work has them on this day
+        for r in rows:
+            for n in set().union(*(_title_names(t) for t in r["titles"])) - names.keys():
+                former.setdefault(n, []).append(r)
+        names |= former
         longest = max(map(len, names), default=0)
         keys = {r["cite_key"]: r for r in rows}
         # A title in book-title marks is one word whatever touches it, and punctuation beside Chinese ends a word.
@@ -707,7 +746,8 @@ class Service:
                     break
                 held = names.get(key, [])
                 if j == i and not held and RE_DOC_NUMBER.search(key):
-                    held = [r for r in rows if any(key in _name_key(t) for t in r["titles"])]
+                    held = [r for r in rows if key in _name_key(r["title"])]
+                    held = held or [r for r in rows if any(key in _name_key(t) for t in r["titles"])]
                 if held and not (j == i and found):  # a longer name that works share leaves no shorter one either
                     found, end = (held[0] if len(held) == 1 else None), j + 1
             if found is None:
@@ -846,6 +886,7 @@ class Service:
         c = parse(work) or Citation(work=work.strip())
         w = self._work(Citation(work=c.work, title=c.title, strict=c.strict))
         self.log("versions", {"work": w["cite_key"]})
+        named = self.work_named(w["work_id"])
         vs = self.conn.execute(
             "SELECT * FROM kb.v_version_live WHERE work_id = %s ORDER BY version_date", (w["work_id"],)
         ).fetchall()
@@ -863,10 +904,9 @@ class Service:
         return {
             "notice": NOTICE,
             "as_of": _d(self.s.as_of),
-            # named as its latest version names itself
             "work": {
                 **{k: w[k] for k in ("cite_key", "issuer", "doc_type", "corpus_key")},
-                **{k: (vs[-1] if vs else w)[k] for k in ("title", "doc_number")},
+                **{k: named[k] for k in ("title", "doc_number")},
             },
             "versions": out,
         }
@@ -991,13 +1031,11 @@ class Service:
             if r is None or r["corpus_key"] not in readable:
                 return None
             return {"target": _citation(r), "title": r["title"]}
-        r = self.conn.execute(
-            """SELECT cite_key, title, corpus_key FROM kb.v_version_live
-                WHERE work_id = %s ORDER BY version_date DESC LIMIT 1""",
-            (work_id,),
-        ).fetchone()
+        r = self.work_named(work_id)
         # A work with no published version is left out too.
-        return None if r is None or r["corpus_key"] not in readable else {"target": r["cite_key"], "title": r["title"]}
+        if not r["live"] or r["corpus_key"] not in readable:
+            return None
+        return {"target": r["cite_key"], "title": r["title"]}
 
     def source(self, ref: str) -> dict:
         """The original file of the version a reference resolves to, checked against its hash. Not an MCP tool:
@@ -1073,19 +1111,22 @@ def _name_key(s: str) -> str:
     return re.sub(r"[\W_]+", "", unicodedata.normalize("NFKC", s).casefold())
 
 
-def _work_names(work: dict) -> set[str]:
-    """The names a work goes by in a search, as `_name_key` gives them: its titles (`TITLES`), short title and citation key; a
-    Chinese law's title without 中华人民共和国; and what follows the dash in a numbered title
-    (中国注册会计师审计准则第1312号——函证). A key or short title that is one word of Latin letters is left out: it
-    may be an ordinary word (DAM), so a key counts only as it is written (`_titled`)."""
-    names = set()
-    for title in work["titles"]:
-        key = _name_key(title)
-        names |= {key, key.removeprefix("中华人民共和国")}
-        if RE_DOC_NUMBER.search(key) and "——" in title:
-            names.add(_name_key(title.rsplit("——", 1)[1]))
-    names |= {_name_key(n) for n in (work["short"] or "", work["cite_key"]) if not re.fullmatch(r"[A-Za-z]+", n)}
+def _title_names(title: str) -> set[str]:
+    """What a title is typed as, by `_name_key`: the whole; a Chinese law's without 中华人民共和国; and what follows
+    the dash in a numbered one (中国注册会计师审计准则第1312号——函证)."""
+    key = _name_key(title)
+    names = {key, key.removeprefix("中华人民共和国")}
+    if RE_DOC_NUMBER.search(key) and "——" in title:
+        names.add(_name_key(title.rsplit("——", 1)[1]))
     return {n for n in names if len(n) >= 2}
+
+
+def _work_names(work: dict) -> set[str]:
+    """The names a work goes by in a search, as `_name_key` gives them: those of its title (`_title_names`), its short
+    title and its citation key. A key or short title that is one word of Latin letters is left out: it may be an
+    ordinary word (DAM), so a key counts only as it is written (`_titled`)."""
+    names = {_name_key(n) for n in (work["short"] or "", work["cite_key"]) if not re.fullmatch(r"[A-Za-z]+", n)}
+    return _title_names(work["title"]) | {n for n in names if len(n) >= 2}
 
 
 def _snippet(body: str, words: list[str] | None) -> str:

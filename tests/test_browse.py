@@ -152,6 +152,28 @@ def test_drafts_are_shown(empty_db, law_conn, load_dam, monkeypatch):
     assert "2026-05-01" not in str(c.get("/api/versions", params={"work": "DAM"}, headers=h).json())
 
 
+def test_a_renamed_version_is_shown_under_its_own_title(empty_db, law_conn, texts, monkeypatch):
+    for title, file, day in (
+        ("示例暂行办法", "law_v1.txt", dt.date(2024, 12, 1)),
+        ("示例办法", "law_v2.txt", dt.date(2026, 5, 1)),
+    ):
+        load.load_version(law_conn, "law", "REN", title, texts / file, day, effective_from=day)
+    load.confirm(law_conn, "REN", dt.date(2024, 12, 1), "librarian")  # the later one stays a draft
+    monkeypatch.setenv("CITATA_DSN", empty_db)
+    monkeypatch.setenv("CITATA_BROWSE_GROUP", "all")
+    c = TestClient(app())
+
+    def page(path: str, **params) -> str:
+        r = c.get(path, params=params, headers={"X-Remote-User": "librarian"})
+        assert r.status_code == 200, r.text
+        return r.text
+
+    assert "<h1>示例办法 " in page("/browse/version", key="REN", date="2026-05-01")
+    assert "<h1>示例暂行办法 → 示例办法: " in page("/browse/diff", key="REN", old="2024-12-01", new="2026-05-01")
+    assert "<h1>示例暂行办法 " in page("/browse/work", key="REN")
+    assert "<td>示例暂行办法</td>" in page("/browse/corpus", key="law")
+
+
 def test_a_provision_not_in_the_index(empty_db, law_conn, load_dam, monkeypatch):
     load_dam(law_conn, "law_v1.txt", dt.date(2024, 12, 1), effective_from=dt.date(2025, 1, 1))
     load.confirm(law_conn, "DAM", dt.date(2024, 12, 1), "librarian")

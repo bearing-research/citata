@@ -183,10 +183,19 @@ def _version(conn, cite_key: str, version_date: dt.date) -> dict:
     return row
 
 
-def confirm(conn, cite_key: str, version_date: dt.date, by: str, effective_from: dt.date | None = None) -> None:
+def confirm(
+    conn,
+    cite_key: str,
+    version_date: dt.date,
+    by: str,
+    effective_from: dt.date | None = None,
+    *,
+    title: str | None = None,
+    doc_number: str | None = None,
+) -> None:
     """Confirm a version. Every earlier confirmed version of the work that has no end yet ends (amended) on the day
     this one takes effect, in the same transaction, whichever versions were loaded in between and left
-    unconfirmed."""
+    unconfirmed. A title or number given here replaces the one it was loaded with; both are fixed from then on."""
     with conn.transaction():
         v = _version(conn, cite_key, version_date)
         start = effective_from or v["effective_from"]
@@ -202,7 +211,9 @@ def confirm(conn, cite_key: str, version_date: dt.date, by: str, effective_from:
                 {"s": start, "w": v["work_id"], "d": v["version_date"]},
             )
         conn.execute(
-            "UPDATE kb.version SET confirmed_by = %s, confirmed_at = now() WHERE version_id = %s", (by, v["version_id"])
+            """UPDATE kb.version SET confirmed_by = %s, confirmed_at = now(), title = coalesce(%s, title),
+                                     doc_number = coalesce(%s, doc_number) WHERE version_id = %s""",
+            (by, title, doc_number, v["version_id"]),
         )
 
 

@@ -38,7 +38,7 @@ CREATE TABLE kb.work (
     work_id     bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     corpus_key  text NOT NULL REFERENCES kb.corpus,
     cite_key    text NOT NULL UNIQUE CHECK (cite_key <> '' AND cite_key !~ '[@#[:space:]]'),  -- first part of a citation key
-    title       text NOT NULL,                          -- the name the work goes by; each version keeps its own
+    title       text NOT NULL,                          -- as first loaded; each version keeps its own
     issuer      text,
     doc_type    text,
     doc_number  text,                                   -- the issuer's own number, as first loaded; each version keeps its own
@@ -213,10 +213,9 @@ DECLARE
     dated boolean;
 BEGIN
     -- Identity and source never change.
-    IF (NEW.work_id, NEW.version_date, NEW.title, NEW.source_hash, NEW.source_type, NEW.retrieved_at, NEW.created_at)
-       IS DISTINCT FROM (OLD.work_id, OLD.version_date, OLD.title, OLD.source_hash, OLD.source_type,
-                         OLD.retrieved_at, OLD.created_at)
-       OR NEW.doc_number IS DISTINCT FROM OLD.doc_number
+    IF (NEW.work_id, NEW.version_date, NEW.source_hash, NEW.source_type, NEW.retrieved_at, NEW.created_at)
+       IS DISTINCT FROM (OLD.work_id, OLD.version_date, OLD.source_hash, OLD.source_type, OLD.retrieved_at,
+                         OLD.created_at)
        OR NEW.source_url IS DISTINCT FROM OLD.source_url THEN
         RAISE EXCEPTION 'citata: the identity and source of version % cannot change', OLD.version_id
             USING ERRCODE = 'restrict_violation';
@@ -235,11 +234,12 @@ BEGIN
                     USING ERRCODE = 'restrict_violation';
             END IF;
         END IF;
-        RETURN NEW;                                             -- unconfirmed: dates may still be worked out
+        RETURN NEW;                                             -- unconfirmed: dates, title and number may change
     END IF;
 
     -- Confirmed: the only change left is to record its end, once.
-    IF (NEW.confirmed_by, NEW.confirmed_at) IS DISTINCT FROM (OLD.confirmed_by, OLD.confirmed_at)
+    IF (NEW.confirmed_by, NEW.confirmed_at, NEW.title, NEW.doc_number)
+       IS DISTINCT FROM (OLD.confirmed_by, OLD.confirmed_at, OLD.title, OLD.doc_number)
        OR NEW.promulgated_on IS DISTINCT FROM OLD.promulgated_on
        OR NEW.effective_from IS DISTINCT FROM OLD.effective_from
        OR NEW.replaces_version_id IS DISTINCT FROM OLD.replaces_version_id

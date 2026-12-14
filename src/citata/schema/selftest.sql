@@ -89,10 +89,6 @@ SELECT pg_temp.must_fail('changing a version''s source media type',
     $$UPDATE kb.version SET source_type = 'text/markdown' WHERE version_date = DATE '2020-01-01'$$);
 SELECT pg_temp.must_fail('unconfirming a version',
     $$UPDATE kb.version SET confirmed_by = NULL, confirmed_at = NULL WHERE version_date = DATE '2020-01-01'$$);
-SELECT pg_temp.must_fail('changing a version''s title',
-    $$UPDATE kb.version SET title = 'x' WHERE version_date = DATE '2020-01-01'$$);
-SELECT pg_temp.must_fail('changing a version''s number',
-    $$UPDATE kb.version SET doc_number = 'x' WHERE version_date = DATE '2020-01-01'$$);
 SELECT pg_temp.must_fail('deleting a version',
     $$DELETE FROM kb.version WHERE version_date = DATE '2020-01-01'$$);
 
@@ -121,6 +117,10 @@ SELECT pg_temp.must_be('the day of the amendment shows the new text only',
     (SELECT count(*) FROM kb.provisions_on(DATE '2024-07-01') WHERE citation LIKE 'TESTLAW@2020%'), 0);
 SELECT pg_temp.must_be('and the new text is there',
     (SELECT count(*) FROM kb.provisions_on(DATE '2024-07-01') WHERE citation = 'TESTLAW@2024-01-01#第一条'), 1);
+SELECT pg_temp.must_fail('changing a confirmed version''s title',
+    $$UPDATE kb.version SET title = 'x' WHERE version_date = DATE '2020-01-01'$$);
+SELECT pg_temp.must_fail('changing a confirmed version''s number',
+    $$UPDATE kb.version SET doc_number = 'x' WHERE version_date = DATE '2020-01-01'$$);
 SELECT pg_temp.must_fail('recording a version''s end a second time',
     $$UPDATE kb.version SET effective_to = DATE '2025-01-01' WHERE version_date = DATE '2020-01-01'$$);
 

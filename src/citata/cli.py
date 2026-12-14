@@ -223,10 +223,12 @@ def confirm(
     version_date: DateArg,
     by: Annotated[str, typer.Option(help="Who confirms (the librarian).")],
     effective_from: OptDateOpt = None,
+    title: Annotated[str | None, typer.Option(help="Corrects the title it was loaded with.")] = None,
+    doc_number: Annotated[str | None, typer.Option(help="Corrects or adds the issuer's number.")] = None,
 ) -> None:
     """Confirm a version; the version it replaces ends."""
     with _refusals(), connect() as conn:
-        load.confirm(conn, work, version_date, by, effective_from)
+        load.confirm(conn, work, version_date, by, effective_from, title=title, doc_number=doc_number)
 
 
 @app.command()
