@@ -663,7 +663,15 @@ def test_a_name_goes_to_the_work_that_has_it_now(law_conn, service, texts):
     assert new.kb_get("《示例管理办法》第四条")["citation"].startswith("B@")
     assert new.kb_get("《示例管理条例》第四条")["citation"].startswith("A@")
     assert new.kb_search("示例管理办法 移交")["hits"][0]["citation"].startswith("B@")
-    assert old.kb_get("A#第四条")["work"]["title"] == "示例管理办法"
+    assert old.kb_get("《示例管理办法》第四条")["citation"].startswith("A@")  # B is not in force yet
+    between = service(law_conn, dt.date(2026, 5, 15))  # A has its new title, and B is still to come
+    assert between.kb_get("《示例管理办法》第四条")["citation"].startswith("A@")
+    # a draft takes no name from a published work, and is not found by its own
+    for key, title in (("C", "示例管理条例"), ("D", "示例草案办法")):
+        load.load_version(law_conn, "law", key, title, texts / "law_v1.txt", dt.date(2026, 7, 1))
+    assert new.kb_get("《示例管理条例》第四条")["citation"].startswith("A@")
+    with pytest.raises(NotFound, match="no work"):
+        new.kb_get("《示例草案办法》第四条")
 
 
 def test_title_and_number_can_be_corrected_until_confirmed(law_conn, service, load_dam):
@@ -675,5 +683,9 @@ def test_title_and_number_can_be_corrected_until_confirmed(law_conn, service, lo
     assert s.kb_get("《更正后的示例办法》第四条")["work"]["title"] == "更正后的示例办法"
     with pytest.raises(NotFound):  # the title it was loaded with was never published
         s.kb_get("《示例档案管理办法》第四条")
+    later = dt.date(2026, 5, 1)
+    load_dam(law_conn, "law_v2.txt", later, effective_from=later, doc_number="示例〔2024〕2号")
+    load.confirm(law_conn, "DAM", later, "librarian", doc_number="")  # the earlier version's, given by mistake
+    assert service(law_conn, later).kb_get("DAM#第四条")["work"]["doc_number"] is None
     with pytest.raises(psycopg.errors.RestrictViolation):
         law_conn.execute("UPDATE kb.version SET title = 'x'")

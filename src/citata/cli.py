@@ -224,7 +224,9 @@ def confirm(
     by: Annotated[str, typer.Option(help="Who confirms (the librarian).")],
     effective_from: OptDateOpt = None,
     title: Annotated[str | None, typer.Option(help="Corrects the title it was loaded with.")] = None,
-    doc_number: Annotated[str | None, typer.Option(help="Corrects or adds the issuer's number.")] = None,
+    doc_number: Annotated[
+        str | None, typer.Option(help="Corrects or adds the issuer's number; empty removes it.")
+    ] = None,
 ) -> None:
     """Confirm a version; the version it replaces ends."""
     with _refusals(), connect() as conn:

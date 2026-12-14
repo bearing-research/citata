@@ -51,7 +51,7 @@ CREATE TABLE kb.version (
     work_id             bigint NOT NULL REFERENCES kb.work,
     version_date        date NOT NULL,                  -- second part of a citation key
     title               text NOT NULL CHECK (title <> ''),  -- as this version gives it: an amendment may rename a work
-    doc_number          text,                           -- the issuer's number of this version; null if not known
+    doc_number          text CHECK (doc_number <> ''),  -- the issuer's number of this version; null if not known
     promulgated_on      date,
     effective_from      date,
     effective_to        date,                           -- first day it no longer applies; null while no end is known

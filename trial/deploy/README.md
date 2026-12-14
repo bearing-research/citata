@@ -72,5 +72,10 @@ docker compose run --rm app citata verify
 Updating: `git pull`, `docker compose build app`, `docker compose run --rm app citata-trial init` (the schema file
 is idempotent, and the new code may need what it adds), then `docker compose up -d app`.
 
+That does not change citata's own schema, which has no migrations. Where the new code needs a column the citata
+database lacks (`git log` of `src/citata/schema/kb.sql` since the last update says so), build a new citata database by
+loading the files again, and switch to it together with the code: the pages fail on the old one, though `/healthz`
+still answers.
+
 The image is built from uv's own image (Python 3.14 with uv). CI builds it and starts its commands; a deployment
 and the VM's size are not verified.

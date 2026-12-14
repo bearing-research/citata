@@ -39,10 +39,11 @@ MAX_REFERENCES = 20
 MAX_VOCAB = 2000  # seed tokens whose document frequency is counted, taken from each seed in turn
 CANDIDATES = 3  # terms ranked for each one asked for, since some find nothing new
 # SQL: each work under the title and number of its version in force on %(on)s, else of its latest published version,
-# else as it was first loaded (`live` is false); and in `titles` all its published versions', as an amendment may
+# else as it was first loaded (`live` is false; `in_force` says whether the first applies); and in `titles` all its published versions', as an amendment may
 # rename a work.
 NAMES = """
 SELECT w.work_id, w.cite_key, w.corpus_key, w.attrs->>'short_title' AS short, l.version_id IS NOT NULL AS live,
+       o.version_id IS NOT NULL AS in_force,
        CASE WHEN o.version_id IS NOT NULL THEN o.title WHEN l.version_id IS NOT NULL THEN l.title
             ELSE w.title END AS title,
        CASE WHEN o.version_id IS NOT NULL THEN o.doc_number WHEN l.version_id IS NOT NULL THEN l.doc_number
@@ -125,6 +126,18 @@ class Service:
             NAMES + " WHERE w.corpus_key = ANY(%(c)s) ORDER BY w.cite_key", {"on": self.s.as_of, "c": corpora}
         ).fetchall()
 
+    def _names(self, corpora: list[str]) -> list[list[tuple[dict, set[str]]]]:
+        """Whom a title names, first choice first: the works in force on the session's day by the title they have
+        then or their short title; those works by any published title; then every published work. A work that has
+        only drafts is not named: readers do not see it."""
+        works = [w for w in self.works_named(corpora) if w["live"]]
+        now = [w for w in works if w["in_force"]]
+        return [
+            [(w, {w["title"], w["short"]} - {None}) for w in now],
+            [(w, set(w["titles"])) for w in now],
+            [(w, {*w["titles"], w["short"]} - {None}) for w in works],
+        ]
+
     def work_named(self, work_id: int) -> dict:
         """One work, named as `NAMES` says."""
         row = self.conn.execute(NAMES + " WHERE w.work_id = %(w)s", {"on": self.s.as_of, "w": work_id}).fetchone()
@@ -141,15 +154,9 @@ class Service:
         t = (c.title or c.work or "").strip()
         # A strict key (KEY@DATE, KEY#PATH) is only ever a citation key: a typo must not land on another work.
         if not rows and t and not c.strict:
-            named = self.works_named(readable)
-            # A work's name on this day comes before one that only another of its versions had.
-            for has in (
-                lambda n: t in (n["title"], n["short"]),
-                lambda n: t in n["titles"],
-                lambda n: t in n["title"],
-                lambda n: any(t in x for x in n["titles"]),
-            ):
-                found = [n for n in named if has(n)]
+            tiers = self._names(readable)
+            for same in (lambda n: n == t, lambda n: t in n):
+                found = next((f for tier in tiers if (f := [w for w, ns in tier if any(map(same, ns))])), [])
                 if len(found) > 1:
                     raise NotFound(f"{t!r} matches {len(found)} works: " + ", ".join(n["cite_key"] for n in found[:10]))
                 if found:
@@ -563,18 +570,13 @@ class Service:
         out: list[tuple[int, str, int, str]] = []
         seen = set(skip)
         readable = self._readable()
-        works = self.works_named(readable)
         holders: dict[str, set[int]] = {}  # title or short title of each readable work, to the works that have it
-        for w in works:
-            for t in (w["title"], w["short"]):
-                if t:
-                    holders.setdefault(t, set()).add(w["work_id"])
-        former: dict[str, set[int]] = {}  # a title only another version had, unless it is now some work's name
-        for w in works:
-            for t in w["titles"]:
-                if t not in holders:
-                    former.setdefault(t, set()).add(w["work_id"])
-        holders |= former
+        for tier in self._names(readable):
+            names: dict[str, set[int]] = {}
+            for w, ns in tier:
+                for t in ns:
+                    names.setdefault(t, set()).add(w["work_id"])
+            holders = names | holders  # a name the tiers before already gave stays with its works
         # A title several works share names none of them: a citation under it is followed nowhere.
         named = {t: next(iter(ws)) if len(ws) == 1 else None for t, ws in holders.items()}
 

@@ -133,7 +133,7 @@ def load_version(
                 work["work_id"],
                 version_date,
                 title,
-                doc_number,
+                doc_number or None,
                 promulgated_on,
                 effective_from,
                 prev["version_id"] if prev else None,
@@ -195,7 +195,8 @@ def confirm(
 ) -> None:
     """Confirm a version. Every earlier confirmed version of the work that has no end yet ends (amended) on the day
     this one takes effect, in the same transaction, whichever versions were loaded in between and left
-    unconfirmed. A title or number given here replaces the one it was loaded with; both are fixed from then on."""
+    unconfirmed. A title or number given here replaces the one it was loaded with (an empty number removes it); both
+    are fixed from then on."""
     with conn.transaction():
         v = _version(conn, cite_key, version_date)
         start = effective_from or v["effective_from"]
@@ -211,9 +212,9 @@ def confirm(
                 {"s": start, "w": v["work_id"], "d": v["version_date"]},
             )
         conn.execute(
-            """UPDATE kb.version SET confirmed_by = %s, confirmed_at = now(), title = coalesce(%s, title),
-                                     doc_number = coalesce(%s, doc_number) WHERE version_id = %s""",
-            (by, title, doc_number, v["version_id"]),
+            """UPDATE kb.version SET confirmed_by = %s, confirmed_at = now(), title = %s, doc_number = %s
+                WHERE version_id = %s""",
+            (by, title or v["title"], v["doc_number"] if doc_number is None else doc_number or None, v["version_id"]),
         )
 
 
