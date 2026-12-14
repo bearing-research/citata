@@ -12,7 +12,7 @@ main{padding:0 16px 32px;display:flex;flex-direction:column;gap:14px}
 .tabs a{text-align:center;padding:10px 0;border-radius:8px;color:#4A4943}
 .tabs a[aria-current=page]{background:#fff;color:#1C1C1A;font-weight:500}
 label.big{font-size:17px;font-weight:500}
-textarea,input[type=text],input[type=search]{font:inherit;font-size:16px;padding:11px 12px;border:1px solid #CFCDC4;border-radius:10px;background:#fff;color:#1C1C1A;width:100%}
+textarea,input[type=text],input[type=search],input[type=date]{font:inherit;font-size:16px;padding:11px 12px;border:1px solid #CFCDC4;border-radius:10px;background:#fff;color:#1C1C1A;width:100%}
 textarea{resize:vertical}
 textarea:focus,input:focus,button:focus-visible,a:focus-visible{outline:2px solid #1F4E8C;outline-offset:1px}
 button{font:inherit;cursor:pointer}

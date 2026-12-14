@@ -92,3 +92,18 @@ if (filter) {
     document.getElementById("shown").textContent = shown;
   });
 }
+
+// The home page: the links to the other mode and to the examples carry the day chosen, none when it is today.
+const day = document.querySelector("#on[data-today]");
+if (day) {
+  const carry = () => {
+    for (const a of document.querySelectorAll(".tabs a, a.starter")) {
+      const u = new URL(a.href);
+      if (day.value && day.validity.valid && day.value !== day.dataset.today) u.searchParams.set("on", day.value);
+      else u.searchParams.delete("on");
+      a.href = u;
+    }
+  };
+  day.addEventListener("change", carry);
+  window.addEventListener("pageshow", carry); // also a page the browser restored, with the day as it was left
+}

@@ -8,6 +8,7 @@ import datetime as dt
 import re
 import shutil
 import sys
+import time
 import uuid
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -58,13 +59,21 @@ def make_db(pg: str) -> Iterator[Callable[[], str]]:
 
 @pytest.fixture(scope="session")
 def kb_dsn(make_db, tmp_path_factory) -> Iterator[str]:
-    """A citata database with corpus `law` and the invented regulation DAM, confirmed."""
+    """A citata database with corpus `law` and the invented regulation DAM, confirmed: the version in force since
+    2024, and an earlier one, in force from 2020, which gave fifteen days where the later gives thirty."""
     dsn = make_db()
     with pytest.MonkeyPatch.context() as mp:
         mp.setenv("CITATA_OBJECTS", str(tmp_path_factory.mktemp("objects")))
         with kb_connect(dsn) as conn:
             install_schema(conn)
             load.add_corpus(conn, "law", "测试法规", "zh", "cjk_bigram", "legal_zh")
+            earlier = tmp_path_factory.mktemp("texts") / "law_v0.txt"
+            text = (TEXTS / "law_v1.txt").read_text(encoding="utf-8")
+            assert "三十日" in text
+            earlier.write_text(text.replace("三十日", "十五日"), encoding="utf-8")
+            day = dt.date(2020, 1, 1)
+            load.load_version(conn, "law", "DAM", DAM, earlier, day, effective_from=day)
+            load.confirm(conn, "DAM", day, "librarian")
             load.load_version(
                 conn, "law", "DAM", DAM, TEXTS / "law_v1.txt", dt.date(2024, 1, 1), effective_from=dt.date(2024, 1, 1)
             )
@@ -143,3 +152,19 @@ def grab() -> Callable[[str, str], str]:
         return m.group(1)
 
     return find
+
+
+@pytest.fixture
+def wait() -> Callable[..., str]:
+    """wait(client, question_id, timeout=60): the question's page once no answer is running."""
+
+    def until_done(c, qid: int, timeout: float = 60) -> str:
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            page = c.get(f"/q/{qid}").text
+            if "data-poll" not in page:
+                return page
+            time.sleep(0.3)
+        raise AssertionError("the answer did not finish")
+
+    return until_done

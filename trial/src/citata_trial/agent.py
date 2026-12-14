@@ -273,7 +273,8 @@ def unread_refs(kb: KB, person: str, as_of: dt.date, refs: list[str], read: set[
 
 def check(kb: KB, person: str, as_of: dt.date, ref: str, quote: str, read: set[str] = frozenset()) -> dict:
     """A citation as the model gave it, checked by citata: does it resolve, is the quote in the provision, and did
-    the model read the provision's whole text (kb_get) or only a search snippet."""
+    the model read the provision's whole text (kb_get) or only a search snippet, and was the version cited in force
+    on the question's day (the model can reach others: kb_get names the version that replaced the one it read)."""
     c = kb.check(person, as_of, ref, quote)
     found = c.get("quote_found") and len("".join(quote.split())) >= MIN_QUOTE
     out = {"ref": ref, "quote": quote, "resolves": c.get("resolves", False), "quote_found": bool(found)}
@@ -281,6 +282,7 @@ def check(kb: KB, person: str, as_of: dt.date, ref: str, quote: str, read: set[s
         p = kb.get(person, as_of, c["citation"])
         out |= {
             "read": c["citation"] in read,
+            "in_force": c.get("in_force_on", True),
             "citation": c["citation"],
             "title": p["work"]["title"],
             "heading_path": p["heading_path"],

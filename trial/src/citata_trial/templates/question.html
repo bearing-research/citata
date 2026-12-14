@@ -37,7 +37,8 @@
 {% set rated = chosen[0] if chosen else (done[-1] if done else none) %}
 {% set running = answers and answers[-1].status == 'running' %}
 <main>
-  <p class="quiet" style="margin:0"><a href="/?mode={{ q.mode }}">{{ t('q.new') }}</a> · {{ t('mode.ask') if q.mode == 'ask' else t('mode.search') }} · {{ t('q.as_of', d=q.as_of) }}</p>
+  <p class="quiet" style="margin:0"><a href="/?mode={{ q.mode }}{% if q.other_day %}&amp;on={{ q.as_of }}{% endif %}">{{ t('q.new') }}</a> · {{ t('mode.ask') if q.mode == 'ask' else t('mode.search') }} · {{ t('q.as_of', d=q.as_of) }}</p>
+  {% if q.other_day %}<p class="note" style="margin:0">{{ t('q.future_day') if q.as_of > today else t('q.other_day') }}{% if undated %} {{ t('q.undated', c=undated|join(t('q.sep'))) }}{% endif %}</p>{% endif %}
 
   {% for a in answers %}
     <div class="bubble" {% if loop.last %}id="latest"{% endif %}>{{ a.prompt }}</div>
@@ -66,6 +67,7 @@
           {% elif c.quote_found %}<p class="ok">{{ t('q.quote_ok') }}</p>
           {% else %}<p class="bad">{{ t('q.quote_bad') }}</p>{% endif %}
           {% if c.resolves and c.read is false %}<p class="bad">{{ t('q.not_read') }}</p>{% endif %}
+          {% if c.resolves and c.in_force is false %}<p class="bad">{{ t('q.not_in_force', d=q.as_of) }}</p>{% endif %}
           {% if c.text %}<details><summary>{{ t('q.full') }}</summary><p class="body">{{ c.text }}</p></details>{% endif %}
           {% if c.citation %}{{ judge('cite', a.answer_id, c.citation, grades.cite) }}{% endif %}
         </section>

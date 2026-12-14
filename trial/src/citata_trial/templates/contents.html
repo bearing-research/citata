@@ -4,11 +4,14 @@
 <main>
   <h2 style="margin:0;font-size:17px">{{ t('contents.title') }}</h2>
   <p class="quiet" style="margin:0">{{ t('contents.summary', d=as_of, n='<span id="shown">%d</span>' % total)|safe }}</p>
+  {% if bad_date %}<p class="err">{{ t('err.date') }}</p>{% endif %}
+  <form method="get" action="/kb" class="row"><label for="on" class="quiet">{{ t('home.on') }}</label><input id="on" name="on" type="date" value="{{ as_of }}" min="{{ first_day }}" max="{{ last_day }}"><button class="secondary">{{ t('contents.show') }}</button></form>
   <input id="filter" type="search" placeholder="{{ t('contents.filter') }}" aria-label="{{ t('contents.filter') }}" data-filter="#contents li">
   <div id="contents">
   {% for c in corpora %}
     <details open>
       <summary><strong>{{ c.title }}</strong> <span class="quiet" data-count>{{ t('contents.count', n=c.works|length) }}</span></summary>
+      {% if not c.has_effective_dates %}<p class="quiet" style="margin:0">{{ t('contents.undated') }}</p>{% endif %}
       <ul class="contents">
       {% for w in c.works %}
         <li data-text="{{ w.title }} {{ w.doc_number or '' }} {{ w.issuer or '' }} {{ w.cite_key }}">

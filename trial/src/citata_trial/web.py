@@ -32,6 +32,8 @@ from citata_trial.kb import KB, NotFound
 log = logging.getLogger("citata_trial")
 HERE = Path(__file__).resolve().parent
 SEARCH_LIMIT = 10
+FIRST_DAY = dt.date(1900, 1, 1)  # the days a question may be about: from here
+YEARS_AHEAD = 10  # to the end of the year this many years from now
 LANG_TTL = 60  # seconds between looks at the corpora's languages (auto)
 
 
@@ -41,6 +43,10 @@ class SignInNeeded(Exception):
 
 class Blank(Exception):
     """A form field held only white space."""
+
+
+class BadDate(Exception):
+    """A form or address gave something that is not a date."""
 
 
 def clean(text: str) -> str:
@@ -175,6 +181,10 @@ def create_app(settings: Settings | None = None, model: Model | None = None) -> 
     def blank(request: Request, exc: Blank):
         return JSONResponse({"detail": msg("err.blank")}, status_code=422)
 
+    @app.exception_handler(BadDate)
+    def bad_date(request: Request, exc: BadDate):
+        return JSONResponse({"detail": msg("err.date")}, status_code=422)
+
     @app.exception_handler(store.Refused)
     def refused(request: Request, exc: store.Refused):
         return JSONResponse({"error": str(exc)}, status_code=404)
@@ -205,6 +215,30 @@ def create_app(settings: Settings | None = None, model: Model | None = None) -> 
 
     def back(question_id: int, anchor: str = "") -> RedirectResponse:
         return RedirectResponse(f"/q/{question_id}{anchor}", status_code=303)
+
+    def last_day() -> dt.date:
+        """The latest day a question may be about: rules already published may start years from now."""
+        return dt.date(s.day.year + YEARS_AHEAD, 12, 31)
+
+    def day_of(on: str, shown: str = "") -> dt.date:
+        """The day asked for; today (TRIAL_AS_OF where it is set) when it is left empty, or left as the form showed
+        it: a page opened yesterday and sent today means today."""
+        if not on.strip() or on.strip() == shown:
+            return s.day
+        try:
+            day = dt.date.fromisoformat(on.strip())
+        except ValueError:
+            raise BadDate() from None
+        if not FIRST_DAY <= day <= last_day():  # a mistyped year
+            raise BadDate()
+        return day
+
+    def day_or_today(on: str) -> tuple[dt.date, bool]:
+        """For an address: the day it names, or today and True where it names none that can be used."""
+        try:
+            return day_of(on), False
+        except BadDate:
+            return s.day, True
 
     # --- sign-in -----------------------------------------------------------------------------------------------
 
@@ -260,14 +294,20 @@ def create_app(settings: Settings | None = None, model: Model | None = None) -> 
     # --- home ----------------------------------------------------------------------------------------------------
 
     @app.get("/", response_class=HTMLResponse)
-    def home(request: Request, t: Tester, conn: Conn, mode: str = "ask", q: str = ""):
+    def home(request: Request, t: Tester, conn: Conn, mode: str = "ask", q: str = "", on: str = ""):
         left = max(0, s.daily_limit - store.asked_today(conn, t["tester_id"]))
+        day, bad = day_or_today(on)
         return page(
             request,
             "home.html",
             t,
             mode="search" if mode == "search" else "ask",
             q=q,
+            on=day,
+            bad_date=bad,
+            today=s.day,
+            first_day=FIRST_DAY,
+            last_day=last_day(),
             left=left,
             starters=s.site.starters,
             limit=s.daily_limit,
@@ -291,6 +331,15 @@ def create_app(settings: Settings | None = None, model: Model | None = None) -> 
             slots.release()
             return False
         return True
+
+    def instructions_for(question: dict, person: str) -> str:
+        """The deployment's prompt, and where the tester chose another day than today, which."""
+        text = s.site.get("instructions", lang())
+        return (
+            f"{text}\n{i18n.other_day(lang(), question['as_of'], kb.undated(person))}"
+            if question["other_day"]
+            else text
+        )
 
     async def run_answer(question: dict, answer_id: int, person: str, prompt: str, history: list | None) -> None:
         def write(fn, *a):
@@ -319,7 +368,7 @@ def create_app(settings: Settings | None = None, model: Model | None = None) -> 
         try:
             # lang() may query the corpora
             instructions, answer_now = await asyncio.to_thread(
-                lambda: (s.site.get("instructions", lang()), s.site.get("answer_now", lang()))
+                lambda: (instructions_for(question, person), s.site.get("answer_now", lang()))
             )
             queued.add(answer_id)
             try:
@@ -396,10 +445,16 @@ def create_app(settings: Settings | None = None, model: Model | None = None) -> 
     # the event loop (polling, other testers, running answers) never waits on them.
 
     @app.post("/ask")
-    def ask(t: Tester, conn: Conn, text: Annotated[str, Form(min_length=1, max_length=2000)]):
-        text = clean(text)
+    def ask(
+        t: Tester,
+        conn: Conn,
+        text: Annotated[str, Form(min_length=1, max_length=2000)],
+        on: Annotated[str, Form(max_length=20)] = "",
+        shown: Annotated[str, Form(max_length=20)] = "",
+    ):
+        text, as_of = clean(text), day_of(on, shown)
         with conn.transaction():  # a question refused by the daily limit is not kept
-            qid = store.new_question(conn, t["tester_id"], text, "ask", s.day)
+            qid = store.new_question(conn, t["tester_id"], text, "ask", as_of, as_of != s.day)
             q = store.question(conn, qid, t["tester_id"])
             answer_id = begin(q, t, text, conn)
         launch(q, answer_id, t, text, None)
@@ -443,9 +498,11 @@ def create_app(settings: Settings | None = None, model: Model | None = None) -> 
         conn: Conn,
         text: Annotated[str, Form(min_length=1, max_length=2000)],
         question: Annotated[str, Form(max_length=2000)] = "",
+        on: Annotated[str, Form(max_length=20)] = "",
+        shown: Annotated[str, Form(max_length=20)] = "",
     ):
-        text = clean(text)
-        qid = store.new_question(conn, t["tester_id"], question.strip() or text, "search", s.day)
+        text, as_of = clean(text), day_of(on, shown)
+        qid = store.new_question(conn, t["tester_id"], question.strip() or text, "search", as_of, as_of != s.day)
         run_search(conn, t, store.question(conn, qid, t["tester_id"]), text)
         return back(qid)
 
@@ -468,6 +525,8 @@ def create_app(settings: Settings | None = None, model: Model | None = None) -> 
             "question.html",
             t,
             q=q,
+            undated=kb.undated(t["code"]) if q["other_day"] else [],
+            today=s.day,
             answers=store.answers(conn, question_id),
             queries=store.queries(conn, question_id, "tester"),
             judged=store.judgments(conn, question_id),
@@ -497,9 +556,10 @@ def create_app(settings: Settings | None = None, model: Model | None = None) -> 
         q = store.question(conn, question_id, t["tester_id"])
         try:
             citation = kb.get(t["code"], q["as_of"], text)["citation"]
+            in_force = kb.check(t["code"], q["as_of"], citation, None).get("in_force_on")
         except NotFound:
-            citation = None
-        store.add_miss(conn, question_id, t["tester_id"], text, citation)
+            citation = in_force = None
+        store.add_miss(conn, question_id, t["tester_id"], text, citation, in_force)
 
     @app.post("/miss/{miss_id}/remove")
     def remove_miss(miss_id: int, t: Tester, conn: Conn, question_id: Annotated[int, Form()]):
@@ -534,7 +594,8 @@ def create_app(settings: Settings | None = None, model: Model | None = None) -> 
             if where.strip():
                 add_miss(conn, t, question_id, clean(where))
         if q["mode"] == "search" and not note_only:
-            return RedirectResponse("/?mode=search&done=1", status_code=303)
+            day = f"&on={q['as_of']}" if q["other_day"] else ""  # the next question is likely about the same time
+            return RedirectResponse(f"/?mode=search&done=1{day}", status_code=303)
         return back(question_id, f"?rate={answer_id}#feedback" if answer_id is not None else "#feedback")
 
     @app.get("/provision", response_class=HTMLResponse)
@@ -549,11 +610,22 @@ def create_app(settings: Settings | None = None, model: Model | None = None) -> 
     # --- what the knowledge base holds ---------------------------------------------------------------------------
 
     @app.get("/kb", response_class=HTMLResponse)
-    def contents(request: Request, t: Tester):
-        c = kb.contents(t["code"], s.day)
+    def contents(request: Request, t: Tester, on: str = ""):
+        day, bad = day_or_today(on)
+        c = kb.contents(t["code"], day)
         corpora = [x for x in c["corpora"] if x["works"]]
         total = sum(len(x["works"]) for x in corpora)
-        return page(request, "contents.html", t, as_of=c["as_of"], corpora=corpora, total=total)
+        return page(
+            request,
+            "contents.html",
+            t,
+            as_of=c["as_of"],
+            corpora=corpora,
+            total=total,
+            bad_date=bad,
+            first_day=FIRST_DAY,
+            last_day=last_day(),
+        )
 
     # --- my records and admin -----------------------------------------------------------------------------------
 
