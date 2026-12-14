@@ -310,6 +310,7 @@ def create_app(settings: Settings | None = None, model: Model | None = None) -> 
                     hits,
                     step.get("match_mode"),
                     answer_id,
+                    step.get("truncated"),
                 )
 
         async def on_usage(usage: dict, model: str | None) -> None:
@@ -426,7 +427,15 @@ def create_app(settings: Settings | None = None, model: Model | None = None) -> 
             {k: h.get(k) for k in ("citation", "title", "heading_path", "snippet", "newer_version_exists")}
             for h in res["hits"]
         ]
-        store.add_query(conn, question["question_id"], text, "tester", hits, res.get("match_mode"))
+        store.add_query(
+            conn,
+            question["question_id"],
+            text,
+            "tester",
+            hits,
+            res.get("match_mode"),
+            truncated=res.get("truncated"),
+        )
 
     @app.post("/search")
     def search(

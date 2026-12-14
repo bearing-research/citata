@@ -20,8 +20,9 @@ The pages are in Chinese when every corpus testers can read is Chinese, and in E
   (`会计法第二十三条`), which citata's citation parser resolves. In 问答 the tester's own search (自己搜一搜) is
   folded away below it.
 - **Export** (`/admin/export.zip` or `citata-trial export DIR`): `questions.tsv` and `gold.tsv` in the format of
-  the search-eval scorer, plus `judgments.tsv`, `misses.tsv` and `answers.tsv`. Testers appear by code (`t01`),
-  never by name. A person reviews conflicts before anything becomes gold.
+  the search-eval scorer, plus `judgments.tsv`, `misses.tsv` and `answers.tsv`. `truncated` there (in
+  `answers.tsv`, `searches_truncated`, one for each search) is 1 where a search had more hits than it returned, 0
+  where it returned them all, `-` where that was not recorded. Testers appear by code (`t01`), never by name. A person reviews conflicts before anything becomes gold.
 
 Each answer is labelled with the model name the provider reports in its replies, which can differ from
 `TRIAL_MODEL` (a dated version behind an undated name); until the first reply, and if a provider reports none, it is
