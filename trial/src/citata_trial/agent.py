@@ -21,6 +21,7 @@ from pydantic_ai.messages import (
     ModelMessage,
     ModelMessagesTypeAdapter,
     ModelRequest,
+    ModelResponse,
     ToolCallPart,
     ToolReturnPart,
 )
@@ -141,8 +142,9 @@ async def run(
     on_usage: Callable[[dict], Awaitable[None]] | None = None,
 ) -> dict:
     """Answer one prompt. on_step gets each tool call as it happens ({tool, query|seeds|ref, hits?, error?}), on_usage
-    what the run has used after each model call (usage_dict). Returns {text, citations, messages, usage}; each
-    citation is checked against citata (resolves, quote_found)."""
+    what the run has used after each model call (usage_dict). Returns {text, citations, messages, usage, model}; each
+    citation is checked against citata (resolves, quote_found); model is the name the provider gave in its last reply
+    (it may differ from the name asked for, e.g. a dated version behind an undated name), None if it gave none."""
     agent = Agent(model, output_type=Reply, instructions=instructions, retries={"tools": 1, "output": 2})
 
     sent_back = False  # whether this answer's citations have been sent back once to be read
@@ -172,6 +174,7 @@ async def run(
         message_history=ModelMessagesTypeAdapter.validate_python(history) if history else None,
         toolsets=[toolset(s, person, as_of)],
         usage_limits=UsageLimits(request_limit=MAX_REQUESTS),
+        model_settings={"max_tokens": s.max_tokens},
     ) as run_:
         async for node in run_:
             used = run_.usage
@@ -223,7 +226,16 @@ async def run(
         ),
         "messages": json.loads(ModelMessagesTypeAdapter.dump_json(result.all_messages())),
         "usage": usage_dict(result.usage, s.model_price),
+        "model": answered_by(result.new_messages()),
     }
+
+
+def answered_by(messages: list) -> str | None:
+    """The model name the provider reported in the last of these replies that names one."""
+    for m in reversed(messages):
+        if isinstance(m, ModelResponse) and m.model_name:
+            return m.model_name
+    return None
 
 
 def unread_refs(kb: KB, person: str, as_of: dt.date, refs: list[str], read: set[str]) -> list[str]:

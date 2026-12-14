@@ -351,7 +351,14 @@ def create_app(settings: Settings | None = None, model: Model | None = None) -> 
         # an answer that has finished is stored even if the app is stopping meanwhile (shielded from the cancel)
         save = asyncio.ensure_future(
             asyncio.to_thread(
-                write, store.finish_answer, answer_id, out["text"], out["citations"], out["messages"], out.get("usage")
+                write,
+                store.finish_answer,
+                answer_id,
+                out["text"],
+                out["citations"],
+                out["messages"],
+                out.get("usage"),
+                out.get("model"),
             )
         )
         saving.add(save)

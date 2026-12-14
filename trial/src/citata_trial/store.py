@@ -135,13 +135,20 @@ def set_usage(conn, answer_id: int, usage: dict) -> None:
 
 
 def finish_answer(
-    conn, answer_id: int, text: str, citations: list[dict], messages: list, usage: dict | None = None
+    conn,
+    answer_id: int,
+    text: str,
+    citations: list[dict],
+    messages: list,
+    usage: dict | None = None,
+    model: str | None = None,
 ) -> None:
+    """Store a finished answer; model, the name the provider reported, replaces the configured name it started with."""
     conn.execute(
         """UPDATE trial.answer SET status = 'done', text = %s, citations = %s, messages = %s,
-                  usage = coalesce(%s, usage), finished_at = now()
+                  usage = coalesce(%s, usage), model = coalesce(%s, model), finished_at = now()
             WHERE answer_id = %s""",
-        (text, Jsonb(citations), Jsonb(messages), Jsonb(usage) if usage is not None else None, answer_id),
+        (text, Jsonb(citations), Jsonb(messages), Jsonb(usage) if usage is not None else None, model, answer_id),
     )
 
 
