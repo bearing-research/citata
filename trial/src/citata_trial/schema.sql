@@ -100,6 +100,8 @@ ALTER TABLE trial.query ADD COLUMN IF NOT EXISTS truncated boolean;
 ALTER TABLE trial.question ADD COLUMN IF NOT EXISTS other_day boolean NOT NULL DEFAULT false;
 -- whether the version a note names was in force on the question's day; null where that was not recorded
 ALTER TABLE trial.miss ADD COLUMN IF NOT EXISTS in_force boolean;
+-- when the rating or the right answer was last given; null where that was not recorded
+ALTER TABLE trial.answer ADD COLUMN IF NOT EXISTS rated_at timestamptz;
 
 CREATE INDEX IF NOT EXISTS question_tester ON trial.question (tester_id, created_at);
 CREATE INDEX IF NOT EXISTS answer_question ON trial.answer (question_id);

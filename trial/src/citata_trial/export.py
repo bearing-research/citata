@@ -1,6 +1,7 @@
 """Export for the search-eval scorer: questions.tsv and gold.tsv in the format it already reads (and, last in
-questions.tsv, the day the question is about: gold is for the versions in force that day), plus judgments.tsv, misses.tsv and answers.tsv. Testers appear by code, never by name. A person reviews conflicts
-before anything here is treated as gold."""
+questions.tsv, the day the question is about: gold is for the versions in force that day), plus judgments.tsv, misses.tsv,
+answers.tsv and outcomes.tsv (how a 搜条文 question went, and its comment). Testers appear by code, never by name. A
+person reviews conflicts before anything here is treated as gold."""
 
 from __future__ import annotations
 

@@ -23,8 +23,8 @@ The pages are in Chinese when every corpus testers can read is Chinese, and in E
   找到了 / 找到一部分 / 没找到 and a comment, and in both, with a button of its own, where the answer is
   (`会计法第二十三条`), which citata's citation parser resolves. In 问答 the tester's own search (自己搜一搜) is
   folded away below it.
-- **Recent feedback** (`/admin`): the 50 newest questions that have an outcome, a comment, a rating, a right answer or
-  a note of where the answer is, with what was written. Testers appear by code there too.
+- **Recent feedback** (`/admin`): the 50 questions with the latest feedback (an outcome, a comment, a rating, a right answer
+  or a note of where the answer is), with what was written. Testers appear by code there too.
 - **Export** (`/admin/export.zip` or `citata-trial export DIR`): `questions.tsv` and `gold.tsv` in the format of
   the search-eval scorer (`questions.tsv` ends with `as_of`, the day the question is about), plus `judgments.tsv`, `misses.tsv`, `answers.tsv`
   and `outcomes.tsv` (搜条文: 找到了 / 找到一部分 / 没找到 and the comment). `truncated` there (in

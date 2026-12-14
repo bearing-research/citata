@@ -153,6 +153,19 @@ def test_a_comment_alone_is_exported_and_listed_for_admins(signed_in, trial_conn
     assert c.get("/admin").status_code == 403
 
 
+def test_the_latest_feedback_comes_first_however_old_the_question(signed_in, trial_conn):
+    from citata_trial import store
+
+    c = signed_in()
+    old, new = search(c, "档案 移交", "先问的")[0], search(c, "档案 移交", "后问的")[0]
+    for qid in (old, new):
+        c.post(f"/q/{qid}/feedback", data={"outcome": "none"})
+    assert [f["question_id"] for f in store.feedback(trial_conn)] == [new, old]
+    c.post(f"/q/{old}/feedback", data={"where": "《示例档案管理办法》第五条"})
+    assert [f["question_id"] for f in store.feedback(trial_conn)] == [old, new]
+    assert [f["question_id"] for f in store.feedback(trial_conn, limit=1)] == [old]
+
+
 def test_a_wrong_judgement_keeps_a_citation_out_of_gold(signed_in, trial_conn, grab):
     from citata_trial import export
 

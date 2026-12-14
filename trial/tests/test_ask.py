@@ -322,7 +322,7 @@ def test_export_includes_answers(signed_in, trial_conn, grab, wait):
 
 
 def test_a_correction_without_a_rating_is_exported_and_listed(signed_in, trial_conn, grab, wait):
-    from citata_trial import export
+    from citata_trial import export, store
 
     c, admin = signed_in(scripted()), signed_in(name="管理员", admin=True)
     qid = ask(c)
@@ -335,6 +335,12 @@ def test_a_correction_without_a_rating_is_exported_and_listed(signed_in, trial_c
     assert "正确答案：还要看第五条" in page and "回答评价" not in page
     c.post(f"/q/{qid}/feedback", data={"answer_id": aid, "rating": "wrong", "correction": "还要看第五条"})
     assert "回答评价：错误" in admin.get("/admin").text
+    later = ask(c)
+    wait(c, later)
+    c.post(f"/q/{later}/feedback", data={"where": "《示例档案管理办法》第五条"})
+    assert [f["question_id"] for f in store.feedback(trial_conn)] == [later, qid]
+    c.post(f"/q/{qid}/feedback", data={"answer_id": aid, "rating": "partial"})  # an old question, rated again
+    assert [f["question_id"] for f in store.feedback(trial_conn)] == [qid, later]
 
 
 def test_the_models_cut_searches_are_recorded(signed_in, trial_conn, wait):
