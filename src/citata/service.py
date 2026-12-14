@@ -37,6 +37,7 @@ PER_TERM = 10  # provisions kept for each term, after the seeds and those alread
 MAX_REFERENCES = 20
 MAX_VOCAB = 2000  # seed tokens whose document frequency is counted, taken from each seed in turn
 CANDIDATES = 3  # terms ranked for each one asked for, since some find nothing new
+CHANGING = ("amends", "repeals")  # the relation kinds kb_get lists as changed_by
 _MATCHINGS: dict[tuple, lineage.Matching] = {}  # see Service._matching
 _MATCHINGS_LOCK = threading.Lock()
 _MATCHING_NOW: dict[tuple, threading.Lock] = {}  # one lock per pairing being worked out
@@ -687,6 +688,9 @@ class Service:
                 }
                 for r in rows
             ]
+        # what amends or repeals this provision (or its work) from another document, so a reader of an old rule
+        # learns of the newer one without asking
+        out["changed_by"] = self._changed_by(work, v, p)
         newer = self.conn.execute(
             """SELECT version_id, version_date, source_hash FROM kb.v_version_live
                 WHERE work_id = %s AND version_date > %s ORDER BY version_date DESC LIMIT 1""",
@@ -767,6 +771,51 @@ class Service:
         was made on."""
         work, v, p, _ = self.resolve(ref)
         self.log("related", {"ref": ref})
+        rel, links = self._relations(work, v, p)
+        return {
+            "notice": NOTICE,
+            "as_of": _d(self.s.as_of),
+            "ref": _citation({**work, **v, "path": p["path"]}) if p else work["cite_key"],
+            "relations": rel,
+            "external_links": links,
+        }
+
+    def _changed_by(self, work: dict, v: dict, p: dict) -> list[dict]:
+        """The amends and repeals relations made on this provision (or an unchanged twin of it in another version, as
+        kb_related carries them) or on its work, from another work, whose source came after this version and is in
+        force on `as_of`: a source provision's version has started by then, a source work has a version in force."""
+        twins = [r["provision_id"] for r in self.conn.execute(lineage.TWINS_SQL, self._twin_args(work, v, p))]
+        rows = self.conn.execute(
+            """SELECT DISTINCT r.kind, r.from_work_id, r.from_provision_id, r.relation_id
+                 FROM kb.relation r
+                 LEFT JOIN kb.provision fp ON fp.provision_id = r.from_provision_id
+                 LEFT JOIN kb.v_version_live fv ON fv.version_id = fp.version_id
+                 LEFT JOIN kb.versions_on(%(on)s) wv ON wv.work_id = r.from_work_id
+                WHERE r.kind = ANY(%(kinds)s)
+                  AND (r.to_provision_id = ANY(%(ps)s) OR r.to_work_id = %(w)s)
+                  AND coalesce(fv.work_id, r.from_work_id) <> %(w)s
+                  AND coalesce(fv.version_date, wv.version_date) > %(vd)s
+                  AND (fv.version_id IS NULL OR coalesce(fv.effective_from, fv.version_date) <= %(on)s)
+                  AND (r.from_work_id IS NULL OR wv.version_id IS NOT NULL)
+                ORDER BY r.relation_id""",
+            {
+                "kinds": list(CHANGING),
+                "ps": twins or [p["provision_id"]],
+                "w": work["work_id"],
+                "vd": v["version_date"],
+                "on": self.s.as_of,
+            },
+        ).fetchall()
+        readable = self._readable()
+        out = []
+        for r in rows:
+            target = self._describe(r["from_work_id"], r["from_provision_id"], readable)
+            if target:
+                out.append({"kind": r["kind"], "direction": "incoming", **target})
+        return out
+
+    def _relations(self, work: dict, v: dict, p: dict | None) -> tuple[list[dict], list[dict]]:
+        """kb_related's relations and external links of a resolved work, version and provision (see kb_related)."""
         readable = self._readable()
         same: list[int] = []  # this provision and its unchanged twins in the work's other versions
         made_on: dict[int, str] = {}
@@ -820,13 +869,7 @@ class Service:
                 if pid != p["provision_id"]:
                     r["made_on"] = made_on[pid]
                 links.append(r)
-        return {
-            "notice": NOTICE,
-            "as_of": _d(self.s.as_of),
-            "ref": _citation({**work, **v, "path": p["path"]}) if p else work["cite_key"],
-            "relations": rel,
-            "external_links": links,
-        }
+        return rel, links
 
     def _describe(self, work_id, provision_id, readable) -> dict | None:
         if provision_id:

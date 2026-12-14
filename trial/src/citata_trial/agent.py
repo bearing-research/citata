@@ -56,7 +56,10 @@ ENV_PASSED = (
 )
 MIN_QUOTE = 4  # characters, white space aside: a shorter "quotation" is found anywhere and proves nothing
 TOOLS = ("kb_search", "kb_expand", "kb_get", "kb_versions", "kb_related")  # the calls shown as steps
-MAX_REQUESTS = 12  # model calls per answer; a bound on cost and on loops
+OUTPUT_RETRIES = 2  # times a refused answer is sent back to the model
+# the last model calls of an answer are kept for answering (an answer and its retries): from then on the model has no
+# knowledge-base tools and is told to answer from what it has read
+KEPT_FOR_ANSWER = OUTPUT_RETRIES + 1
 
 
 class Cite(BaseModel):
@@ -144,13 +147,23 @@ async def run(
     on_step: Callable[[dict], Awaitable[None]],
     instructions: str,
     on_usage: Callable[[dict, str | None], Awaitable[None]] | None = None,
+    answer_now_text: str = "",
 ) -> dict:
     """Answer one prompt. on_step gets each tool call as it happens ({tool, query|seeds|ref, hits?, error?}), on_usage
     what the run has used after each model call (usage_dict) and the model name the provider reported. Returns {text,
     citations, messages, usage, model}; each citation is checked against citata (resolves, quote_found); model is the
     name the provider gave in its last reply (it may differ from the name asked for, e.g. a dated version behind an
-    undated name), None if it gave none."""
-    agent = Agent(model, output_type=Reply, instructions=instructions, retries={"tools": 1, "output": 2})
+    undated name), None if it gave none. answer_now_text is added to the instructions for the last calls, when the
+    knowledge base's tools are withdrawn."""
+    agent = Agent(model, output_type=Reply, instructions=instructions, retries={"tools": 1, "output": OUTPUT_RETRIES})
+    last_calls = max(1, s.max_model_calls - KEPT_FOR_ANSWER)  # from this many calls made on, the model must answer
+
+    def answering(ctx: RunContext) -> bool:
+        return ctx.usage.requests >= last_calls
+
+    @agent.instructions
+    def answer_now(ctx: RunContext) -> str | None:
+        return answer_now_text if answering(ctx) else None
 
     sent_back = False  # whether this answer's citations have been sent back once to be read
 
@@ -159,7 +172,7 @@ async def run(
         """Once per answer, send back citations of provisions the model has seen only in search snippets: a snippet
         is cut, and the words left out may be the exception. What is still unread after that is marked, not refused."""
         nonlocal sent_back
-        if sent_back:
+        if sent_back or answering(ctx):  # nothing more can be read once the tools are gone
             return reply
         read = read_citations(ctx.messages)
         unread = await asyncio.to_thread(lambda: unread_refs(kb, person, as_of, [c.ref for c in reply.citations], read))
@@ -177,8 +190,9 @@ async def run(
     async with agent.iter(
         prompt,
         message_history=ModelMessagesTypeAdapter.validate_python(history) if history else None,
-        toolsets=[toolset(s, person, as_of)],
-        usage_limits=UsageLimits(request_limit=MAX_REQUESTS),
+        # the knowledge base's tools are withdrawn for the last calls, so a long search ends in an answer, not a failure
+        toolsets=[toolset(s, person, as_of).filtered(lambda ctx, _tool: not answering(ctx))],
+        usage_limits=UsageLimits(request_limit=s.max_model_calls),
         model_settings={"max_tokens": s.max_tokens} if s.max_tokens else None,
     ) as run_:
         async for node in run_:

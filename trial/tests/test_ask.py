@@ -126,6 +126,29 @@ def test_reply_limit_sent_and_reported_model_shown(signed_in, settings):
     assert "模型：provider-v1-1017" in page and "模型：scripted" not in page
 
 
+def test_a_long_search_ends_in_an_answer(signed_in, settings):
+    """A model that would search for ever is made to answer from what it has read when its calls run low."""
+    seen = []  # per call: the tools offered, and whether it was told to answer now
+
+    def endless(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        seen.append(({t.name for t in info.function_tools}, "请根据已经读到的条文作答" in (info.instructions or "")))
+        done = returns(messages)
+        if info.function_tools:
+            if len(done) == 1:
+                hit = as_dict(done[0].content)["hits"][0]["citation"]
+                return ModelResponse(parts=[ToolCallPart("kb_get", {"ref": hit})])
+            return ModelResponse(parts=[ToolCallPart("kb_search", {"query": f"档案 移交 {len(done)}"})])
+        out = {"text": "业务结束后三十日内移交。[1]", "citations": [{"ref": DAM4, "quote": QUOTE}]}
+        return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, out)])
+
+    c = signed_in(FunctionModel(endless, model_name="scripted"), settings=replace(settings, max_model_calls=6))
+    page = wait(c, ask(c))
+    assert "原文核对一致" in page and "这次没有答出来" not in page
+    assert len(seen) == 4  # three with the tools, then the answer
+    assert all(tools and not told for tools, told in seen[:3])
+    assert seen[3] == (set(), True)
+
+
 def test_one_feedback_panel_and_own_search_folded(signed_in, grab):
     c = signed_in(per_prompt(script()))
     qid = ask(c)
@@ -553,6 +576,10 @@ def test_pool_and_cap_settings(monkeypatch):
     monkeypatch.setenv("TRIAL_MODEL_MAX_TOKENS", "4096")
     s = config.from_env()
     assert (s.max_running, s.db_pool, s.max_tokens) == (2, 3, 4096)
+    monkeypatch.setenv("TRIAL_MAX_MODEL_CALLS", "3")
+    with pytest.raises(ConfigError):
+        config.from_env()  # three are kept for answering, so none would be left to look
+    monkeypatch.delenv("TRIAL_MAX_MODEL_CALLS")
     monkeypatch.setenv("TRIAL_MODEL_MAX_TOKENS", "0")
     assert config.from_env().max_tokens == 0  # none sent
     monkeypatch.setenv("TRIAL_MODEL_MAX_TOKENS", "-1")

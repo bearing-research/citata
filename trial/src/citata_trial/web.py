@@ -316,7 +316,10 @@ def create_app(settings: Settings | None = None, model: Model | None = None) -> 
             await asyncio.to_thread(write, store.set_usage, answer_id, usage, model)
 
         try:
-            instructions = await asyncio.to_thread(lambda: s.site.get("instructions", lang()))  # lang() may query
+            # lang() may query the corpora
+            instructions, answer_now = await asyncio.to_thread(
+                lambda: (s.site.get("instructions", lang()), s.site.get("answer_now", lang()))
+            )
             queued.add(answer_id)
             try:
                 started = await take_slot()
@@ -338,6 +341,7 @@ def create_app(settings: Settings | None = None, model: Model | None = None) -> 
                     on_step,
                     instructions,
                     on_usage,
+                    answer_now,
                 )
             finally:
                 slots.release()
