@@ -95,7 +95,7 @@ def test_answer_with_checked_citation(signed_in, grab):
     c = signed_in(scripted())
     qid = ask(c)
     page = wait(c, qid)
-    assert "业务结束后三十日内移交" in page and "原文核对一致" in page
+    assert "业务结束后三十日内移交" in page and "引文与原文一致" in page
     assert "搜索：档案 移交（" in page and "（0 条）" not in page and f"读取：{DAM4}" in page
     aid = int(grab(r'id="a(\d+)"', page))
     r = c.post(
@@ -107,7 +107,7 @@ def test_answer_with_checked_citation(signed_in, grab):
     )
     assert r.status_code == 404  # a citation is right or wrong
     c.post(f"/q/{qid}/feedback", data={"answer_id": aid, "rating": "right", "correction": "", "where": ""})
-    assert "已评价：对" in c.get(f"/q/{qid}").text
+    assert "已评价：正确" in c.get(f"/q/{qid}").text
 
 
 def test_reply_limit_sent_and_reported_model_shown(signed_in, settings):
@@ -121,7 +121,7 @@ def test_reply_limit_sent_and_reported_model_shown(signed_in, settings):
 
     c = signed_in(FunctionModel(watched, model_name="provider-v1-1017"), settings=replace(settings, max_tokens=1234))
     page = wait(c, ask(c))
-    assert "原文核对一致" in page
+    assert "引文与原文一致" in page
     assert limits and set(limits) == {1234}
     assert "模型：provider-v1-1017" in page and "模型：scripted" not in page
 
@@ -143,7 +143,7 @@ def test_a_long_search_ends_in_an_answer(signed_in, settings):
 
     c = signed_in(FunctionModel(endless, model_name="scripted"), settings=replace(settings, max_model_calls=6))
     page = wait(c, ask(c))
-    assert "原文核对一致" in page and "这次没有答出来" not in page
+    assert "引文与原文一致" in page and "这次没能给出回答" not in page
     assert len(seen) == 4  # three with the tools, then the answer
     assert all(tools and not told for tools, told in seen[:3])
     assert seen[3] == (set(), True)
@@ -153,7 +153,7 @@ def test_one_feedback_panel_and_own_search_folded(signed_in, grab):
     c = signed_in(per_prompt(script()))
     qid = ask(c)
     page = wait(c, qid)
-    assert page.count('id="feedback"') == 1 and page.count("这个回答对吗？") == 1
+    assert page.count('id="feedback"') == 1 and page.count("这个回答正确吗？") == 1
     assert "我知道答案在哪一条" in page and "没找到？" not in page
     assert '<details class="card" id="own" >' in page  # 自己搜一搜, folded while unused
     c.post(f"/q/{qid}/followup", data={"text": "那电子档案呢？"})
@@ -163,7 +163,7 @@ def test_one_feedback_panel_and_own_search_folded(signed_in, grab):
     assert f'name="answer_id" value="{last}"' in page  # the panel rates the latest answer
     c.post(f"/q/{qid}/feedback", data={"answer_id": last, "rating": "wrong", "where": "《示例档案管理办法》第五条"})
     page = c.get(f"/q/{qid}").text
-    assert "已评价：错" in page and "DAM@2024-01-01#第五条" in page
+    assert "已评价：错误" in page and "DAM@2024-01-01#第五条" in page
     page = c.post(f"/q/{qid}/search", data={"text": "档案"}).text
     assert '<details class="card" id="own" open>' in page
     assert page.index('id="feedback"') < page.index('id="own"')  # own search below the panel
@@ -171,11 +171,11 @@ def test_one_feedback_panel_and_own_search_folded(signed_in, grab):
     first = int(re.findall(r'id="a(\d+)"', page)[0])
     assert f'href="?rate={first}#feedback"' in page and "评价这个回答" in page
     page = c.get(f"/q/{qid}?rate={first}").text
-    assert f'name="answer_id" value="{first}"' in page and "评价的是：档案多久要移交？" in page
+    assert f'name="answer_id" value="{first}"' in page and "评价对象：档案多久要移交？" in page
     r = c.post(f"/q/{qid}/feedback", data={"answer_id": first, "rating": "partial"}, follow_redirects=False)
     assert r.headers["location"] == f"/q/{qid}?rate={first}#feedback"
     page = c.get(f"/q/{qid}").text
-    assert f'name="answer_id" value="{last}"' in page and "已评价：部分对" in page and "已评价：错" in page
+    assert f'name="answer_id" value="{last}"' in page and "已评价：部分正确" in page and "已评价：错误" in page
 
 
 def test_feedback_refuses_another_questions_answer(signed_in, grab):
@@ -280,7 +280,7 @@ def test_failure_ends_the_answer_only(signed_in):
     c = signed_in(FunctionModel(boom, model_name="scripted"))
     qid = ask(c)
     page = wait(c, qid)
-    assert "这次没有答出来" in page and "用时" not in page  # a failed answer's time may span a restart
+    assert "这次没能给出回答" in page and "用时" not in page  # a failed answer's time may span a restart
     # with no answer to rate, the panel still takes a note of where the answer is
     assert 'id="feedback"' in page and 'name="answer_id"' not in page and 'name="rating"' not in page
     c.post(f"/q/{qid}/feedback", data={"where": "《示例档案管理办法》第四条"})
@@ -294,7 +294,7 @@ def test_a_note_alone_keeps_the_rating(signed_in, grab):
     c.post(f"/q/{qid}/feedback", data={"answer_id": aid, "rating": "right", "correction": "对"})
     c.post(f"/q/{qid}/feedback", data={"where": "第五条"})
     page = c.get(f"/q/{qid}").text
-    assert "已评价：对" in page and ">对</textarea>" in page
+    assert "已评价：正确" in page and ">对</textarea>" in page
     # the note has a form of its own, so noting never resubmits the rating
     assert '<input id="where" name="where" type="text" required' in page and page.count('name="where"') == 1
 
@@ -388,7 +388,7 @@ def test_ask_judgements_export_without_a_rating(signed_in, trial_conn, grab):
     files = export.export(trial_conn)
     pid = f"p{qid:04d}"
     assert f"{pid}\tanswer\t{DAM4}\t0\t" in files["judgments.tsv"]
-    assert f"{pid}\tDAM#第四条\n" in files["gold.tsv"]  # 引用不对 is about the quote, not the article
+    assert f"{pid}\tDAM#第四条\n" in files["gold.tsv"]  # 引用有误 is about the quote, not the article
 
 
 def test_a_refused_read_shows_in_the_steps(signed_in):
@@ -411,7 +411,7 @@ def test_a_refused_read_shows_in_the_steps(signed_in):
 
     c = signed_in(FunctionModel(fn, model_name="scripted"))
     page = wait(c, ask(c))
-    assert "读取：DAM@2024-01-01#第九十九条（没有这一条）" in page
+    assert "读取：DAM@2024-01-01#第九十九条（条文不存在）" in page
 
 
 def test_the_deployments_prompt_and_wording_are_used(settings, signed_in, tmp_path):
@@ -483,10 +483,10 @@ def test_a_follow_on_search_shows_in_the_steps(signed_in, missing):
     c = signed_in(FunctionModel(fn, model_name="scripted"))
     page = wait(c, ask(c))
     if missing:
-        assert f"顺着找：{gone}（没有找成）" in page
+        assert f"关联查找：{gone}（未成功）" in page
     else:
-        assert f"顺着找：{DAM4}（" in page and f"顺着找：{DAM4}（0 条）" not in page  # 移交 leads on to 第五条
-    assert "原文核对一致" in page
+        assert f"关联查找：{DAM4}（" in page and f"关联查找：{DAM4}（0 条）" not in page  # 移交 leads on to 第五条
+    assert "引文与原文一致" in page
 
 
 @pytest.mark.parametrize(("value", "forced"), [(None, True), ("1", True), ("0", False), ("false", False)])
@@ -527,7 +527,7 @@ def test_a_citation_from_a_snippet_is_sent_back_to_be_read(signed_in, trial_conn
     c = signed_in(snippet_citer(read_on_retry=True))
     qid = ask(c)
     page = wait(c, qid)
-    assert "原文核对一致" in page and "只看了检索摘要" not in page
+    assert "引文与原文一致" in page and "只看了搜索摘要" not in page
     row = trial_conn.execute("SELECT citations FROM trial.answer WHERE question_id = %s", (qid,)).fetchone()
     assert [x["read"] for x in row["citations"]] == [True]
 
@@ -535,7 +535,7 @@ def test_a_citation_from_a_snippet_is_sent_back_to_be_read(signed_in, trial_conn
 def test_a_citation_still_unread_is_marked(signed_in):
     c = signed_in(snippet_citer(read_on_retry=False))
     page = wait(c, ask(c))
-    assert "原文核对一致" in page and "模型没有读这一条的全文，只看了检索摘要" in page
+    assert "引文与原文一致" in page and "模型没有读这一条的全文，只看了搜索摘要" in page
 
 
 def test_the_read_check_runs_after_another_retry(signed_in):
@@ -551,7 +551,7 @@ def test_the_read_check_runs_after_another_retry(signed_in):
 
     c = signed_in(FunctionModel(fn, model_name="scripted"))
     page = wait(c, ask(c))
-    assert "只看了检索摘要" in page and len(calls) == 4  # search, malformed, sent back, answer
+    assert "只看了搜索摘要" in page and len(calls) == 4  # search, malformed, sent back, answer
 
 
 def test_a_provision_read_as_context_counts_as_read():
@@ -585,7 +585,7 @@ def test_answers_beyond_the_cap_wait_their_turn(settings, signed_in, trial_conn)
     assert "data-queued" in second and c.get(f"/a/{aid}/status").json()["elapsed"] == 0  # no clock while it waits
     gate["open"] = True
     for q in (q1, q2):
-        assert "原文核对一致" in wait(c, q)
+        assert "引文与原文一致" in wait(c, q)
     # the second answer's time counts from its turn, not from when it was asked
     row = trial_conn.execute(
         "SELECT started_at > created_at AS waited FROM trial.answer WHERE answer_id = %s", (aid,)

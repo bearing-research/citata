@@ -271,8 +271,9 @@ def _tsquery(terms: list[list[str]], tokenizer: str, params: dict, match: str = 
 def tsvector_sql(
     terms: list[list[str]], corpus_key: str, tokenizer: str, as_of, filters: dict, limit: int, match: str = "all"
 ):
-    """SQL for the tsvector index (cjk_bigram and pg:<config>). Returns (None, None) for an empty query."""
-    params: dict = {"c": corpus_key, "d": as_of, "n": limit}
+    """SQL for the tsvector index (cjk_bigram and pg:<config>); a row indexed for another tokenizer (the corpus's
+    tokenizer changed and it was not reindexed) is not searched. Returns (None, None) for an empty query."""
+    params: dict = {"c": corpus_key, "tok": tokenizer, "d": as_of, "n": limit}
     q = _tsquery(terms, tokenizer, params, match)
     if q is None:
         return None, None
@@ -283,7 +284,7 @@ def tsvector_sql(
                 JOIN kb.provision p USING (provision_id)
                 JOIN kb.versions_on(%(d)s) v USING (version_id)
                 JOIN kb.work w ON w.work_id = v.work_id
-               WHERE d.corpus_key = %(c)s AND d.tsv @@ q.q{extra}
+               WHERE d.corpus_key = %(c)s AND d.tokenizer = %(tok)s AND d.tsv @@ q.q{extra}
                ORDER BY rank DESC, p.provision_id
                LIMIT %(n)s"""
     return sql, params
@@ -317,7 +318,10 @@ def _pdb_match(terms: list[list[str]], name: str, params: dict, match: str = "al
             ors.append(f"{heading} {op} %({key})s{cast} OR {body} {op} %({key})s{cast}")
         if ors:
             ands.append("(" + " OR ".join(ors) + ")")
-    return (" OR " if match == "any" else " AND ").join(ands) if ands else None
+    if not ands:
+        return None
+    # In brackets: the caller joins this to its other conditions with AND, and OR binds more loosely than AND.
+    return "(" + (" OR " if match == "any" else " AND ").join(ands) + ")"
 
 
 def _pdb_term(token: str, name: str, params: dict, key: str = "t") -> str:

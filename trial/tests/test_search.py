@@ -106,10 +106,10 @@ def test_miss_resolves_through_citata(signed_in):
     r = c.post(f"/q/{qid}/feedback", data={"outcome": "none", "where": "公司法第三条"}, follow_redirects=False)
     assert r.headers["location"] == "/?mode=search&done=1"
     page = c.get(f"/q/{qid}").text
-    assert f"→ {DAM4}" in page and "已原样记下" in page
-    assert page.count('id="feedback"') == 1 and "找到了吗？" in page and "已记为：没找到" in page
+    assert f"→ {DAM4}" in page and "已按原样记录" in page
+    assert page.count('id="feedback"') == 1 and "找到了吗？" in page and "已记录：没找到" in page
     c.post(f"/q/{qid}/feedback", data={"where": "第五条"})
-    assert "已记为：没找到" in c.get(f"/q/{qid}").text  # nor clear the outcome
+    assert "已记录：没找到" in c.get(f"/q/{qid}").text  # nor clear the outcome
     mid = re.search(r'action="/miss/(\d+)/remove"', page).group(1)
     c.post(f"/miss/{mid}/remove", data={"question_id": qid})
     assert f"→ {DAM4}" not in c.get(f"/q/{qid}").text
