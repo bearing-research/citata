@@ -15,7 +15,7 @@
         <h3>{{ h.title }} {{ h.citation.split('#', 1)[1] }}</h3>
         <p class="path">{{ h.heading_path }}</p>
         <p class="body" style="font-size:14px">{{ h.snippet }}</p>
-        {% if h.newer_version_exists %}<p class="quiet" style="margin:0">{{ t('q.newer') }}</p>{% endif %}
+        {% if h.newer_version_exists %}<p class="quiet" style="margin:0">{% if h.newer_version_from %}{{ t('q.newer_from', d=h.newer_version_from) }}{% else %}{{ t('q.newer') }}{% endif %}</p>{% endif %}
         <details data-ref="{{ h.citation }}"><summary>{{ t('q.full') }}</summary><div class="full"></div></details>
         {{ judge('hit', qr.query_id, h.citation, grades.hit) }}
       </section>

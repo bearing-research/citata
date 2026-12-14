@@ -1,3 +1,3 @@
 <p class="path">{{ p.work.title }} · {{ p.heading_path }}</p>
 <p class="body">{{ p.text }}</p>
-{% if p.superseded_by %}<p class="quiet">{{ t('provision.newer', d=p.superseded_by.version_date) }}</p>{% endif %}
+{% if p.superseded_by %}<p class="quiet">{% if p.superseded_by.effective_from %}{{ t('provision.newer_from', start=p.superseded_by.effective_from) }}{% else %}{{ t('provision.newer', d=p.superseded_by.version_date) }}{% endif %}</p>{% endif %}

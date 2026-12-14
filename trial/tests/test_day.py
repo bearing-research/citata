@@ -24,7 +24,7 @@ def test_search_finds_the_version_in_force_that_day(signed_in):
     c = signed_in()
     page = c.post("/search", data={"text": "档案 移交", "on": "2022-06-30"}).text
     assert "DAM@2020-01-01#第四条" in page and "DAM@2024-01-01" not in page and "十五日" in page
-    assert "依据 2022-06-30 有效的条文" in page and NOT_TODAY in page and "已有新版本" in page
+    assert "依据 2022-06-30 有效的条文" in page and NOT_TODAY in page and "已有新版本，2024-01-01起施行" in page
     page = c.post(f"/q/{question_id(page)}/search", data={"text": "档案"}).text  # searching again keeps the day
     assert "DAM@2024-01-01" not in page
 
@@ -167,3 +167,8 @@ def test_a_corpus_without_effective_dates_is_named(signed_in, grab, wait, monkey
     page = wait(c, int(grab(r"/q/(\d+)", str(r.url))))
     assert "以下资料不区分施行日期，显示的是最新版本：示例指南" in page
     assert seen and all("返回的始终是最新版本" in (i or "") and "示例指南" in (i or "") for i in seen)
+
+
+def test_the_full_text_says_when_the_newer_version_starts(signed_in):
+    page = signed_in().get("/provision", params={"ref": "DAM@2020-01-01#第四条", "on": "2022-06-30"}).text
+    assert "十五日" in page and "已有更新版本，2024-01-01起施行" in page

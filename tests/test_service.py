@@ -35,6 +35,7 @@ def test_search_answers_for_the_session_date(svc):
     assert [h["citation"] for h in old["hits"]] == ["DAM@2024-12-01#第四条"]
     assert "三十日" in old["hits"][0]["snippet"]
     assert old["hits"][0]["newer_version_exists"] is True
+    assert old["hits"][0]["newer_version_from"] == "2026-07-01"  # adopted 2026-05-01, in force from 2026-07-01
     new = svc(dt.date(2026, 8, 1)).kb_search("移交档案管理人员")
     assert [h["citation"] for h in new["hits"]] == ["DAM@2026-05-01#第四条"]
     assert "十五日" in new["hits"][0]["snippet"]
@@ -143,11 +144,15 @@ def test_get_with_pinpoint_context_and_newer_version(svc):
     assert r["pinpoint"] == {"ref": "第二款/第二项", "text": "（二）遵守保密纪律；"}
     assert [c["citation"] for c in r["context"]] == ["DAM@2024-12-01#第二条", "DAM@2024-12-01#第四条"]
     assert r["version"]["status_on_as_of"] == "in force"
+    # the newer version has not started on the session's day: the text read still applies
     assert r["superseded_by"] == {
         "version_date": "2026-05-01",
+        "effective_from": "2026-07-01",
+        "status_on_as_of": "not yet in force",
         "citation": "DAM@2026-05-01#第三条",
         "text_changed": False,
     }
+    assert svc(dt.date(2026, 8, 1)).kb_get("DAM@2024-12-01#第三条")["superseded_by"]["status_on_as_of"] == "in force"
     assert svc().kb_get("DAM#第四条")["superseded_by"]["text_changed"] is True
 
 
@@ -442,14 +447,20 @@ def test_newer_version_names_the_renumbered_article(renumbered, service):
     s = service(renumbered, dt.date(2026, 8, 1))
     assert s.kb_get("DAM#第四条")["superseded_by"] == {
         "version_date": "2026-11-01",
+        "effective_from": "2027-01-01",
+        "status_on_as_of": "not yet in force",
         "citation": "DAM@2026-11-01#第五条",
         "text_changed": False,
     }
     assert s.kb_get("DAM#第五条")["superseded_by"]["citation"] == "DAM@2026-11-01#第六条"
     assert s.kb_get("DAM#第五条")["superseded_by"]["text_changed"] is True
-    # The oldest version points to the newest: its 第四条 was amended in 2026, then renumbered.
+    # The oldest version points to the newest: its 第四条 was amended in 2026, then renumbered. The newest has not
+    # started, but the version read is no longer in force either: its own status says so.
+    assert s.kb_get("DAM@2024-12-01#第四条")["version"]["status_on_as_of"] == "superseded"
     assert s.kb_get("DAM@2024-12-01#第四条")["superseded_by"] == {
         "version_date": "2026-11-01",
+        "effective_from": "2027-01-01",
+        "status_on_as_of": "not yet in force",
         "citation": "DAM@2026-11-01#第五条",
         "text_changed": True,
     }

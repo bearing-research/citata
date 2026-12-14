@@ -31,6 +31,11 @@ class Hit(BaseModel):
     effective_from: str | None
     effective_to: str | None
     newer_version_exists: bool
+    newer_version_from: str | None = Field(
+        None,
+        description="When the latest newer version starts (its version date where it has no start date; null in a "
+        "corpus without effective dates). It may be after as_of: a newer version adopted but not yet in force",
+    )
     match: str = Field(
         description="'citation' when the query named this provision, 'name' when it held a name the provision is "
         "known by, 'title' when it named this provision's work, 'full_text' when the index found it, 'expansion' or 'reference' when kb_expand found it"
@@ -147,6 +152,15 @@ class Neighbour(BaseModel):
 
 class SupersededBy(BaseModel):
     version_date: str
+    effective_from: str | None = Field(
+        None,
+        description="When this newer version starts (its version date where it has no start date); null in a corpus "
+        "without effective dates",
+    )
+    status_on_as_of: str = Field(
+        description="This newer version's status on as_of, e.g. 'not yet in force'. Whether the text read applies on "
+        "as_of is its own version's status_on_as_of"
+    )
     citation: str | None = Field(
         description="The same article in the newer version, under its new number if it was renumbered; null if it "
         "is not there"

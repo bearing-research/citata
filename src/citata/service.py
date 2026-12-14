@@ -766,8 +766,12 @@ class Service:
             """SELECT p.*, v.version_date, v.effective_from, v.effective_to, v.end_reason, v.work_id,
                       w.cite_key, v.title, w.corpus_key,
                       EXISTS (SELECT 1 FROM kb.v_version_live n WHERE n.work_id = v.work_id
-                                 AND n.version_date > v.version_date) AS newer_version
+                                 AND n.version_date > v.version_date) AS newer_version,
+                      (SELECT coalesce(n.effective_from, n.version_date) FROM kb.v_version_live n
+                        WHERE n.work_id = v.work_id AND n.version_date > v.version_date AND c.has_effective_dates
+                        ORDER BY n.version_date DESC LIMIT 1) AS newer_from
                  FROM kb.provision p JOIN kb.v_version_live v USING (version_id) JOIN kb.work w ON w.work_id = v.work_id
+                 JOIN kb.corpus c ON c.corpus_key = w.corpus_key
                 WHERE p.provision_id = %s""",
             (provision_id,),
         ).fetchone()
@@ -780,6 +784,9 @@ class Service:
             "effective_from": _d(r["effective_from"]),
             "effective_to": _d(r["effective_to"]),
             "newer_version_exists": r["newer_version"],
+            # when the latest version starts (as kb_get's superseded_by gives it): a hit in force on as_of can have a
+            # newer version that has not started yet
+            "newer_version_from": _d(r["newer_from"]),
             "match": match,
             **({"rank": round(rank, 4)} if rank is not None else {}),
         }
@@ -838,7 +845,7 @@ class Service:
         # learns of the newer one without asking
         out["changed_by"] = self._changed_by(work, v, p)
         newer = self.conn.execute(
-            """SELECT version_id, version_date, source_hash FROM kb.v_version_live
+            """SELECT * FROM kb.v_version_live
                 WHERE work_id = %s AND version_date > %s ORDER BY version_date DESC LIMIT 1""",
             (work["work_id"], v["version_date"]),
         ).fetchone()
@@ -852,8 +859,12 @@ class Service:
             else:  # the wording changed, or the article is gone: pair the two versions' articles
                 pair = self._matching(v, newer).new_of(p["path"])
                 path, changed = (pair.new, True) if pair else (None, None)
+            # The latest version may not have started on as_of (an amendment adopted, in force later): say when it
+            # does. Whether the text read applies on as_of is its own version's status_on_as_of.
             out["superseded_by"] = {
                 "version_date": _d(newer["version_date"]),
+                "effective_from": _d(_starts(work, newer)),
+                "status_on_as_of": self._status(work, newer, self.s.as_of),
                 "citation": _citation({**work, "version_date": newer["version_date"], "path": path}) if path else None,
                 "text_changed": changed,
             }
@@ -1083,6 +1094,12 @@ class Service:
             out["in_force_on"] = self._in_force(v, on)
         self.log("check", {"ref": ref, **{k: out[k] for k in out if k != "citation"}})
         return out
+
+
+def _starts(work: dict, v: dict) -> dt.date | None:
+    """The day a version starts, as `kb.versions_on` counts it: its start date, else its version date; None in a corpus
+    without effective dates."""
+    return (v["effective_from"] or v["version_date"]) if work["has_effective_dates"] else None
 
 
 def _pinpoint(work: dict, p: dict, pin: list[str]) -> str | None:

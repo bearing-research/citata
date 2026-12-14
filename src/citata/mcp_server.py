@@ -54,7 +54,8 @@ def build(session: Session, conn) -> MCPServer:
             "'name', with the names). A document's title, short title or citation key among the words puts that "
             "document's provisions that match the other words first (match 'title'). "
             f"Corpora: {listing}. filters may set issuer, doc_type or work (a citation key). Returns hits with "
-            "citation key, heading path, snippet, effective range and whether a newer version exists."
+            "citation key, heading path, snippet, effective range, whether a newer version exists and when the latest "
+            "starts (newer_version_from, which may be after the session date)."
         )
     )
     def kb_search(
@@ -86,7 +87,9 @@ def build(session: Session, conn) -> MCPServer:
     @server.tool(
         description=(
             "Fetch one provision by citation, with its tables and figures, version dates and status, and the newer "
-            "version if there is one (the same article there, under its new number if it was renumbered), and in "
+            "version if there is one (the same article in the latest version, under its new number if it was renumbered, "
+            "with that version's start date and status, which may be 'not yet in force'; whether the text fetched "
+            "applies on the session date is version.status_on_as_of), and in "
             "'changed_by' the provisions of later documents in force that amend or repeal it. context=N adds up to 5 "
             "neighbouring provisions on each side. A citation that "
             "names a paragraph or item (第二款, 第三项) also returns that part as 'pinpoint'. " + FORMS
