@@ -69,7 +69,7 @@ Each loaded file is kept as it was, by SHA-256, in an object store (a directory,
 
 ### Where a text came from: the ingestion ledger
 
-With `CITATA_LEDGER` set to a directory, every load is recorded first in an ingestion ledger ([vestigo](https://github.com/bearing-research/vestigo), from its main branch; its records in the same database, schema `ledger`, made by `citata init`), and each version names its record (`ledger_ref`):
+With `CITATA_LEDGER` set to a directory, every load is recorded first in an ingestion ledger ([vestigo](https://github.com/bearing-research/vestigo), from its main branch, so install citata from the lock (`uv sync`, or `uv export` then `pip install -r`): a wheel alone would take vestigo's last release; its records in the same database, schema `ledger`, made by `citata init`), and each version names its record (`ledger_ref`):
 
 ```
 export CITATA_LEDGER=ledger CITATA_PERSON=alice

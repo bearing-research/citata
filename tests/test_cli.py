@@ -374,3 +374,7 @@ def test_init_makes_the_ledger_and_its_guards(dsn, tmp_path, monkeypatch):
                 JOIN pg_namespace s ON s.oid = r.relnamespace WHERE s.nspname = 'ledger' AND NOT t.tgisinternal"""
         ).fetchone()
     assert row is not None and row["n"] > 0
+
+
+def test_trace_refuses_what_is_neither_version_nor_record(ledger):
+    assert "neither a version" in run("trace", "DAM", code=2).output

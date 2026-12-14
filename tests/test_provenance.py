@@ -198,3 +198,46 @@ def test_the_ledger_needs_its_directory_and_schema(empty_db, tmp_path, monkeypat
         provenance.open_ledger(dsn=empty_db)
     with pytest.raises(provenance.LedgerError, match="citata init"):
         provenance.open_ledger(tmp_path / "l", dsn=empty_db)
+
+
+def test_a_page_without_a_suffix_is_named_for_its_type(law_html, web_files):
+    # as an ASP.NET page answers: a name with no document suffix, the type in its header
+    got = provenance.Fetched(
+        law_html,
+        web_files.url("default.aspx"),
+        200,
+        {"content-type": "text/html; charset=utf-8"},
+        dt.datetime.now(dt.UTC),
+    )
+    assert provenance.file_name(got) == "default.aspx.html"
+    assert (
+        provenance.file_name(
+            provenance.Fetched(b"", "https://x.org/a.pdf", 200, {"content-type": "text/html"}, got.fetched_at)
+        )
+        == "a.pdf"
+    )
+
+
+def test_a_converted_record_is_not_converted_again(law_conn, ledger, law_html, web_files, tmp_path):
+    ref, text = converted(ledger, law_html, web_files, tmp_path)
+    conv = provenance.record_origin(ledger, provenance.Origin([str(ref)]), text.read_bytes(), "law.txt", "x").ref
+    assert provenance.trace(ledger, conv)["step"] == "convert"
+    origin = provenance.Origin([str(conv)])
+    load.load_version(law_conn, "law", "DAM", "示例档案管理办法", text, DAY, origin=origin, ledger=ledger)
+    assert version_row(law_conn)["ledger_ref"] == str(conv)  # the same text: no new conversion, no edit
+
+
+def test_an_original_that_cannot_be_converted_is_refused(law_conn, ledger, texts, tmp_path):
+    bad = tmp_path / "law.pdf"
+    bad.write_bytes(b"not a pdf")
+    origin = provenance.Origin([str(bad)], root="main")  # a root element applies to HTML only
+    with pytest.raises(provenance.LedgerError, match="law.pdf"):
+        load.load_version(law_conn, "law", "DAM", "t", texts / "law_v1.txt", DAY, origin=origin, ledger=ledger)
+
+
+def test_save_never_writes_over_other_content(tmp_path):
+    f = provenance.Fetched(b"a", "http://x/a", 200, {}, dt.datetime.now(dt.UTC))
+    out = tmp_path / "a"
+    assert provenance.save(f, out) and provenance.save(f, out)
+    out.write_bytes(b"b")
+    assert not provenance.save(f, out) and out.read_bytes() == b"b"

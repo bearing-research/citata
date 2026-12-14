@@ -18,6 +18,7 @@ from __future__ import annotations
 import datetime as dt
 from pathlib import Path
 
+import psycopg
 from vestigo.store import ArtifactStore
 
 from citata import objstore, provenance
@@ -200,8 +201,12 @@ def load_version(
         conn.execute("SELECT pg_advisory_xact_lock_shared(%s)", (objstore.lock_key(h),))
         objstore.put(data)
     if ledger is not None and ledger_ref is not None:
-        # After the commit; if this is lost, `citata verify --ledger --repin` makes it.
-        provenance.pin(ledger, ledger_ref, provenance.holder(cite_key, version_date), who)
+        # After the commit: the version is loaded whatever happens here, so a failure is a warning, not a refusal;
+        # `citata verify --ledger --repin` makes a lost pin.
+        try:
+            provenance.pin(ledger, ledger_ref, provenance.holder(cite_key, version_date), who)
+        except (provenance.LedgerError, psycopg.Error, OSError, ValueError) as e:  # ValueError: vestigo's refusals
+            result.warnings.append(f"{ledger_ref} not pinned ({e}): run `citata verify --ledger --repin`")
     return v["version_id"], result
 
 

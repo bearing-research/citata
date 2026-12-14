@@ -31,6 +31,7 @@ from __future__ import annotations
 import datetime as dt
 import difflib
 import hashlib
+import http.client
 import importlib.metadata
 import json
 import os
@@ -55,6 +56,14 @@ SCHEMA_ENV = "CITATA_LEDGER_SCHEMA"
 DEFAULT_SCHEMA = "ledger"
 PIN_KIND = "pin"
 CONVERTIBLE = (".docx", ".pdf", ".html", ".htm")
+MEDIA_SUFFIXES = {  # a download's media type, for one whose name carries none of these suffixes
+    "text/html": ".html",
+    "application/xhtml+xml": ".html",
+    "application/pdf": ".pdf",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document": ".docx",
+    "text/plain": ".txt",
+    "text/markdown": ".md",
+}
 HEADERS_KEPT = ("content-type", "content-length", "last-modified", "etag", "date", "content-disposition", "server")
 MAX_FETCH = 200 * 1024 * 1024  # bytes: a law or a standard is far smaller; a bigger answer is not a document
 TIMEOUT = 60  # seconds
@@ -231,7 +240,8 @@ def download(url: str) -> Fetched:
     except urllib.error.HTTPError as e:
         e.close()  # it holds the response open
         raise FetchError(f"{url}: the server answered {e.code} {e.reason}") from None
-    except (urllib.error.URLError, TimeoutError, OSError) as e:
+    except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException, ValueError) as e:
+        # HTTPException: a body cut short (IncompleteRead), a malformed answer; ValueError: an invalid URL
         raise FetchError(f"{url}: {e}") from None
 
 
@@ -241,8 +251,23 @@ def file_name(f: Fetched) -> str:
     cd = f.headers.get("content-disposition", "")
     m = re.search(r"filename\*?=(?:UTF-8'')?\"?([^\";]+)", cd)
     name = m.group(1) if m else urllib.request.url2pathname(f.final_url.split("?", 1)[0]).rsplit("/", 1)[-1]
-    name = re.sub(r"[/\\\x00]", "_", urllib.parse.unquote(name)).strip(". ")
-    return name or "download"
+    name = re.sub(r"[/\\\x00]", "_", urllib.parse.unquote(name)).strip(". ") or "download"
+    # A page such as default.aspx or detail?id=… is named for its type, so that a load from it converts it.
+    ext = MEDIA_SUFFIXES.get(f.headers.get("content-type", "").split(";", 1)[0].strip().lower())
+    if ext and Path(name).suffix.lower() not in (*CONVERTIBLE, ".txt", ".md"):
+        name += ext
+    return name
+
+
+def save(f: Fetched, out: Path) -> bool:
+    """Write a download to `out`, never over other content: False if `out` holds other bytes (nothing is written),
+    True once it holds these."""
+    try:
+        with open(out, "xb") as fh:
+            fh.write(f.data)
+    except FileExistsError:
+        return out.read_bytes() == f.data
+    return True
 
 
 def fetch(store: ArtifactStore, url: str, by: str) -> tuple[Ref, Fetched]:
@@ -262,7 +287,12 @@ def fetch(store: ArtifactStore, url: str, by: str) -> tuple[Ref, Fetched]:
 
 def _fetched_as(store: ArtifactStore, h: str) -> ArtifactVersion | None:
     """The latest recorded fetch that gave these bytes, if any."""
-    hits = [v for v in store.list_versions_by_id_prefix("fetch.") if v.content_sha256 == h and v.state == "ready"]
+    # superseded too: a later fetch of the same URL supersedes this one, which still names where these bytes came from
+    hits = [
+        v
+        for v in store.list_versions_by_id_prefix("fetch.")
+        if v.content_sha256 == h and v.state in ("ready", "superseded")
+    ]
     return max(hits, key=lambda v: _spec(v)["params"]["fetched_at"], default=None)
 
 
@@ -327,13 +357,23 @@ def record_origin(store: ArtifactStore, origin: Origin | None, loaded: bytes, na
     (src, data, src_name) = srcs[0]
     warnings: list[str] = []
     start = src
-    if Path(src_name).suffix.lower() in CONVERTIBLE:
-        from citata import convert as conversion  # the convert extra
+    # Only an original (a download or a supplied file) is converted: a convert or edit record is already text,
+    # though it carries the original's name.
+    original = step_kind(_spec(_get(store, src)).get("executor", "")) in ("fetch", "file")
+    if original and Path(src_name).suffix.lower() in CONVERTIBLE:
+        from citata import convert as conversion  # its parsers are imported when used: the convert extra
 
-        with tempfile.TemporaryDirectory() as d:  # convert reads a path; these are the recorded bytes
-            tmp = Path(d) / ("original" + Path(src_name).suffix.lower())
-            tmp.write_bytes(data)
-            c = conversion.convert(tmp, origin.root, origin.headings)
+        try:
+            with tempfile.TemporaryDirectory() as d:  # convert reads a path; these are the recorded bytes
+                tmp = Path(d) / ("original" + Path(src_name).suffix.lower())
+                tmp.write_bytes(data)
+                c = conversion.convert(tmp, origin.root, origin.headings)
+        except ImportError as e:
+            raise LedgerError(
+                f"converting {src_name} needs the convert extra (pip install 'citata[convert]'): {e}"
+            ) from None
+        except conversion.ConversionError as e:
+            raise LedgerError(f"{src_name}: {e}") from None
         warnings = list(c.warnings)
         params = {"root": origin.root, "headings": origin.headings, "warnings": warnings, "name": src_name}
         start = record(store, "convert", f"citata.convert@{tool_version()}", params, [src], c.text.encode(), by)
@@ -418,7 +458,7 @@ def edits(store: ArtifactStore, t: dict[str, Any]) -> list[str]:
     out: list[str] = []
 
     def walk(node: dict[str, Any]) -> None:
-        if node["step"] == "edit":
+        if node["step"] == "edit" and node["inputs"]:  # past MAX_DEPTH a node's inputs are not traced
             before = node["inputs"][0]
             a = read(store, before["ref"]).decode("utf-8", "replace").splitlines(keepends=True)
             b = read(store, node["ref"]).decode("utf-8", "replace").splitlines(keepends=True)

@@ -79,9 +79,6 @@ def _refusals() -> Generator[None, None, None]:
     except (provenance.LedgerError, provenance.FetchError) as e:
         typer.echo(f"refused: {e}", err=True)
         raise typer.Exit(2) from None
-    except ImportError as e:  # converting an original needs the convert extra
-        typer.echo(f"refused: needs the convert extra (pip install 'citata[convert]'): {e}", err=True)
-        raise typer.Exit(2) from None
     except (objstore.ObjectError, OSError) as e:  # the object store: a damaged copy, no space, no permission
         typer.echo(f"refused by the object store: {e}", err=True)
         raise typer.Exit(2) from None
@@ -432,12 +429,9 @@ def fetch(
         who = _person(by) or conn.info.user
         ref, got = provenance.fetch(ledger, url, who)
         out = output or Path(provenance.file_name(got))
-        if out.exists() and out.read_bytes() != got.data:
+        if not provenance.save(got, out):
             typer.echo(f"refused: {out} exists with other content (recorded as {ref})", err=True)
             raise typer.Exit(2)
-        if not out.exists():
-            with open(out, "xb") as f:
-                f.write(got.data)
     typer.echo(json.dumps({"ledger": str(ref), "file": str(out), "sha256": ref.sha256, "final_url": got.final_url}))
 
 
@@ -455,7 +449,14 @@ def trace(
             lref = ref
         else:
             key, _, day = ref.rpartition("@")
-            v = load._version(conn, key, _date(day))
+            try:
+                version_date = _date(day)
+            except ValueError:
+                typer.echo(
+                    f"refused: {ref} is neither a version (KEY@YYYY-MM-DD) nor a ledger record (id@v=N)", err=True
+                )
+                raise typer.Exit(2) from None
+            v = load._version(conn, key, version_date)
             if v["ledger_ref"] is None:
                 typer.echo(f"refused: {ref} was loaded without a ledger record", err=True)
                 raise typer.Exit(2)
