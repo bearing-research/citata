@@ -312,8 +312,8 @@ def create_app(settings: Settings | None = None, model: Model | None = None) -> 
                     answer_id,
                 )
 
-        async def on_usage(usage: dict) -> None:
-            await asyncio.to_thread(write, store.set_usage, answer_id, usage)
+        async def on_usage(usage: dict, model: str | None) -> None:
+            await asyncio.to_thread(write, store.set_usage, answer_id, usage, model)
 
         try:
             instructions = await asyncio.to_thread(lambda: s.site.get("instructions", lang()))  # lang() may query

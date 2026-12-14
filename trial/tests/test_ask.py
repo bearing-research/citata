@@ -455,7 +455,9 @@ def test_a_forced_tool_choice_can_be_turned_off(monkeypatch, value, forced):
         monkeypatch.setenv("TRIAL_MODEL_FORCED_TOOL_CHOICE", value)
     s = config.from_env()
     assert s.forced_tool_choice is forced
-    assert agent.build_model(s).profile.get("supports_forced_tool_choice") is forced
+    profile = agent.build_model(s).profile
+    assert profile.get("supports_forced_tool_choice") is forced
+    assert profile.get("openai_chat_supports_max_completion_tokens") is False  # the reply limit goes as max_tokens
 
 
 def snippet_citer(read_on_retry: bool) -> FunctionModel:
@@ -551,6 +553,12 @@ def test_pool_and_cap_settings(monkeypatch):
     monkeypatch.setenv("TRIAL_MODEL_MAX_TOKENS", "4096")
     s = config.from_env()
     assert (s.max_running, s.db_pool, s.max_tokens) == (2, 3, 4096)
+    monkeypatch.setenv("TRIAL_MODEL_MAX_TOKENS", "0")
+    assert config.from_env().max_tokens == 0  # none sent
+    monkeypatch.setenv("TRIAL_MODEL_MAX_TOKENS", "-1")
+    with pytest.raises(ConfigError):
+        config.from_env()
+    monkeypatch.delenv("TRIAL_MODEL_MAX_TOKENS")
     monkeypatch.setenv("TRIAL_MAX_RUNNING", "0")
     with pytest.raises(ConfigError):
         config.from_env()

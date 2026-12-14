@@ -130,8 +130,12 @@ def start_answer(conn, answer_id: int) -> None:
     conn.execute("UPDATE trial.answer SET started_at = now() WHERE answer_id = %s", (answer_id,))
 
 
-def set_usage(conn, answer_id: int, usage: dict) -> None:
-    conn.execute("UPDATE trial.answer SET usage = %s WHERE answer_id = %s", (Jsonb(usage), answer_id))
+def set_usage(conn, answer_id: int, usage: dict, model: str | None = None) -> None:
+    """What a running answer has used so far; model, the name the provider reported, replaces the configured one."""
+    conn.execute(
+        "UPDATE trial.answer SET usage = %s, model = coalesce(%s, model) WHERE answer_id = %s",
+        (Jsonb(usage), model, answer_id),
+    )
 
 
 def finish_answer(
