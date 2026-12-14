@@ -681,27 +681,30 @@ class Service:
             for n in _work_names(r):
                 names.setdefault(n, []).append(r)
         longest = max(map(len, names), default=0)
-        # A title in book-title marks is one word whatever touches it, and Chinese punctuation ends a word.
-        words = query_words(re.sub(r"[，。、；：？！]", " ", re.sub(r'《([^》"]*)》', r' "\1" ', query)))
+        keys = {r["cite_key"]: r for r in rows}
+        # A title in book-title marks is one word whatever touches it, and punctuation beside Chinese ends a word.
+        text = re.sub(r'《([^》"]*)》', r' "\1" ', query)
+        text = re.sub(r"[，。、；：？！]|(?<=[\u3400-\u9fff])[,;:?!]|[,;:?!](?=[\u3400-\u9fff])", " ", text)
+        words = query_words(text)
         works: list[dict] = []
         rest: list[str] = []
         i = 0
         while i < len(words):
-            found, end, key = None, i, ""
+            # A citation key as it is written names its own work, whatever other names are alike.
+            found, end = keys.get(words[i]) or keys.get(re.sub(r"^\W+|\W+$", "", words[i])), i + 1
+            key = ""
             for j in range(i, len(words)):  # the longest name that starts here
                 key += _name_key(words[j])
                 if len(key) > longest:
                     break
                 held = names.get(key, [])
-                if j == i and not held:
-                    held = [r for r in rows if r["cite_key"] == words[j]]
                 if j == i and not held and RE_DOC_NUMBER.search(key):
                     held = [r for r in rows if key in _name_key(r["title"])]
-                if len(held) == 1:
-                    found, end = held[0], j + 1
+                if held and not (j == i and found):  # a longer name that works share leaves no shorter one either
+                    found, end = (held[0] if len(held) == 1 else None), j + 1
             if found is None:
-                rest.append(_quoted(words[i]))
-                i += 1
+                rest += map(_quoted, words[i:end])
+                i = end
                 continue
             if all(found["work_id"] != w["work_id"] for w in works):
                 works.append({**found, "typed": " ".join(map(_quoted, words[i:end]))})
@@ -1057,12 +1060,11 @@ def _name_key(s: str) -> str:
 def _work_names(work: dict) -> set[str]:
     """The names a work goes by in a search, as `_name_key` gives them: its title, short title and citation key; a
     Chinese law's title without 中华人民共和国; and what follows the dash in a numbered title
-    (中国注册会计师审计准则第1312号——函证). A key of Latin letters alone is left out: it may be an ordinary word
-    (DAM), so it counts only as it is written (`_titled`)."""
+    (中国注册会计师审计准则第1312号——函证). A key or short title that is one word of Latin letters is left out: it
+    may be an ordinary word (DAM), so a key counts only as it is written (`_titled`)."""
     title = _name_key(work["title"])
-    names = {title, title.removeprefix("中华人民共和国"), _name_key(work["short"] or "")}
-    if not re.fullmatch(r"[A-Za-z]+", work["cite_key"]):
-        names.add(_name_key(work["cite_key"]))
+    names = {title, title.removeprefix("中华人民共和国")}
+    names |= {_name_key(n) for n in (work["short"] or "", work["cite_key"]) if not re.fullmatch(r"[A-Za-z]+", n)}
     if RE_DOC_NUMBER.search(title) and "——" in work["title"]:
         names.add(_name_key(work["title"].rsplit("——", 1)[1]))
     return {n for n in names if len(n) >= 2}
