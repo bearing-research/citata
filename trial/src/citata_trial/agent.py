@@ -21,6 +21,7 @@ from pydantic_ai.messages import (
     ModelMessage,
     ModelMessagesTypeAdapter,
     ModelRequest,
+    ModelResponse,
     ToolCallPart,
     ToolReturnPart,
 )
@@ -73,8 +74,12 @@ def build_model(s: Settings) -> Model:
     from pydantic_ai.providers.openai import OpenAIProvider
 
     provider = OpenAIProvider(base_url=s.model_base_url, api_key=s.model_api_key)
-    # A profile set here is merged over the provider's own profile for the model, so only this one key changes
-    profile = None if s.forced_tool_choice else {"supports_forced_tool_choice": False}
+    # A profile set here is merged over the provider's own profile for the model, so only these keys change. The
+    # reply limit goes as max_tokens, which every OpenAI-compatible server reads; OpenAI's newer max_completion_tokens
+    # is ignored or refused by many (DeepSeek, vLLM, Ollama, OpenRouter)
+    profile: dict = {"openai_chat_supports_max_completion_tokens": False}
+    if not s.forced_tool_choice:
+        profile["supports_forced_tool_choice"] = False
     return OpenAIChatModel(s.model, provider=provider, profile=profile)
 
 
@@ -138,11 +143,13 @@ async def run(
     history: list | None,
     on_step: Callable[[dict], Awaitable[None]],
     instructions: str,
-    on_usage: Callable[[dict], Awaitable[None]] | None = None,
+    on_usage: Callable[[dict, str | None], Awaitable[None]] | None = None,
 ) -> dict:
     """Answer one prompt. on_step gets each tool call as it happens ({tool, query|seeds|ref, hits?, error?}), on_usage
-    what the run has used after each model call (usage_dict). Returns {text, citations, messages, usage}; each
-    citation is checked against citata (resolves, quote_found)."""
+    what the run has used after each model call (usage_dict) and the model name the provider reported. Returns {text,
+    citations, messages, usage, model}; each citation is checked against citata (resolves, quote_found); model is the
+    name the provider gave in its last reply (it may differ from the name asked for, e.g. a dated version behind an
+    undated name), None if it gave none."""
     agent = Agent(model, output_type=Reply, instructions=instructions, retries={"tools": 1, "output": 2})
 
     sent_back = False  # whether this answer's citations have been sent back once to be read
@@ -172,12 +179,13 @@ async def run(
         message_history=ModelMessagesTypeAdapter.validate_python(history) if history else None,
         toolsets=[toolset(s, person, as_of)],
         usage_limits=UsageLimits(request_limit=MAX_REQUESTS),
+        model_settings={"max_tokens": s.max_tokens} if s.max_tokens else None,
     ) as run_:
         async for node in run_:
             used = run_.usage
             if on_usage is not None and used.requests != seen_requests:  # a model call has finished
                 seen_requests = used.requests
-                await on_usage(usage_dict(used, s.model_price))
+                await on_usage(usage_dict(used, s.model_price), answered_by(run_.new_messages()))
             if Agent.is_call_tools_node(node):
                 for part in node.model_response.parts:
                     if isinstance(part, ToolCallPart) and part.tool_name in TOOLS:
@@ -223,7 +231,16 @@ async def run(
         ),
         "messages": json.loads(ModelMessagesTypeAdapter.dump_json(result.all_messages())),
         "usage": usage_dict(result.usage, s.model_price),
+        "model": answered_by(result.new_messages()),
     }
+
+
+def answered_by(messages: list) -> str | None:
+    """The model name the provider reported in the last of these replies that names one."""
+    for m in reversed(messages):
+        if isinstance(m, ModelResponse) and m.model_name:
+            return m.model_name
+    return None
 
 
 def unread_refs(kb: KB, person: str, as_of: dt.date, refs: list[str], read: set[str]) -> list[str]:

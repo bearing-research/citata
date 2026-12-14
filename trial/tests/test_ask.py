@@ -110,6 +110,22 @@ def test_answer_with_checked_citation(signed_in, grab):
     assert "已评价：对" in c.get(f"/q/{qid}").text
 
 
+def test_reply_limit_sent_and_reported_model_shown(signed_in, settings):
+    """Every model call carries the reply limit; the answer shows the name the provider reported, not the one asked."""
+    limits = []
+    fn = script()
+
+    def watched(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        limits.append((info.model_settings or {}).get("max_tokens"))
+        return fn(messages, info)
+
+    c = signed_in(FunctionModel(watched, model_name="provider-v1-1017"), settings=replace(settings, max_tokens=1234))
+    page = wait(c, ask(c))
+    assert "原文核对一致" in page
+    assert limits and set(limits) == {1234}
+    assert "模型：provider-v1-1017" in page and "模型：scripted" not in page
+
+
 def test_one_feedback_panel_and_own_search_folded(signed_in, grab):
     c = signed_in(per_prompt(script()))
     qid = ask(c)
@@ -439,7 +455,9 @@ def test_a_forced_tool_choice_can_be_turned_off(monkeypatch, value, forced):
         monkeypatch.setenv("TRIAL_MODEL_FORCED_TOOL_CHOICE", value)
     s = config.from_env()
     assert s.forced_tool_choice is forced
-    assert agent.build_model(s).profile.get("supports_forced_tool_choice") is forced
+    profile = agent.build_model(s).profile
+    assert profile.get("supports_forced_tool_choice") is forced
+    assert profile.get("openai_chat_supports_max_completion_tokens") is False  # the reply limit goes as max_tokens
 
 
 def snippet_citer(read_on_retry: bool) -> FunctionModel:
@@ -532,8 +550,15 @@ def test_answers_beyond_the_cap_wait_their_turn(settings, signed_in, trial_conn)
 def test_pool_and_cap_settings(monkeypatch):
     monkeypatch.setenv("TRIAL_MAX_RUNNING", "2")
     monkeypatch.setenv("TRIAL_DB_POOL", "3")
+    monkeypatch.setenv("TRIAL_MODEL_MAX_TOKENS", "4096")
     s = config.from_env()
-    assert (s.max_running, s.db_pool) == (2, 3)
+    assert (s.max_running, s.db_pool, s.max_tokens) == (2, 3, 4096)
+    monkeypatch.setenv("TRIAL_MODEL_MAX_TOKENS", "0")
+    assert config.from_env().max_tokens == 0  # none sent
+    monkeypatch.setenv("TRIAL_MODEL_MAX_TOKENS", "-1")
+    with pytest.raises(ConfigError):
+        config.from_env()
+    monkeypatch.delenv("TRIAL_MODEL_MAX_TOKENS")
     monkeypatch.setenv("TRIAL_MAX_RUNNING", "0")
     with pytest.raises(ConfigError):
         config.from_env()

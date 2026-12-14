@@ -130,18 +130,29 @@ def start_answer(conn, answer_id: int) -> None:
     conn.execute("UPDATE trial.answer SET started_at = now() WHERE answer_id = %s", (answer_id,))
 
 
-def set_usage(conn, answer_id: int, usage: dict) -> None:
-    conn.execute("UPDATE trial.answer SET usage = %s WHERE answer_id = %s", (Jsonb(usage), answer_id))
+def set_usage(conn, answer_id: int, usage: dict, model: str | None = None) -> None:
+    """What a running answer has used so far; model, the name the provider reported, replaces the configured one."""
+    conn.execute(
+        "UPDATE trial.answer SET usage = %s, model = coalesce(%s, model) WHERE answer_id = %s",
+        (Jsonb(usage), model, answer_id),
+    )
 
 
 def finish_answer(
-    conn, answer_id: int, text: str, citations: list[dict], messages: list, usage: dict | None = None
+    conn,
+    answer_id: int,
+    text: str,
+    citations: list[dict],
+    messages: list,
+    usage: dict | None = None,
+    model: str | None = None,
 ) -> None:
+    """Store a finished answer; model, the name the provider reported, replaces the configured name it started with."""
     conn.execute(
         """UPDATE trial.answer SET status = 'done', text = %s, citations = %s, messages = %s,
-                  usage = coalesce(%s, usage), finished_at = now()
+                  usage = coalesce(%s, usage), model = coalesce(%s, model), finished_at = now()
             WHERE answer_id = %s""",
-        (text, Jsonb(citations), Jsonb(messages), Jsonb(usage) if usage is not None else None, answer_id),
+        (text, Jsonb(citations), Jsonb(messages), Jsonb(usage) if usage is not None else None, model, answer_id),
     )
 
 

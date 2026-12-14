@@ -23,6 +23,10 @@ The pages are in Chinese when every corpus testers can read is Chinese, and in E
   the search-eval scorer, plus `judgments.tsv`, `misses.tsv` and `answers.tsv`. Testers appear by code (`t01`),
   never by name. A person reviews conflicts before anything becomes gold.
 
+Each answer is labelled with the model name the provider reports in its replies, which can differ from
+`TRIAL_MODEL` (a dated version behind an undated name); until the first reply, and if a provider reports none, it is
+`TRIAL_MODEL`.
+
 One process serves everything. Answers run as tasks inside it, at most `TRIAL_MAX_RUNNING` at once (default 4),
 each with its own `citata mcp` subprocess; the rest wait their turn and say so. Database connections come from a pool
 per database (`TRIAL_DB_POOL`, default 20), and running answers have pools of their own, one connection per answer.
@@ -75,6 +79,7 @@ export CITATA_DSN=postgresql://.../citata TRIAL_DSN=postgresql://.../trial TRIAL
 export TRIAL_MODEL=... TRIAL_MODEL_BASE_URL=... TRIAL_MODEL_API_KEY=...
 export TRIAL_MODEL_FORCED_TOOL_CHOICE=0  # only for a model that refuses tool_choice "required" (Claude Sonnet, Opus 5.5)
 export TRIAL_MODEL_PRICE=2,10   # optional: USD per million input,output tokens, for the cost shown
+export TRIAL_MODEL_MAX_TOKENS=32768   # optional: the most tokens one reply may have (default 32768; 0 sends none)
 export TRIAL_SITE=path/to/site.toml   # optional: the prompt and wording
 uv run --package citata-trial citata-trial init
 uv run --package citata-trial citata-trial add-tester 管理员 --admin   # prints an invite link
