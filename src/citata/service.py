@@ -20,7 +20,7 @@ from dataclasses import dataclass, field, replace
 
 from psycopg.types.json import Jsonb
 
-from citata import expand, lineage, objstore
+from citata import expand, lineage, objstore, provenance
 from citata import search as fts
 from citata.cite import Citation, arabic_articles, parse
 from citata.split import get_profile
@@ -230,6 +230,9 @@ class Service:
             "source_url": v["source_url"],
             "source_hash": v["source_hash"],
             "source_type": v["source_type"],
+            # whether the text was downloaded by citata, built by a script or is of unrecorded origin, and whether a
+            # person corrected it by hand (`citata trace` gives the whole record)
+            "origin": provenance.origin_summary(provenance.trace(self.conn, v["source_hash"])),
         }
 
     def _matching(self, old: dict, new: dict) -> lineage.Matching:

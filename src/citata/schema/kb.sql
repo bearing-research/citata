@@ -11,7 +11,7 @@
 --   * once confirmed, a version can only be given its end (effective_to, end_reason), once;
 --   * a version of a corpus with effective dates cannot be confirmed without a start date or without provisions;
 --   * two confirmed versions of one work are never in force on the same day;
---   * the access log is insert-only;
+--   * the access log is insert-only, and so is the record of where texts came from (files, fetches, steps);
 --   * none of these tables can be emptied with TRUNCATE, which skips row triggers;
 --   * a work keeps its citation key and corpus;
 --   * once a corpus has works, its key, splitter profile and the rules for what is live
@@ -50,6 +50,16 @@ CREATE TABLE kb.work (
     created_at  timestamptz NOT NULL DEFAULT now()
 );
 
+-- A file the loading pipeline handled (see 'Where a version's text came from' below).
+CREATE TABLE kb.file (
+    file_hash  text PRIMARY KEY CHECK (file_hash ~ '^[0-9a-f]{64}$'),
+    media_type text NOT NULL CHECK (media_type ~ '^[a-z]+/[a-z0-9.+-]+$'),
+    size       bigint NOT NULL CHECK (size >= 0),
+    name       text,                                    -- the file's name when first recorded, for people
+    added_by   text NOT NULL,
+    added_at   timestamptz NOT NULL DEFAULT now()
+);
+
 CREATE TABLE kb.version (
     version_id          bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     work_id             bigint NOT NULL REFERENCES kb.work,
@@ -62,9 +72,10 @@ CREATE TABLE kb.version (
     end_reason          text CHECK (end_reason IN ('amended', 'repealed')),
     replaces_version_id bigint REFERENCES kb.version,
     source_url          text,
-    source_hash         text NOT NULL CHECK (source_hash ~ '^[0-9a-f]{64}$'),   -- SHA-256 of the file as fetched
+    source_hash         text NOT NULL REFERENCES kb.file,  -- SHA-256 of the text file loaded (kb.step leads back)
     source_type         text NOT NULL CHECK (source_type ~ '^[a-z]+/[a-z0-9.+-]+$'),  -- media type of that file
     retrieved_at        timestamptz NOT NULL,
+    loaded_by           text NOT NULL DEFAULT current_user CHECK (loaded_by <> ''),  -- who ran the load
     confirmed_by        text,
     confirmed_at        timestamptz,                    -- when this deployment's knowledge base took it as fact
     created_at          timestamptz NOT NULL DEFAULT now(),
@@ -159,6 +170,47 @@ CREATE TABLE kb.external_link (
     PRIMARY KEY (system, object_kind, object_id, provision_id)
 );
 
+-- ---------------------------------------------------------------------------------------------------------
+-- Where a version's text came from. Every file the loading pipeline handles (an original as downloaded, the text
+-- converted from it, the text a person corrected and loaded, a script that built a text) is a kb.file, its bytes in
+-- the object store under their SHA-256. A fetch says where and when a file was downloaded; a step says which files
+-- another was made from, how and by whom. From a version's own file (kb.version.source_hash), the steps lead back to
+-- the files downloaded. All of it is append-only: a record of what happened is never changed.
+-- ---------------------------------------------------------------------------------------------------------
+CREATE TABLE kb.fetch (
+    fetch_id    bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    url         text NOT NULL CHECK (url ~ '^https?://'),  -- as asked for
+    final_url   text NOT NULL CHECK (final_url ~ '^https?://'),  -- after redirects: where the bytes came from
+    file_hash   text NOT NULL REFERENCES kb.file,
+    fetched_at  timestamptz NOT NULL,
+    fetched_by  text NOT NULL,
+    http_status integer NOT NULL,
+    headers     jsonb NOT NULL DEFAULT '{}'             -- the server's Content-Type, Last-Modified, ETag, Date, ...
+);
+CREATE INDEX fetch_file ON kb.fetch (file_hash);
+
+CREATE TABLE kb.step (
+    step_id     bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    kind        text NOT NULL CHECK (kind IN ('convert', 'edit', 'build')),
+                -- convert: citata convert made the output from one original; edit: a person changed the text by hand
+                -- (the change is the difference of the two files); build: a script made the output from its inputs
+    output_hash text NOT NULL REFERENCES kb.file,
+    tool        text NOT NULL,                          -- 'citata 0.0.1', 'by hand', a script's name
+    params      jsonb NOT NULL DEFAULT '{}',            -- the options it ran with
+    warnings    jsonb NOT NULL DEFAULT '[]',
+    note        text,
+    done_by     text NOT NULL,
+    done_at     timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX step_output ON kb.step (output_hash);
+
+CREATE TABLE kb.step_input (
+    step_id   bigint NOT NULL REFERENCES kb.step,
+    file_hash text NOT NULL REFERENCES kb.file,
+    role      text NOT NULL CHECK (role IN ('source', 'script')),
+    PRIMARY KEY (step_id, file_hash)
+);
+
 -- Every search and every provision opened. The query text can name a client of the calling system, so this
 -- log is as sensitive as that system's own data.
 CREATE TABLE kb.access_log (
@@ -187,6 +239,14 @@ CREATE TRIGGER access_log_insert_only BEFORE UPDATE OR DELETE ON kb.access_log
     FOR EACH ROW EXECUTE FUNCTION kb.refuse_change();
 CREATE TRIGGER version_no_delete BEFORE DELETE ON kb.version
     FOR EACH ROW EXECUTE FUNCTION kb.refuse_change();
+CREATE TRIGGER file_append_only BEFORE UPDATE OR DELETE ON kb.file
+    FOR EACH ROW EXECUTE FUNCTION kb.refuse_change();
+CREATE TRIGGER fetch_append_only BEFORE UPDATE OR DELETE ON kb.fetch
+    FOR EACH ROW EXECUTE FUNCTION kb.refuse_change();
+CREATE TRIGGER step_append_only BEFORE UPDATE OR DELETE ON kb.step
+    FOR EACH ROW EXECUTE FUNCTION kb.refuse_change();
+CREATE TRIGGER step_input_append_only BEFORE UPDATE OR DELETE ON kb.step_input
+    FOR EACH ROW EXECUTE FUNCTION kb.refuse_change();
 
 -- Row triggers do not fire on TRUNCATE.
 CREATE FUNCTION kb.refuse_truncate() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -203,6 +263,14 @@ CREATE TRIGGER version_no_truncate BEFORE TRUNCATE ON kb.version
 CREATE TRIGGER access_log_no_truncate BEFORE TRUNCATE ON kb.access_log
     FOR EACH STATEMENT EXECUTE FUNCTION kb.refuse_truncate();
 CREATE TRIGGER work_no_truncate BEFORE TRUNCATE ON kb.work
+    FOR EACH STATEMENT EXECUTE FUNCTION kb.refuse_truncate();
+CREATE TRIGGER file_no_truncate BEFORE TRUNCATE ON kb.file
+    FOR EACH STATEMENT EXECUTE FUNCTION kb.refuse_truncate();
+CREATE TRIGGER fetch_no_truncate BEFORE TRUNCATE ON kb.fetch
+    FOR EACH STATEMENT EXECUTE FUNCTION kb.refuse_truncate();
+CREATE TRIGGER step_no_truncate BEFORE TRUNCATE ON kb.step
+    FOR EACH STATEMENT EXECUTE FUNCTION kb.refuse_truncate();
+CREATE TRIGGER step_input_no_truncate BEFORE TRUNCATE ON kb.step_input
     FOR EACH STATEMENT EXECUTE FUNCTION kb.refuse_truncate();
 
 -- A citation key names one work forever: a work is never moved or renamed. Its title, issuer, type, number and
@@ -275,9 +343,10 @@ DECLARE
     dated boolean;
 BEGIN
     -- Identity and source never change.
-    IF (NEW.work_id, NEW.version_date, NEW.source_hash, NEW.source_type, NEW.retrieved_at, NEW.created_at)
+    IF (NEW.work_id, NEW.version_date, NEW.source_hash, NEW.source_type, NEW.retrieved_at, NEW.created_at,
+        NEW.loaded_by)
        IS DISTINCT FROM (OLD.work_id, OLD.version_date, OLD.source_hash, OLD.source_type, OLD.retrieved_at,
-                         OLD.created_at)
+                         OLD.created_at, OLD.loaded_by)
        OR NEW.source_url IS DISTINCT FROM OLD.source_url THEN
         RAISE EXCEPTION 'citata: the identity and source of version % cannot change', OLD.version_id
             USING ERRCODE = 'restrict_violation';

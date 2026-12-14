@@ -9,6 +9,7 @@ version, overlapping dates, a change to confirmed text) or the arguments were wr
 import datetime as dt
 import enum
 import json
+import os
 from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
@@ -17,7 +18,7 @@ from typing import Annotated
 import psycopg
 import typer
 
-from citata import load, objstore
+from citata import load, objstore, provenance
 from citata.db import connect, install_schema
 from citata.split import UnknownProfile, split
 
@@ -73,6 +74,12 @@ def _refusals() -> Generator[None, None, None]:
         raise typer.Exit(2) from None
     except UnknownProfile as e:
         typer.echo(f"refused: {e.args[0]}", err=True)
+        raise typer.Exit(2) from None
+    except provenance.ProvenanceError as e:
+        typer.echo(f"refused: {e}", err=True)
+        raise typer.Exit(2) from None
+    except ImportError as e:  # converting an original needs the convert extra
+        typer.echo(f"refused: needs the convert extra (pip install 'citata[convert]'): {e}", err=True)
         raise typer.Exit(2) from None
     except (objstore.ObjectError, OSError) as e:  # the object store: a damaged copy, no space, no permission
         typer.echo(f"refused by the object store: {e}", err=True)
@@ -195,8 +202,34 @@ def load_cmd(
     issuer: Annotated[str | None, typer.Option()] = None,
     doc_type: Annotated[str | None, typer.Option()] = None,
     doc_number: Annotated[str | None, typer.Option(help="The issuer's number of this version.")] = None,
+    sources: Annotated[
+        list[Path] | None,
+        typer.Option(
+            "--from",
+            exists=True,
+            dir_okay=False,
+            help="The original this text was made from (Word, PDF, HTML or text; best fetched with `citata fetch`). "
+            "Converted again and kept, so a hand correction is recorded as the difference. Repeat for the inputs "
+            "of --built-with.",
+        ),
+    ] = None,
+    built_with: Annotated[
+        Path | None,
+        typer.Option(exists=True, dir_okay=False, help="The script that built this text from the --from files."),
+    ] = None,
+    convert_root: Annotated[
+        str | None, typer.Option(help="As `citata convert --root`, for the --from original.")
+    ] = None,
+    convert_headings: Annotated[
+        bool, typer.Option("--convert-headings", help="As `citata convert --headings`, for the --from original.")
+    ] = False,
+    note: Annotated[
+        str | None, typer.Option(help="Why the text was corrected or built so, kept with the step.")
+    ] = None,
+    by: Annotated[str | None, typer.Option(help="Who loads it; default: CITATA_PERSON, else the login.")] = None,
 ) -> None:
     """Load one version of a work. Refused unless the file passes its profile's checks."""
+    origin = provenance.Origin(list(sources or []), built_with, convert_root, convert_headings, note)
     with _refusals(), connect() as conn:
         vid, r = load.load_version(
             conn,
@@ -211,6 +244,8 @@ def load_cmd(
             issuer=issuer,
             doc_type=doc_type,
             doc_number=doc_number,
+            by=_person(by),
+            origin=origin if sources or built_with else None,
         )
     for w in r.warnings:
         typer.echo(f"warning: {w}", err=True)
@@ -334,6 +369,58 @@ def verify(
 def split_groups(groups: str) -> tuple[str, ...]:
     """'staff, legal' as ('staff', 'legal'), as the read API reads its groups header."""
     return tuple(g.strip() for g in groups.split(",") if g.strip())
+
+
+def _person(by: str | None) -> str | None:
+    return by or os.environ.get("CITATA_PERSON") or None
+
+
+@app.command()
+def fetch(
+    url: str,
+    output: Annotated[
+        Path | None, typer.Option("--output", "-o", help="Where to write the file; default: its name, here.")
+    ] = None,
+    by: Annotated[str | None, typer.Option(help="Who fetches it; default: CITATA_PERSON, else the login.")] = None,
+) -> None:
+    """Download an original, keep it in the object store and record where it came from (URL, redirects, time, the
+    server's headers, who). Load the text made from it with `citata load ... --from FILE`. Never overwrites a file."""
+    with _refusals(), connect() as conn:
+        got = provenance.download(url)
+        out = output or Path(provenance.file_name(got, url))
+        if out.exists() and out.read_bytes() != got.data:
+            typer.echo(f"refused: {out} exists with other content", err=True)
+            raise typer.Exit(2)
+        who = _person(by) or conn.execute("SELECT current_user AS u").fetchone()["u"]
+        fid = provenance.record_fetch(conn, url, got, who)
+        if not out.exists():
+            with open(out, "xb") as f:
+                f.write(got.data)
+    typer.echo(json.dumps({"fetch_id": fid, "file": str(out), "hash": got.file_hash, "final_url": got.final_url}))
+
+
+@app.command()
+def trace(
+    ref: Annotated[str, typer.Argument(help="A version, KEY@YYYY-MM-DD.")],
+    diff: Annotated[bool, typer.Option("--diff", help="Also print each hand edit as a diff.")] = False,
+) -> None:
+    """Where a version's text came from: its file, the steps that made it (conversion, hand edits, a script), and
+    where the originals were downloaded from, as JSON."""
+    key, _, day = ref.partition("@")
+    with _refusals(), connect() as conn:
+        v = load._version(conn, key, _date(day))
+        t = provenance.trace(conn, v["source_hash"])
+        typer.echo(
+            json.dumps(
+                {"version": ref, "loaded_by": v["loaded_by"], "origin": provenance.origin_summary(t), "trace": t},
+                ensure_ascii=False,
+                indent=2,
+                default=str,
+            )
+        )
+        if diff:
+            for d in provenance.edits(conn, t):
+                typer.echo(d)
 
 
 @app.command()

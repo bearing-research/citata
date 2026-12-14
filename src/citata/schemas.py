@@ -114,6 +114,16 @@ class Changes(BaseModel):
     )
 
 
+class Origin(BaseModel):
+    kind: Literal["fetched", "built", "unrecorded"] = Field(
+        description="fetched: the text, or the original it was converted from, was downloaded by citata (see urls); "
+        "built: a script made it from other files (a law consolidated from its amendments, not an official text); "
+        "unrecorded: loaded without a record of where it came from"
+    )
+    edited_by_hand: bool = Field(description="Whether a person corrected the text after conversion")
+    urls: list[str] = Field(description="Where the downloaded files came from")
+
+
 class VersionInfo(BaseModel):
     version_date: str
     title: str = Field(description="The work's title as this version gives it")
@@ -125,8 +135,9 @@ class VersionInfo(BaseModel):
     confirmed_by: str | None
     status_on_as_of: str
     source_url: str | None
-    source_hash: str = Field(description="SHA-256 of the original file; GET /api/source returns the file")
-    source_type: str = Field(description="Media type of the original file")
+    source_hash: str = Field(description="SHA-256 of the text file loaded; GET /api/source returns the file")
+    source_type: str = Field(description="Media type of the text file loaded")
+    origin: Origin | None = None
     provisions: int | None = None
     changes_from_previous: Changes | None = None
 

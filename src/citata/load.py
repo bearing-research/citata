@@ -4,9 +4,12 @@ A version is loaded only if its file passes every check of its corpus's splitter
 written and the problems are reported, for a person to look at. Loading stores the original file in the object
 store, inserts the version unconfirmed with its provisions, and indexes them. Confirmation is a separate step.
 
-The file is stored last, inside the transaction: if storing fails nothing is written, and a version row never
-names a file the store lacks. Only a failure at commit, after the file is stored, leaves an object no version
-refers to; `citata verify` lists those.
+The files are stored inside the transaction, each under the object's advisory lock: a version row never names a
+file the store lacks. A load that fails after storing them leaves objects nothing refers to; `citata verify` lists
+those and can remove them.
+
+Where the text came from is recorded with it when the load names its original (`origin`; `citata.provenance`): the
+original, the text converted from it, a hand edit, or the script and inputs that built it.
 """
 
 from __future__ import annotations
@@ -14,7 +17,7 @@ from __future__ import annotations
 import datetime as dt
 from pathlib import Path
 
-from citata import objstore
+from citata import objstore, provenance
 from citata.cite import parse
 from citata.search import index_version, known_tokenizers, phrase_limit
 from citata.split import SplitResult, get_profile, split
@@ -99,9 +102,13 @@ def load_version(
     doc_type: str | None = None,
     doc_number: str | None = None,
     attrs: dict | None = None,
+    by: str | None = None,
+    origin: provenance.Origin | None = None,
 ) -> tuple[int, SplitResult]:
     """Load a file as a version of the work, made on its first load. The title and number are kept with the version,
-    as it gives them; issuer, doc_type and attrs are the work's, and count on its first load only."""
+    as it gives them; issuer, doc_type and attrs are the work's, and count on its first load only. `by` is who loads
+    it (default: the database login). With `origin`, how the text was made is recorded too; where its one original
+    was fetched with `citata fetch`, the fetch gives source_url and retrieved_at unless they are given."""
     # One read: the bytes that are hashed and stored are the bytes that are split.
     data, text = read_text(path)
     c = _corpus(conn, corpus)
@@ -110,6 +117,16 @@ def load_version(
         raise LoadRefused(f"{path.name} failed the checks of profile {result.profile}", result.problems)
 
     with conn.transaction():
+        who = by or conn.execute("SELECT current_user AS u").fetchone()["u"]
+        pending: list[bytes] = []  # stored last: a load refused on the way stores nothing
+        h = provenance.record_file(conn, data, path.name, who, MEDIA_TYPES[path.suffix.lower()], pending)
+        if origin is not None:
+            result.warnings += provenance.record_origin(conn, origin, h, who, pending)
+            if origin.sources and origin.script is None:
+                fetched = provenance.fetches_of(conn, objstore.hash_of(origin.sources[0].read_bytes()))
+                if fetched:
+                    source_url = source_url or fetched[-1]["final_url"]
+                    retrieved_at = retrieved_at or fetched[-1]["fetched_at"]
         work = conn.execute("SELECT work_id, corpus_key FROM kb.work WHERE cite_key = %s", (cite_key,)).fetchone()
         if work is None:
             work = conn.execute(
@@ -127,8 +144,8 @@ def load_version(
         ).fetchone()
         v = conn.execute(
             """INSERT INTO kb.version (work_id, version_date, title, doc_number, promulgated_on, effective_from, replaces_version_id,
-                                       source_url, source_hash, source_type, retrieved_at)
-               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING version_id""",
+                                       source_url, source_hash, source_type, retrieved_at, loaded_by)
+               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING version_id""",
             (
                 work["work_id"],
                 version_date,
@@ -138,9 +155,10 @@ def load_version(
                 effective_from,
                 prev["version_id"] if prev else None,
                 source_url,
-                objstore.hash_of(data),
+                h,
                 MEDIA_TYPES[path.suffix.lower()],
                 retrieved_at or dt.datetime.now(dt.UTC),
+                who,
             ),
         ).fetchone()
         for i, s in enumerate(result.provisions, 1):
@@ -165,10 +183,8 @@ def load_version(
             why = phrase_limit(c["tokenizer"], s.heading_path, s.body, c["language"])
             if why:
                 result.warnings.append(f"{s.path}: search will miss some phrases: {why}")
-        h = objstore.hash_of(data)
-        # Held until commit: `verify --remove-orphans` will not delete this file while the load is open.
-        conn.execute("SELECT pg_advisory_xact_lock_shared(%s)", (objstore.lock_key(h),))
-        objstore.put(data)
+        for d in pending:
+            objstore.put(d)
     return v["version_id"], result
 
 
