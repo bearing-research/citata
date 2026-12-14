@@ -208,6 +208,11 @@ def test_check_quote(svc):
     assert r == {"resolves": True, "citation": "DAM@2024-12-01#第三条", "quote_found": True, "in_force_on": True}
     assert s.check_quote("DAM@2024-12-01#第四条", "三十日", dt.date(2026, 8, 1))["in_force_on"] is False
     assert s.check_quote("DAM#第三条", "不存在", None)["quote_found"] is False
+    # A half-width form of the text's full-width one (，：；) is the same quotation; other words are not.
+    assert s.check_quote("DAM#第四条", "三十日内,经办人员", None)["quote_found"] is True
+    assert s.check_quote("DAM#第三条", "下列条件:\n(一)熟悉档案业务;", None)["quote_found"] is True
+    assert s.check_quote("DAM#第四条", "三十日内,办理人员", None)["quote_found"] is False
+    assert s.check_quote("DAM#第四条", "　 ", None)["quote_found"] is False  # white space alone quotes nothing
     assert s.check_quote("DAM#第九十条", None, None)["resolves"] is False
     # A reference to a work or version, not a provision, says so.
     r = s.check_quote("DAM@2024-12-01", "档案", None)
@@ -700,3 +705,11 @@ def test_title_and_number_can_be_corrected_until_confirmed(law_conn, service, lo
     assert service(law_conn, later).kb_get("DAM#第四条")["work"]["doc_number"] is None
     with pytest.raises(psycopg.errors.RestrictViolation):
         law_conn.execute("UPDATE kb.version SET title = 'x'")
+
+
+def test_a_quotation_folds_width_but_not_numbers_written_otherwise():
+    from citata.service import _quote_form
+
+    assert _quote_form("三十日内，经办人员（一）１０") == _quote_form("三十日内,经办人员 (一)10")
+    assert _quote_form("10⁵次") != _quote_form("105次")  # NFKC would make these the same
+    assert _quote_form("①") != _quote_form("1")

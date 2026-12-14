@@ -1069,7 +1069,8 @@ class Service:
     def check_quote(self, ref: str, quote: str | None, on: dt.date | None) -> dict:
         """For other systems: does the reference resolve, does the quote occur in it, was it in force on a day.
         A reference without a version date is resolved for `on` when it is given (the version in force that day),
-        else for the session's date."""
+        else for the session's date. The quote is compared ignoring white space, with full-width forms as their
+        half-width twins (`_quote_form`)."""
         c = parse(ref)
         undated = on is not None and not (c and c.version_date)
         resolver = Service(self.conn, replace(self.s, as_of=on)) if undated else self
@@ -1089,7 +1090,8 @@ class Service:
             return {"resolves": False, "problem": problem}
         out: dict = {"resolves": True, "citation": _citation({**work, **v, "path": p["path"]})}
         if text is not None and quote:
-            out["quote_found"] = _squash(quote) in _squash(text)
+            folded = _quote_form(quote)
+            out["quote_found"] = bool(folded) and folded in _quote_form(text)  # white space alone quotes nothing
         if on:
             out["in_force_on"] = self._in_force(v, on)
         self.log("check", {"ref": ref, **{k: out[k] for k in out if k != "citation"}})
@@ -1118,6 +1120,17 @@ def _passes(work: dict, filters: dict) -> bool:
 
 def _squash(s: str) -> str:
     return re.sub(r"[\s　]+", "", s)
+
+
+# Full-width ASCII forms (，；：（）０-９Ａ-Ｚ, U+FF01-FF5E) to their ASCII twins. Only these: NFKC would also turn 10⁵
+# into 105 and ① into 1, which a quotation of a number must not pass.
+_HALF_WIDTH = {c: c - 0xFEE0 for c in range(0xFF01, 0xFF5F)}
+
+
+def _quote_form(s: str) -> str:
+    """Text as a quotation is compared: a full-width form and its half-width twin are the same character (，and ,),
+    and white space is ignored. Nothing else is loosened: a quotation must have the provision's words, in order."""
+    return _squash(s.translate(_HALF_WIDTH))
 
 
 def _quoted(word: str) -> str:

@@ -236,7 +236,11 @@ class Check(BaseModel):
     resolves: bool
     citation: str | None = None
     problem: str | None = None
-    quote_found: bool | None = Field(None, description="Present when a quote was given")
+    quote_found: bool | None = Field(
+        None,
+        description="Present when a quote was given: whether it occurs in the provision, white space ignored and "
+        "full-width forms read as their half-width twins (， as ,)",
+    )
     in_force_on: bool | None = Field(None, description="Present when a day was given")
 
 
