@@ -22,6 +22,8 @@
     {% else %}
       <p class="quiet">{{ t('q.no_hits') }}</p>
     {% endfor %}
+    {# another word narrows a search for every word, but widens one that fell back to any of them #}
+    {% if qr.truncated %}<p class="note">{{ t('q.more_any' if qr.match_mode == 'any' else 'q.more', n=qr.hits|length) }}</p>{% endif %}
   {% endfor %}
   <form method="post" action="/q/{{ q.question_id }}/search" class="row">
     <label for="again" class="sr">{{ t('q.again') if queries else t('q.own') }}</label>

@@ -94,6 +94,8 @@ CREATE TABLE IF NOT EXISTS trial.miss (
 ALTER TABLE trial.answer ADD COLUMN IF NOT EXISTS usage jsonb;
 -- When the answer got its turn (answers beyond TRIAL_MAX_RUNNING wait first); its time is counted from here.
 ALTER TABLE trial.answer ADD COLUMN IF NOT EXISTS started_at timestamptz;
+-- Whether citata had more hits than a tester's search kept.
+ALTER TABLE trial.query ADD COLUMN IF NOT EXISTS truncated boolean NOT NULL DEFAULT false;
 
 CREATE INDEX IF NOT EXISTS question_tester ON trial.question (tester_id, created_at);
 CREATE INDEX IF NOT EXISTS answer_question ON trial.answer (question_id);

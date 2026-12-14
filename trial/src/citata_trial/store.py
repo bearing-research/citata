@@ -43,11 +43,13 @@ def add_query(
     hits: list[dict],
     match_mode: str | None,
     answer_id: int | None = None,
+    truncated: bool = False,
 ) -> int:
+    """Store one search and its hits; truncated: more hits exist than these."""
     return conn.execute(
-        """INSERT INTO trial.query (question_id, answer_id, text, source, match_mode, hits)
-           VALUES (%s, %s, %s, %s, %s, %s) RETURNING query_id""",
-        (question_id, answer_id, text, source, match_mode, Jsonb(hits)),
+        """INSERT INTO trial.query (question_id, answer_id, text, source, match_mode, hits, truncated)
+           VALUES (%s, %s, %s, %s, %s, %s, %s) RETURNING query_id""",
+        (question_id, answer_id, text, source, match_mode, Jsonb(hits), truncated),
     ).fetchone()["query_id"]
 
 

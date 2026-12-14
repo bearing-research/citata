@@ -1,5 +1,7 @@
 import re
 
+from citata_trial import web
+
 DAM4 = "DAM@2024-01-01#第四条"
 
 
@@ -24,6 +26,18 @@ def test_search_shows_hits_and_judging(signed_in, grab):
     assert 'aria-pressed="true">能回答' in c.get(f"/q/{qid}").text
     r = c.post("/judge", data={"question_id": qid, "kind": "hit", "source_id": source, "citation": DAM4, "label": ""})
     assert r.json() == {"grade": None}
+
+
+def test_a_search_says_when_there_are_more_hits(signed_in, monkeypatch):
+    c = signed_in()
+    qid, page = search(c, "档案 移交")
+    assert "还有更多" not in page  # every hit is shown
+    monkeypatch.setattr(web, "SEARCH_LIMIT", 1)
+    page = c.post(f"/q/{qid}/search", data={"text": "档案"}).text
+    assert page.count("只显示最相关的 1 条，还有更多；加一个关键词可以缩小范围。") == 1  # this search, not the first
+    # a search that fell back to any of its words would only widen with another word
+    _, page = search(c, "档案 完全无关的词")
+    assert "只包含其中一部分" in page and "只显示最相关的 1 条，还有更多；换更准确的词再搜一次。" in page
 
 
 def test_judging_a_citation_not_shown_is_refused(signed_in, grab):
