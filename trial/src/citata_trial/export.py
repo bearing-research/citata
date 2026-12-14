@@ -36,7 +36,7 @@ def _tsv(rows: list[list]) -> str:
 def export(conn) -> dict[str, str]:
     """The five files, name -> text. A question is exported once it is finished, has a rated answer, a judgement
     or a miss. Gold for a question: articles marked 能回答 or 引用正确, or named as the answer, less those marked
-    不相关 in search (引用不对 is about the citation, which may be misquoted, so it does not take an article out)."""
+    不相关 in search, and less versions not in force on the question's day (引用不对 is about the citation, which may be misquoted, so it does not take an article out)."""
     qs = conn.execute(
         """SELECT q.*, t.code FROM trial.question q JOIN trial.tester t USING (tester_id)
             WHERE q.finished_at IS NOT NULL
@@ -74,13 +74,19 @@ def export(conn) -> dict[str, str]:
 
     good: dict[int, set[str]] = defaultdict(set)
     bad: dict[int, set[str]] = defaultdict(set)
+    # a version not in force on the question's day may number its articles otherwise, so it names no gold
+    elsewhen = {
+        (a["answer_id"], c.get("citation")) for a in answers for c in a["citations"] if c.get("in_force") is False
+    }
     for j in judgments:
+        if j["kind"] == "cite" and (j["source_id"], j["citation"]) in elsewhen:
+            continue
         if j["grade"] == 2:
             good[j["question_id"]].add(undated(j["citation"]))
         elif j["grade"] == 0 and j["kind"] == "hit":
             bad[j["question_id"]].add(undated(j["citation"]))
     for m in misses:
-        if m["citation"]:
+        if m["citation"] and m["in_force"] is not False:
             good[m["question_id"]].add(undated(m["citation"]))
     gold = [[qid[i], " ".join(sorted(good[i] - bad[i]))] for i in ids if good[i] - bad[i]]
 
@@ -106,7 +112,7 @@ def export(conn) -> dict[str, str]:
             model_q[r["answer_id"]].append(_flat(r["text"]))
             model_cut[r["answer_id"]].append(cut[r["query_id"]])
     head = ["id", "model", "searches", "citations", "quotes_found", "read", "rating", "correction", "comment"]
-    head += ["seconds", "requests", "input_tokens", "output_tokens", "cost_usd", "searches_truncated"]
+    head += ["seconds", "requests", "input_tokens", "output_tokens", "cost_usd", "searches_truncated", "in_force"]
     arows = [head] + [
         [
             qid[a["question_id"]],
@@ -123,6 +129,7 @@ def export(conn) -> dict[str, str]:
             else "",
             *[(a["usage"] or {}).get(k, "") for k in ("requests", "input_tokens", "output_tokens", "cost")],
             " ".join(model_cut[a["answer_id"]]),  # one for each of searches, in order
+            " ".join({True: "1", False: "0"}.get(c.get("in_force"), "-") for c in a["citations"]),
         ]
         for a in answers
     ]

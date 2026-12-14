@@ -6,6 +6,7 @@
 </nav>
 <main>
   {% if request.query_params.get('done') %}<p class="note">{{ t('home.saved') }}</p>{% endif %}
+  {% if bad_date %}<p class="err">{{ t('err.date') }}</p>{% endif %}
   <form method="post" action="{{ '/ask' if mode == 'ask' else '/search' }}" style="display:flex;flex-direction:column;gap:12px">
     {% if mode == 'ask' %}
       <label class="big" for="text">{{ site('ask_label') }}</label>

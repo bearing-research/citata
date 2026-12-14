@@ -1,5 +1,6 @@
 """The day a question is about: today unless the tester chooses another."""
 
+import datetime as dt
 import re
 from dataclasses import replace
 
@@ -8,8 +9,9 @@ from pydantic_ai.messages import ModelResponse, ToolCallPart
 from pydantic_ai.models.function import FunctionModel
 
 from citata_trial import export
+from citata_trial.kb import KB
 
-NOT_TODAY = "所选日期不是今天"
+NOT_TODAY = "提问时选择了其他日期"
 
 
 def question_id(page: str) -> int:
@@ -48,9 +50,10 @@ def test_a_bad_date_is_refused(signed_in, trial_conn, url, on):
     assert trial_conn.execute("SELECT count(*) AS n FROM trial.question").fetchone()["n"] == 0
 
 
-def test_a_bad_date_in_an_address_is_refused(signed_in):
-    c = signed_in()
-    assert [c.get(u).status_code for u in ("/?on=x", "/kb?on=x")] == [422, 422]
+@pytest.mark.parametrize("url", ["/", "/kb"])
+def test_a_bad_date_in_an_address_gives_today(signed_in, url):
+    r = signed_in().get(url, params={"on": "0022-06-30"})
+    assert r.status_code == 200 and "日期无效" in r.text and 'type="date" value="2025-01-01"' in r.text
 
 
 def answering(seen: list) -> FunctionModel:
@@ -110,14 +113,12 @@ def test_a_page_left_open_overnight_still_means_today(signed_in):
     assert "依据 2025-01-01 有效的条文" in page
 
 
-def test_a_question_asked_for_today_stays_one_tomorrow(settings, signed_in, trial_conn):
-    c = signed_in(settings=replace(settings, as_of=None))
-    page = c.post("/search", data={"text": "档案 移交"}).text
-    qid = question_id(page)
-    assert NOT_TODAY not in page
-    trial_conn.execute("UPDATE trial.question SET as_of = as_of - 9, created_at = created_at - interval '9 days'")
-    trial_conn.commit()
-    assert NOT_TODAY not in c.get(f"/q/{qid}").text
+def test_a_question_asked_for_today_stays_one_tomorrow(settings, signed_in):
+    c = signed_in()
+    qids = [question_id(c.post("/search", data={"text": "档案", "on": on}).text) for on in ("", "2022-06-30")]
+    later = signed_in(settings=replace(settings, as_of=dt.date(2025, 1, 2)))
+    later.cookies = c.cookies
+    assert [NOT_TODAY in later.get(f"/q/{q}").text for q in qids] == [False, True]
 
 
 def test_a_day_to_come_is_worded_as_one(signed_in):
@@ -133,7 +134,7 @@ def test_the_next_question_keeps_the_day(signed_in):
     assert 'name="on" type="date" value="2022-06-30"' in r.text
 
 
-def test_a_citation_of_another_days_version_is_marked(signed_in, grab, wait):
+def test_a_citation_of_another_days_version_is_marked(signed_in, trial_conn, grab, wait):
     def fn(messages, info):
         if not any(getattr(p, "tool_name", "") == "kb_get" for m in messages for p in m.parts):
             return ModelResponse(parts=[ToolCallPart("kb_get", {"ref": "DAM@2024-01-01#第四条"})])
@@ -145,5 +146,24 @@ def test_a_citation_of_another_days_version_is_marked(signed_in, grab, wait):
     c = signed_in(FunctionModel(fn, model_name="scripted"))
     for on, marked in (("2022-06-30", True), ("2025-01-01", False)):
         r = c.post("/ask", data={"text": "档案多久要移交？", "on": on})
-        page = wait(c, int(grab(r"/q/(\d+)", str(r.url))))
+        qid = int(grab(r"/q/(\d+)", str(r.url)))
+        page = wait(c, qid)
         assert ("这一版本在 2022-06-30 并不有效" in page) is marked
+        judged = {"question_id": qid, "kind": "cite", "source_id": grab(r'id="a(\d+)"', page)}
+        r = c.post("/judge", data=judged | {"citation": "DAM@2024-01-01#第四条", "label": "right"})
+        assert r.json() == {"grade": 2}
+        c.post(f"/q/{qid}/feedback", data={"where": "DAM@2024-01-01#第四条"})
+    files = export.export(trial_conn)
+    # only the question asked for today (the last) names gold: that version did not apply on the other's day
+    assert files["gold.tsv"].splitlines() == [f"p{qid:04d}\tDAM#第四条"]
+    assert [x.split("\t")[-1] for x in files["answers.tsv"].splitlines()] == ["in_force", "0", "1"]
+
+
+def test_a_corpus_without_effective_dates_is_named(signed_in, grab, wait, monkeypatch):
+    monkeypatch.setattr(KB, "undated", lambda self, person: ["示例指南"])
+    seen: list[str | None] = []
+    c = signed_in(answering(seen))
+    r = c.post("/ask", data={"text": "档案多久要移交？", "on": "2022-06-30"})
+    page = wait(c, int(grab(r"/q/(\d+)", str(r.url))))
+    assert "以下资料不区分施行日期，显示的是最新版本：示例指南" in page
+    assert seen and all("返回的始终是最新版本" in (i or "") and "示例指南" in (i or "") for i in seen)

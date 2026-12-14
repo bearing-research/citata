@@ -41,6 +41,11 @@ class KB:
         with self.service("trial-app", dt.date.today(), LANGUAGES_TIMEOUT) as svc:
             return [c["language"] for c in svc.corpora()]
 
+    def undated(self, person: str) -> list[str]:
+        """The titles of the readable corpora without effective dates, whose latest version is found for any day."""
+        with self.service(person, dt.date.today()) as svc:
+            return [c["title"] for c in svc.corpora() if not c["has_effective_dates"]]
+
     def contents(self, person: str, as_of: dt.date) -> dict:
         """Each readable corpus with the documents in force on as_of."""
         with self.service(person, as_of) as svc:

@@ -19,10 +19,11 @@ class Refused(Exception):
     """A write that does not fit the question: not the tester's, or about something it does not hold."""
 
 
-def new_question(conn, tester_id: int, text: str, mode: str, as_of: dt.date) -> int:
+def new_question(conn, tester_id: int, text: str, mode: str, as_of: dt.date, other_day: bool = False) -> int:
     return conn.execute(
-        "INSERT INTO trial.question (tester_id, text, mode, as_of) VALUES (%s, %s, %s, %s) RETURNING question_id",
-        (tester_id, text, mode, as_of),
+        "INSERT INTO trial.question (tester_id, text, mode, as_of, other_day) VALUES (%s, %s, %s, %s, %s) "
+        "RETURNING question_id",
+        (tester_id, text, mode, as_of, other_day),
     ).fetchone()["question_id"]
 
 
@@ -240,10 +241,11 @@ def rate(conn, answer_id: int, tester_id: int, label: str | None, correction: st
     return row["question_id"]
 
 
-def add_miss(conn, question_id: int, tester_id: int, text: str, citation: str | None) -> None:
+def add_miss(conn, question_id: int, tester_id: int, text: str, citation: str | None, in_force: bool | None) -> None:
     question(conn, question_id, tester_id)
     conn.execute(
-        "INSERT INTO trial.miss (question_id, text, citation) VALUES (%s, %s, %s)", (question_id, text, citation)
+        "INSERT INTO trial.miss (question_id, text, citation, in_force) VALUES (%s, %s, %s, %s)",
+        (question_id, text, citation, in_force),
     )
 
 

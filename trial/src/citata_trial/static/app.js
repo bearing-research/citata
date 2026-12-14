@@ -99,7 +99,7 @@ if (day) {
   const carry = () => {
     for (const a of document.querySelectorAll(".tabs a, a.starter")) {
       const u = new URL(a.href);
-      if (day.value && day.value !== day.dataset.today) u.searchParams.set("on", day.value);
+      if (day.value && day.validity.valid && day.value !== day.dataset.today) u.searchParams.set("on", day.value);
       else u.searchParams.delete("on");
       a.href = u;
     }

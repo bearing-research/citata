@@ -96,6 +96,10 @@ ALTER TABLE trial.answer ADD COLUMN IF NOT EXISTS usage jsonb;
 ALTER TABLE trial.answer ADD COLUMN IF NOT EXISTS started_at timestamptz;
 -- Whether citata had more hits than the search returned; NULL where not recorded (searches before this column).
 ALTER TABLE trial.query ADD COLUMN IF NOT EXISTS truncated boolean;
+-- whether the tester chose another day than the day they asked on (as_of alone cannot say: today moves on)
+ALTER TABLE trial.question ADD COLUMN IF NOT EXISTS other_day boolean NOT NULL DEFAULT false;
+-- whether the version a note names was in force on the question's day; null where that was not recorded
+ALTER TABLE trial.miss ADD COLUMN IF NOT EXISTS in_force boolean;
 
 CREATE INDEX IF NOT EXISTS question_tester ON trial.question (tester_id, created_at);
 CREATE INDEX IF NOT EXISTS answer_question ON trial.answer (question_id);
