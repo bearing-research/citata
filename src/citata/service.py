@@ -37,6 +37,7 @@ PER_TERM = 10  # provisions kept for each term, after the seeds and those alread
 MAX_REFERENCES = 20
 MAX_VOCAB = 2000  # seed tokens whose document frequency is counted, taken from each seed in turn
 CANDIDATES = 3  # terms ranked for each one asked for, since some find nothing new
+CHANGING = ("amends", "repeals")  # the relation kinds kb_get lists as changed_by
 _MATCHINGS: dict[tuple, lineage.Matching] = {}  # see Service._matching
 _MATCHINGS_LOCK = threading.Lock()
 _MATCHING_NOW: dict[tuple, threading.Lock] = {}  # one lock per pairing being worked out
@@ -687,6 +688,11 @@ class Service:
                 }
                 for r in rows
             ]
+        # what amends or repeals this provision (or its work) from another document, as kb_related lists it, so a
+        # reader of an old rule learns of the newer one without asking
+        out["changed_by"] = [
+            r for r in self._relations(work, v, p)[0] if r["direction"] == "incoming" and r["kind"] in CHANGING
+        ]
         newer = self.conn.execute(
             """SELECT version_id, version_date, source_hash FROM kb.v_version_live
                 WHERE work_id = %s AND version_date > %s ORDER BY version_date DESC LIMIT 1""",
@@ -767,6 +773,17 @@ class Service:
         was made on."""
         work, v, p, _ = self.resolve(ref)
         self.log("related", {"ref": ref})
+        rel, links = self._relations(work, v, p)
+        return {
+            "notice": NOTICE,
+            "as_of": _d(self.s.as_of),
+            "ref": _citation({**work, **v, "path": p["path"]}) if p else work["cite_key"],
+            "relations": rel,
+            "external_links": links,
+        }
+
+    def _relations(self, work: dict, v: dict, p: dict | None) -> tuple[list[dict], list[dict]]:
+        """kb_related's relations and external links of a resolved work, version and provision (see kb_related)."""
         readable = self._readable()
         same: list[int] = []  # this provision and its unchanged twins in the work's other versions
         made_on: dict[int, str] = {}
@@ -820,13 +837,7 @@ class Service:
                 if pid != p["provision_id"]:
                     r["made_on"] = made_on[pid]
                 links.append(r)
-        return {
-            "notice": NOTICE,
-            "as_of": _d(self.s.as_of),
-            "ref": _citation({**work, **v, "path": p["path"]}) if p else work["cite_key"],
-            "relations": rel,
-            "external_links": links,
-        }
+        return rel, links
 
     def _describe(self, work_id, provision_id, readable) -> dict | None:
         if provision_id:

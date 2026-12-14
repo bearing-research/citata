@@ -104,6 +104,9 @@ class Settings:
     # an answer with many citations. 0: none sent, the provider's default applies. A reasoning model's thinking counts
     # against it: deepseek-v4.1-flash once ran to 13,728 tokens, and was cut at 8192 before it wrote its answer
     max_tokens: int = 32768
+    # model calls one answer may make (a bound on cost and on loops); the last two are kept for answering, without
+    # the knowledge base's tools, so a question that needs much reading still gets an answer from what was read
+    max_model_calls: int = 20
     max_running: int = 4  # answers running at once, all testers together; the rest wait their turn
     shutdown_grace: float = 60.0  # seconds a stopping app gives running answers to finish before it cancels them
     db_pool: int = 20  # connections per database (trial, citata) the app keeps for pages and searches; running
@@ -123,6 +126,13 @@ def _positive(name: str, value: str) -> int:
     n = int(value)
     if n < 1:
         raise ValueError(f"{name} must be at least 1: {value!r}")
+    return n
+
+
+def _at_least(least: int, name: str, value: str) -> int:
+    n = int(value)
+    if n < least:
+        raise ValueError(f"{name} must be at least {least}: {value!r}")
     return n
 
 
@@ -168,6 +178,7 @@ def from_env() -> Settings:
             model_price=_price(e.get("TRIAL_MODEL_PRICE", "")),
             daily_limit=int(e.get("TRIAL_DAILY_LIMIT", "30")),
             max_tokens=_count("TRIAL_MODEL_MAX_TOKENS", e.get("TRIAL_MODEL_MAX_TOKENS", "32768")),
+            max_model_calls=_at_least(3, "TRIAL_MAX_MODEL_CALLS", e.get("TRIAL_MAX_MODEL_CALLS", "20")),
             max_running=_positive("TRIAL_MAX_RUNNING", e.get("TRIAL_MAX_RUNNING", "4")),
             db_pool=_positive("TRIAL_DB_POOL", e.get("TRIAL_DB_POOL", "20")),
             shutdown_grace=_seconds("TRIAL_SHUTDOWN_GRACE", e.get("TRIAL_SHUTDOWN_GRACE", "60")),

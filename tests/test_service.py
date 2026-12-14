@@ -322,6 +322,25 @@ def test_related_leaves_out_unpublished_versions(law_conn, load_dam, texts, serv
     assert s.kb_related("WH1")["relations"][0]["target"] == "DAM"
 
 
+def test_get_lists_what_amends_or_repeals_a_provision(law_conn, load_dam, texts, service):
+    load.add_corpus(law_conn, "std", "Standards", "zh", "cjk_bigram", "decimal")
+    load.load_version(law_conn, "std", "WH1", "示例标准", texts / "standard.txt", dt.date(2025, 3, 1))
+    load.confirm(law_conn, "WH1", dt.date(2025, 3, 1), "librarian", effective_from=dt.date(2025, 6, 1))
+    load_dam(law_conn)
+    load.confirm(law_conn, "DAM", dt.date(2024, 12, 1), "librarian", effective_from=dt.date(2025, 1, 1))
+    load.add_relation(law_conn, "interprets", "WH1@2025-03-01#3.1.2", "DAM@2024-12-01#第六条")
+    s = service(law_conn, dt.date(2025, 7, 1))
+    assert s.kb_get("DAM#第六条")["changed_by"] == []  # an interpretation does not change the text
+    load.add_relation(law_conn, "amends", "WH1@2025-03-01#3.1.2", "DAM@2024-12-01#第六条")
+    load.add_relation(law_conn, "repeals", "WH1", "DAM")  # a whole work, and on the other side's work
+    got = s.kb_get("DAM#第六条")["changed_by"]
+    assert [(r["kind"], r["direction"], r["target"]) for r in got] == [
+        ("amends", "incoming", "WH1@2025-03-01#3.1.2"),
+        ("repeals", "incoming", "WH1"),
+    ]
+    assert s.kb_get("WH1#3.1.2")["changed_by"] == []  # outgoing: it does the amending
+
+
 def test_a_long_provision_warns_that_phrases_will_be_missed(conn, texts, service, tmp_path):
     long_text = tmp_path / "long.txt"
     long_text.write_text("第一条　" + "混凝土" * 6000 + "强度。\n第二条　本办法自公布之日起施行。\n", encoding="utf-8")

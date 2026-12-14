@@ -157,6 +157,18 @@ class Name(BaseModel):
     source: str = Field(description="Where the name comes from")
 
 
+class Relation(BaseModel):
+    kind: str = Field(description="amends, repeals, interprets, implements or cites")
+    direction: str = Field(description="'outgoing' (this provision or work does it) or 'incoming'")
+    target: str
+    title: str
+    made_on: str | None = Field(
+        default=None,
+        description="Set when the link was made on the same article, with the same wording, in another version: "
+        "the citation it was made on",
+    )
+
+
 class Provision(BaseModel):
     notice: str = Field(description=NOTICE_DOC)
     as_of: str
@@ -170,6 +182,11 @@ class Provision(BaseModel):
     pinpoint: Pinpoint | None = None
     context: list[Neighbour] | None = None
     superseded_by: SupersededBy | None = None
+    changed_by: list[Relation] = Field(
+        default_factory=list,
+        description="Provisions or works of other documents that amend or repeal this one (as kb_related lists "
+        "them, incoming): read them before relying on this text",
+    )
 
 
 class Versions(BaseModel):
@@ -177,18 +194,6 @@ class Versions(BaseModel):
     as_of: str
     work: WorkInfo
     versions: list[VersionInfo]
-
-
-class Relation(BaseModel):
-    kind: str = Field(description="amends, repeals, interprets, implements or cites")
-    direction: str = Field(description="'outgoing' (this provision or work does it) or 'incoming'")
-    target: str
-    title: str
-    made_on: str | None = Field(
-        default=None,
-        description="Set when the link was made on the same article, with the same wording, in another version: "
-        "the citation it was made on",
-    )
 
 
 class ExternalLink(BaseModel):
