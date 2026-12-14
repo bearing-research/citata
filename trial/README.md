@@ -1,4 +1,4 @@
-# 条文试用台 (citata trial)
+# 条文查询 (citata trial)
 
 A small web app in front of a citata knowledge base, for testers (practitioners who will use it) to try it and say
 what is right and wrong. For development and testing only; it is not part of the service. Phone first.
@@ -9,13 +9,13 @@ The pages are in Chinese when every corpus testers can read is Chinese, and in E
 - **问答**: the tester asks in a sentence. A model answers with citations, using citata's MCP tools
   (`kb_search`, `kb_get`, ...). The agent loop is [Pydantic AI](https://ai.pydantic.dev)'s; the model is any
   OpenAI-compatible endpoint. Every quotation is checked against the article by citata's quote check before it is
-  shown. The tester marks each citation 引用正确 / 引用不对 and can see and open the searches the model ran. Each
+  shown. The tester marks each citation 引用正确 / 引用有误 and can see and open the searches the model ran. Each
   answer shows its time, model calls, tokens and cost, live while it runs (the cost from `TRIAL_MODEL_PRICE` when
   set, else Pydantic AI's price list, genai-prices; not shown when neither knows the model).
 - **搜条文**: the tester searches citata directly (no model) and marks each hit 能回答 / 部分相关 / 不相关.
 - **收录** (`/kb`): the documents in force, by corpus, with a filter box (citata's `Service.contents`).
 - **Feedback**: one panel at the end of the question, hidden while an answer runs: in 问答 an answer's rating
-  对 / 部分对 / 错 and the right answer (the latest answer; an earlier one through its 评价这个回答 link), in 搜条文
+  正确 / 部分正确 / 错误 and the right answer (the latest answer; an earlier one through its 评价这个回答 link), in 搜条文
   找到了 / 找到一部分 / 没找到 and a comment, and in both, with a button of its own, where the answer is
   (`会计法第二十三条`), which citata's citation parser resolves. In 问答 the tester's own search (自己搜一搜) is
   folded away below it.
