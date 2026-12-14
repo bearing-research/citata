@@ -241,3 +241,38 @@ def test_save_never_writes_over_other_content(tmp_path):
     assert provenance.save(f, out) and provenance.save(f, out)
     out.write_bytes(b"b")
     assert not provenance.save(f, out) and out.read_bytes() == b"b"
+
+
+def test_every_step_of_a_loaded_text_is_kept(law_conn, ledger, law_html, web_files, tmp_path):
+    """Not only the text: the download and the conversion under it cannot be deleted either."""
+    _, text = converted(ledger, law_html, web_files, tmp_path)
+    fixed = tmp_path / "law_fixed.txt"
+    fixed.write_text(text.read_text(encoding="utf-8").replace("制定本办法", "制定本规定"), encoding="utf-8")
+    origin = provenance.Origin([str(tmp_path / "law.html")])
+    load.load_version(law_conn, "law", "DAM", "示例档案管理办法", fixed, DAY, origin=origin, ledger=ledger)
+    steps = provenance.chain(ledger, version_row(law_conn)["ledger_ref"])
+    assert [provenance.step_kind(provenance._spec(v)["executor"]) for v in steps] == ["edit", "convert", "fetch"]
+    for v in steps:
+        with pytest.raises(ValueError, match="held"):
+            ledger.delete_artifact(v.id, v.version)
+        with pytest.raises(psycopg.errors.TriggeredActionException):
+            law_conn.execute("DELETE FROM ledger.artifact_versions WHERE id = %s AND version = %s", (v.id, v.version))
+    assert provenance.check_loaded(law_conn, ledger) == ([], [])
+
+
+def test_verify_finds_a_missing_step(law_conn, ledger, law_html, web_files, tmp_path):
+    ref, text = converted(ledger, law_html, web_files, tmp_path)
+    origin = provenance.Origin([str(ref)])
+    load.load_version(law_conn, "law", "DAM", "示例档案管理办法", text, DAY, origin=origin, ledger=ledger)
+    h = provenance.holder("DAM", DAY)
+    ledger.release(ref.id, ref.version, kind="pin", holder=h)
+    ledger.delete_artifact(ref.id, ref.version)  # possible only once its pin is released
+    (problem,), _ = provenance.check_loaded(law_conn, ledger)
+    assert str(ref) in problem and "no such finished version" in problem
+    # The missing step does not stop the rest of the chain being pinned again.
+    text = provenance.ref_of(ledger, version_row(law_conn)["ledger_ref"])
+    ledger.release(text.id, text.version, kind="pin", holder=h)
+    (problem,), repinned = provenance.check_loaded(law_conn, ledger, repin=True)
+    assert str(ref) in problem and repinned == [f"DAM@2024-12-01: {text}"]
+    with pytest.raises(provenance.LedgerError, match="no such finished version"):
+        provenance.pin(ledger, text, h, "carol")

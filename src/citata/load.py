@@ -206,7 +206,7 @@ def load_version(
         try:
             provenance.pin(ledger, ledger_ref, provenance.holder(cite_key, version_date), who)
         except (provenance.LedgerError, psycopg.Error, OSError, ValueError) as e:  # ValueError: vestigo's refusals
-            result.warnings.append(f"{ledger_ref} not pinned ({e}): run `citata verify --ledger --repin`")
+            result.warnings.append(f"{ledger_ref}: not every step pinned ({e}): run `citata verify --ledger --repin`")
     return v["version_id"], result
 
 

@@ -371,7 +371,9 @@ def verify(
             help="Also check each version's ingestion ledger record: present, the same bytes, pinned.",
         ),
     ] = False,
-    repin: Annotated[bool, typer.Option(help="With --ledger, pin a loaded text whose pin is missing.")] = False,
+    repin: Annotated[
+        bool, typer.Option(help="With --ledger, pin a loaded text, or a step it was made from, whose pin is missing.")
+    ] = False,
 ) -> None:
     """Check every file in the object store against its hash and against the database."""
     from citata.verify import verify as run_verify
