@@ -35,6 +35,7 @@ def test_search_answers_for_the_session_date(svc):
     assert [h["citation"] for h in old["hits"]] == ["DAM@2024-12-01#第四条"]
     assert "三十日" in old["hits"][0]["snippet"]
     assert old["hits"][0]["newer_version_exists"] is True
+    assert old["hits"][0]["newer_version_from"] == "2026-07-01"  # adopted 2026-05-01, in force from 2026-07-01
     new = svc(dt.date(2026, 8, 1)).kb_search("移交档案管理人员")
     assert [h["citation"] for h in new["hits"]] == ["DAM@2026-05-01#第四条"]
     assert "十五日" in new["hits"][0]["snippet"]
@@ -143,11 +144,15 @@ def test_get_with_pinpoint_context_and_newer_version(svc):
     assert r["pinpoint"] == {"ref": "第二款/第二项", "text": "（二）遵守保密纪律；"}
     assert [c["citation"] for c in r["context"]] == ["DAM@2024-12-01#第二条", "DAM@2024-12-01#第四条"]
     assert r["version"]["status_on_as_of"] == "in force"
+    # the newer version has not started on the session's day: the text read still applies
     assert r["superseded_by"] == {
         "version_date": "2026-05-01",
+        "effective_from": "2026-07-01",
+        "status_on_as_of": "not yet in force",
         "citation": "DAM@2026-05-01#第三条",
         "text_changed": False,
     }
+    assert svc(dt.date(2026, 8, 1)).kb_get("DAM@2024-12-01#第三条")["superseded_by"]["status_on_as_of"] == "in force"
     assert svc().kb_get("DAM#第四条")["superseded_by"]["text_changed"] is True
 
 
@@ -203,6 +208,11 @@ def test_check_quote(svc):
     assert r == {"resolves": True, "citation": "DAM@2024-12-01#第三条", "quote_found": True, "in_force_on": True}
     assert s.check_quote("DAM@2024-12-01#第四条", "三十日", dt.date(2026, 8, 1))["in_force_on"] is False
     assert s.check_quote("DAM#第三条", "不存在", None)["quote_found"] is False
+    # A half-width form of the text's full-width one (，：；) is the same quotation; other words are not.
+    assert s.check_quote("DAM#第四条", "三十日内,经办人员", None)["quote_found"] is True
+    assert s.check_quote("DAM#第三条", "下列条件:\n(一)熟悉档案业务;", None)["quote_found"] is True
+    assert s.check_quote("DAM#第四条", "三十日内,办理人员", None)["quote_found"] is False
+    assert s.check_quote("DAM#第四条", "　 ", None)["quote_found"] is False  # white space alone quotes nothing
     assert s.check_quote("DAM#第九十条", None, None)["resolves"] is False
     # A reference to a work or version, not a provision, says so.
     r = s.check_quote("DAM@2024-12-01", "档案", None)
@@ -442,14 +452,20 @@ def test_newer_version_names_the_renumbered_article(renumbered, service):
     s = service(renumbered, dt.date(2026, 8, 1))
     assert s.kb_get("DAM#第四条")["superseded_by"] == {
         "version_date": "2026-11-01",
+        "effective_from": "2027-01-01",
+        "status_on_as_of": "not yet in force",
         "citation": "DAM@2026-11-01#第五条",
         "text_changed": False,
     }
     assert s.kb_get("DAM#第五条")["superseded_by"]["citation"] == "DAM@2026-11-01#第六条"
     assert s.kb_get("DAM#第五条")["superseded_by"]["text_changed"] is True
-    # The oldest version points to the newest: its 第四条 was amended in 2026, then renumbered.
+    # The oldest version points to the newest: its 第四条 was amended in 2026, then renumbered. The newest has not
+    # started, but the version read is no longer in force either: its own status says so.
+    assert s.kb_get("DAM@2024-12-01#第四条")["version"]["status_on_as_of"] == "superseded"
     assert s.kb_get("DAM@2024-12-01#第四条")["superseded_by"] == {
         "version_date": "2026-11-01",
+        "effective_from": "2027-01-01",
+        "status_on_as_of": "not yet in force",
         "citation": "DAM@2026-11-01#第五条",
         "text_changed": True,
     }
@@ -689,3 +705,11 @@ def test_title_and_number_can_be_corrected_until_confirmed(law_conn, service, lo
     assert service(law_conn, later).kb_get("DAM#第四条")["work"]["doc_number"] is None
     with pytest.raises(psycopg.errors.RestrictViolation):
         law_conn.execute("UPDATE kb.version SET title = 'x'")
+
+
+def test_a_quotation_folds_width_but_not_numbers_written_otherwise():
+    from citata.service import _quote_form
+
+    assert _quote_form("三十日内，经办人员（一）１０") == _quote_form("三十日内,经办人员 (一)10")
+    assert _quote_form("10⁵次") != _quote_form("105次")  # NFKC would make these the same
+    assert _quote_form("①") != _quote_form("1")

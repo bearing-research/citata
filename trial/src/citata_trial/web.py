@@ -479,7 +479,10 @@ def create_app(settings: Settings | None = None, model: Model | None = None) -> 
     def run_search(conn, t: dict, question: dict, text: str) -> None:
         res = kb.search(t["code"], question["as_of"], text, SEARCH_LIMIT)
         hits = [
-            {k: h.get(k) for k in ("citation", "title", "heading_path", "snippet", "newer_version_exists")}
+            {
+                k: h.get(k)
+                for k in ("citation", "title", "heading_path", "snippet", "newer_version_exists", "newer_version_from")
+            }
             for h in res["hits"]
         ]
         store.add_query(

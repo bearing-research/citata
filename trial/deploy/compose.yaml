@@ -45,13 +45,15 @@ services:
       db:
         condition: service_healthy
     env_file: .env
+    # the app's own login (roles.sql): it reads the knowledge base and cannot change it or switch off its controls
     environment:
-      CITATA_DSN: postgresql://citata:${PGPASSWORD}@db/citata
-      TRIAL_DSN: postgresql://citata:${PGPASSWORD}@db/trial
+      CITATA_DSN: postgresql://trial_app:${TRIAL_APP_PASSWORD:?set TRIAL_APP_PASSWORD in deploy/.env}@db/citata
+      TRIAL_DSN: postgresql://trial_app:${TRIAL_APP_PASSWORD}@db/trial
       CITATA_OBJECTS: /objects
       TRIAL_SITE: /etc/citata-trial/site.toml
+      PGPASSWORD: ""  # the owner's, from .env: never inside the app or its tool servers
     volumes:
-      - objects:/objects
+      - objects:/objects:ro
       # the prompt and wording: copy site.example.toml; compose refuses to start without it
       - type: bind
         source: ./site.toml
@@ -59,6 +61,24 @@ services:
         read_only: true
         bind:
           create_host_path: false
+
+  # the owner's login, for what changes the databases: `citata init`, loads, confirmations, `citata-trial init`.
+  # Not started by `up`: `docker compose run --rm loader citata ...`
+  loader:
+    build:
+      context: ../..
+      dockerfile: trial/deploy/Dockerfile
+    profiles: [tools]
+    logging: *logging
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      CITATA_DSN: postgresql://citata:${PGPASSWORD}@db/citata
+      TRIAL_DSN: postgresql://citata:${PGPASSWORD}@db/trial
+      CITATA_OBJECTS: /objects
+    volumes:
+      - objects:/objects
 
   # nightly dumps of both databases and the object store into ./backups on the VM (backup.sh); copy that directory
   # off the VM yourself

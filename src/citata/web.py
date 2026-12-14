@@ -49,6 +49,7 @@ LABELS = {
         "made_on": "made on",
         "context": "Neighbouring provisions",
         "newer": "A newer version exists",
+        "starts": "in force from",
         "effective": "In force",
         "status": "Status",
         "source": "Source",
@@ -68,6 +69,7 @@ LABELS = {
         "made_on": "建立于",
         "context": "相邻条文",
         "newer": "已有更新版本",
+        "starts": "施行日期",
         "effective": "施行期间",
         "status": "状态",
         "source": "来源",
@@ -198,7 +200,8 @@ def page_search(svc: Service, query: str, corpus: str) -> HTMLResponse:
             out.append(f"<p class=note>{_t('any')}</p>")
         for h in res["hits"]:
             link = "/p?" + urlencode({"ref": h["citation"], "as_of": svc.s.as_of.isoformat()})
-            newer = f" · <em>{_t('newer')}</em>" if h["newer_version_exists"] else ""
+            starts = f" ({_t('starts')} {_e(h['newer_version_from'])})" if h.get("newer_version_from") else ""
+            newer = f" · <em>{_t('newer')}{starts}</em>" if h["newer_version_exists"] else ""
             out.append(
                 f"<div class=hit><a href='{_e(link)}'>{_e(h['title'])} {_e(h['citation'].split('#', 1)[1])}</a>"
                 f"<div class=hp>{_e(h['heading_path'])}</div><div>{_e(h['snippet'])}</div>"
@@ -220,7 +223,9 @@ def page_provision(svc: Service, ref: str) -> HTMLResponse:
         f"<p class=cite>{_e(r['citation'])}</p>",
     ]
     if "superseded_by" in r:
-        parts.append(f"<p class=note>{_t('newer')}: {_e(r['superseded_by']['version_date'])}</p>")
+        sup = r["superseded_by"]
+        starts = f" ({_t('starts')} {_e(sup['effective_from'])})" if sup.get("effective_from") else ""
+        parts.append(f"<p class=note>{_t('newer')}: {_e(sup['version_date'])}{starts}</p>")
     parts.append(f"<div class=text>{_e(r['text'])}</div>")
     if r.get("pinpoint"):
         parts.append(

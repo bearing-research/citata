@@ -16,6 +16,18 @@ BEGIN
     RAISE EXCEPTION 'SELF-TEST FAILED, not refused: %', what;
 END $$;
 
+-- Refused by one of citata's own controls (restrict_violation), not by some other error.
+CREATE FUNCTION pg_temp.must_refuse(what text, stmt text) RETURNS void LANGUAGE plpgsql AS $$
+BEGIN
+    BEGIN
+        EXECUTE stmt;
+    EXCEPTION WHEN restrict_violation THEN
+        RAISE NOTICE 'ok, refused: % (%)', what, SQLERRM;
+        RETURN;
+    END;
+    RAISE EXCEPTION 'SELF-TEST FAILED, not refused: %', what;
+END $$;
+
 CREATE FUNCTION pg_temp.must_be(what text, got bigint, want bigint) RETURNS void LANGUAGE plpgsql AS $$
 BEGIN
     IF got IS DISTINCT FROM want THEN
@@ -164,6 +176,30 @@ SELECT pg_temp.must_be('and before either was issued, neither is',
 INSERT INTO kb.access_log (person, action) VALUES ('tester', 'kb_search');
 SELECT pg_temp.must_fail('changing the access log', $$UPDATE kb.access_log SET person = 'someone else'$$);
 SELECT pg_temp.must_fail('deleting from the access log', $$DELETE FROM kb.access_log$$);
+
+-- TRUNCATE skips row triggers, so it is refused on its own.
+SELECT pg_temp.must_refuse('emptying the access log', $$TRUNCATE kb.access_log$$);
+SELECT pg_temp.must_refuse('emptying the provisions', $$TRUNCATE kb.provision CASCADE$$);
+SELECT pg_temp.must_refuse('emptying the versions', $$TRUNCATE kb.version CASCADE$$);
+SELECT pg_temp.must_refuse('emptying the works, and so their versions', $$TRUNCATE kb.work CASCADE$$);
+SELECT pg_temp.must_refuse('emptying the assets', $$TRUNCATE kb.asset$$);
+
+-- A work keeps its citation key and corpus; what it was first loaded as may be corrected.
+SELECT pg_temp.must_refuse('renaming a citation key', $$UPDATE kb.work SET cite_key = 'OTHER' WHERE cite_key = 'TESTLAW'$$);
+SELECT pg_temp.must_refuse('moving a work to another corpus',
+    $$UPDATE kb.work SET corpus_key = 'paper' WHERE cite_key = 'TESTLAW'$$);
+UPDATE kb.work SET issuer = '测试机关', title = '测试法（更正）' WHERE cite_key = 'TESTLAW';
+
+-- A corpus with works keeps its rules for what is live; one without works may still change.
+SELECT pg_temp.must_refuse('turning confirmation off, which would publish drafts',
+    $$UPDATE kb.corpus SET needs_confirmation = false WHERE corpus_key = 'law'$$);
+SELECT pg_temp.must_refuse('dropping effective dates', $$UPDATE kb.corpus SET has_effective_dates = false WHERE corpus_key = 'law'$$);
+SELECT pg_temp.must_refuse('another splitter for stored provisions',
+    $$UPDATE kb.corpus SET splitter_profile = 'decimal' WHERE corpus_key = 'law'$$);
+UPDATE kb.corpus SET title = 'Test laws (renamed)', read_rule = 'legal', tokenizer = 'cjk_bigram' WHERE corpus_key = 'law';
+INSERT INTO kb.corpus (corpus_key, title, language, tokenizer, splitter_profile, read_rule)
+VALUES ('empty', 'No works yet', 'zh', 'cjk_bigram', 'legal_zh', 'all');
+UPDATE kb.corpus SET needs_confirmation = false, splitter_profile = 'decimal' WHERE corpus_key = 'empty';
 
 ROLLBACK;
 
