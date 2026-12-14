@@ -317,7 +317,10 @@ def _pdb_match(terms: list[list[str]], name: str, params: dict, match: str = "al
             ors.append(f"{heading} {op} %({key})s{cast} OR {body} {op} %({key})s{cast}")
         if ors:
             ands.append("(" + " OR ".join(ors) + ")")
-    return (" OR " if match == "any" else " AND ").join(ands) if ands else None
+    if not ands:
+        return None
+    # In brackets: the caller joins this to its other conditions with AND, and OR binds more loosely than AND.
+    return "(" + (" OR " if match == "any" else " AND ").join(ands) + ")"
 
 
 def _pdb_term(token: str, name: str, params: dict, key: str = "t") -> str:

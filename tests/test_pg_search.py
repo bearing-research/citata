@@ -5,9 +5,9 @@ import datetime as dt
 
 import pytest
 
-from citata import browse
+from citata import browse, load
 from citata import search as fts
-from citata.db import connect
+from citata.db import connect, install_schema
 
 
 @pytest.fixture
@@ -44,6 +44,50 @@ def test_any_word_when_every_word_finds_nothing(svc):
     # A question typed as one run of characters: ParadeDB cuts it into words and BM25 ranks the article first.
     r = svc().kb_search("电子档案应该用什么格式保存？")
     assert r["match_mode"] == "any" and r["hits"][0]["citation"] == "DAM@2024-12-01#第六条"
+
+
+@pytest.fixture
+def three_corpora(kb_bm25, make_db, texts) -> str:
+    """The same test regulation in three pdb:jieba corpora: `law` and `other`, open to all, and `restricted`,
+    which only the group 'legal' may read. (`kb_bm25` is asked for so this is skipped without pg_search.)"""
+    dsn = make_db()
+    day = dt.date(2024, 12, 1)
+    with connect(dsn) as conn:
+        install_schema(conn, pg_search=True)
+        for corpus, key, rule, doc_type in (
+            ("law", "DAM", "all", "办法"),
+            ("other", "OTHER", "all", "规程"),
+            ("restricted", "SECRET", "legal", "办法"),
+        ):
+            load.add_corpus(conn, corpus, corpus, "zh", "pdb:jieba", "legal_zh", read_rule=rule)
+            load.load_version(
+                conn,
+                corpus,
+                key,
+                f"示例规定（{key}）",
+                texts / "law_v1.txt",
+                day,
+                effective_from=dt.date(2025, 1, 1),
+                doc_type=doc_type,
+            )
+            load.confirm(conn, key, day, "librarian")
+    return dsn
+
+
+def test_any_word_stays_inside_the_corpus_and_the_filters(three_corpora, service):
+    svc = service(three_corpora)
+    # The word that matches comes last: the condition joined without brackets let it escape what stood before it.
+    r = svc.kb_search("飞机 开放", limit=50)
+    assert r["match_mode"] == "any"
+    cites = [h["citation"] for h in r["hits"]]
+    assert cites and len(cites) == len(set(cites))
+    assert {h["corpus"] for h in r["hits"]} == {"law", "other"}  # never the corpus this session may not read
+    one = svc.kb_search("飞机 开放", corpus="law", limit=50)
+    assert one["match_mode"] == "any" and {h["corpus"] for h in one["hits"]} == {"law"}
+    kind = svc.kb_search("开放 飞机", filters={"doc_type": "规程"}, limit=50)
+    assert kind["match_mode"] == "any" and {h["corpus"] for h in kind["hits"]} == {"other"}
+    legal = service(three_corpora, groups=["legal"]).kb_search("飞机 开放", corpus="restricted", limit=50)
+    assert {h["corpus"] for h in legal["hits"]} == {"restricted"}
 
 
 def test_synonyms(svc):
