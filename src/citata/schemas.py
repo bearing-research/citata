@@ -33,7 +33,7 @@ class Hit(BaseModel):
     newer_version_exists: bool
     match: str = Field(
         description="'citation' when the query named this provision, 'name' when it held a name the provision is "
-        "known by, 'full_text' when the index found it, 'expansion' or 'reference' when kb_expand found it"
+        "known by, 'title' when it named this provision's work, 'full_text' when the index found it, 'expansion' or 'reference' when kb_expand found it"
     )
     rank: float | None = None
     names: list[str] | None = Field(None, description="With match 'name': the names the query matched")

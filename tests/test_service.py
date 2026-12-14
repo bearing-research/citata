@@ -10,7 +10,7 @@ import pytest
 from citata import load
 from citata import search as fts
 from citata.db import SCHEMA_DIR, connect
-from citata.service import NotFound
+from citata.service import NotFound, Service, Session
 
 
 @pytest.fixture
@@ -508,3 +508,115 @@ def test_contents_lists_what_is_in_force_and_readable(svc):
     assert {c["corpus_key"]: c for c in later["corpora"]}["law"]["works"][0]["version_date"] == "2026-05-01"
     early = svc(as_of=dt.date(2024, 1, 1)).contents()
     assert {c["corpus_key"]: c for c in early["corpora"]}["law"]["works"] == []  # nothing in force yet
+
+
+def test_a_title_searches_its_work_first(svc):
+    """The text of an act does not hold its own title: the other words are searched in the work the title names."""
+    s = svc()
+    for q in (
+        "示例档案管理办法 开放格式",
+        "《示例档案管理办法》开放格式",
+        "示例档案管理办法，开放格式",
+        "开放格式 示例档案管理办法？",
+        "示例档案管理办法,开放格式",
+        "DAM 开放格式",
+        "(DAM): 开放格式",
+    ):
+        r = s.kb_search(q)
+        assert (r["match_mode"], r["hits"][0]["citation"], r["hits"][0]["match"]) == (
+            "all",
+            "DAM@2024-12-01#第六条",
+            "title",
+        ), q
+    # a key that may be an ordinary word names its work only as it is written
+    assert all(h["match"] != "title" for h in s.kb_search("dam 开放格式")["hits"])
+    # the version in force on the date, each provision once
+    hits = svc(dt.date(2026, 8, 1)).kb_search("示例档案管理办法 档案", limit=50)["hits"]
+    cited = [h["citation"] for h in hits]
+    assert cited[0].startswith("DAM@2026-05-01#") and len(cited) == len(set(cited))
+    # several words make one name, in a spaced language too, whatever their punctuation
+    r = s.kb_search("A short paper: written for the tests, depth")
+    assert r["hits"][0]["match"] == "title" and r["hits"][0]["citation"].startswith("OB2025@")
+
+
+def test_a_title_alone_finds_its_work(svc):
+    for q, work in (("示例仓储建筑设计标准", "WH1@"), ("示例仓储建筑设计标准 ？", "WH1@"), ("the OB2025", "OB2025@")):
+        r = svc().kb_search(q)
+        assert r["hits"][0]["match"] == "title" and r["hits"][0]["citation"].startswith(work), q
+    # its words are still searched for: not one provision in place of a list
+    assert len(svc().kb_search("示例仓储建筑设计标准")["hits"]) > 1
+
+
+def test_two_titles(svc):
+    s = svc()
+    r = s.kb_search("示例档案管理办法 示例仓储建筑设计标准 档案")
+    assert {h["citation"].split("@")[0] for h in r["hits"] if h["match"] == "title"} >= {"DAM"}
+    # only names: no provision stands in for a work that says nothing of the other
+    r = s.kb_search("OB2025 示例仓储建筑设计标准", match="all")
+    assert r["hits"] == []
+
+
+def test_a_title_keeps_filters_read_rules_and_the_fallback(svc):
+    s = svc()
+    assert s.kb_search("示例档案管理办法 开放格式", corpus="std", match="all")["hits"] == []
+    assert s.kb_search("示例档案管理办法 开放格式", filters={"doc_type": "规程"})["hits"] == []
+    assert all(h["match"] != "title" for h in s.kb_search("内部示例规定 档案")["hits"])  # only 'legal' reads it
+    assert svc(groups=("legal",)).kb_search("内部示例规定 档案")["hits"][0]["citation"].startswith("SECRET@")
+    # another word that its work lacks: any word, its work still first
+    r = s.kb_search("示例档案管理办法 开放格式 飞机")
+    assert r["match_mode"] == "any" and r["hits"][0]["match"] == "title"
+    assert s.kb_search("示例档案管理办法 飞机", match="all")["hits"] == []
+    # part of a title is not a name
+    assert all(h["match"] != "title" for h in s.kb_search("档案 格式")["hits"])
+
+
+def test_a_shared_title_names_a_work_only_where_the_filters_leave_one(law_conn, load_dam, texts):
+    load_dam(law_conn, effective_from=dt.date(2025, 1, 1), issuer="甲")
+    load.load_version(
+        law_conn,
+        "law",
+        "DAM2",
+        "示例档案管理办法",
+        texts / "law_v1.txt",
+        dt.date(2024, 12, 1),
+        effective_from=dt.date(2025, 1, 1),
+        issuer="乙",
+    )
+    for key in ("DAM", "DAM2"):
+        load.confirm(law_conn, key, dt.date(2024, 12, 1), "librarian")
+    s = Service(law_conn, Session(person="t", groups=(), session_id="s", as_of=dt.date(2025, 6, 30)))
+    assert all(h["match"] != "title" for h in s.kb_search("示例档案管理办法 开放格式")["hits"])
+    hits = s.kb_search("示例档案管理办法 开放格式", filters={"issuer": "乙"})["hits"]
+    assert [(h["citation"], h["match"]) for h in hits] == [("DAM2@2024-12-01#第六条", "title")]
+
+
+def test_the_longest_name_wins(law_conn, load_dam, texts):
+    """A key as it is written before any name alike, and a longer name two works share before a shorter one."""
+    law = (texts / "law_v1.txt", dt.date(2024, 12, 1))
+    for key, title in (
+        ("S1-11", "甲 规定"),
+        ("S11-1", "乙 规定"),
+        ("X3", "丙 规定 细则"),
+        ("X4", "丙 规定 细则"),
+        ("X5", "丙 规定"),
+    ):
+        load.load_version(law_conn, "law", key, title, *law, effective_from=dt.date(2025, 1, 1))
+        load.confirm(law_conn, key, law[1], "librarian")
+    s = Service(law_conn, Session(person="t", groups=(), session_id="s", as_of=dt.date(2025, 6, 30)))
+
+    def first(q):
+        return {h["citation"].split("@")[0] for h in s.kb_search(q)["hits"] if h["match"] == "title"}
+
+    assert first("S1-11 开放格式") == {"S1-11"} and first("S11-1 开放格式") == {"S11-1"}
+    assert first("S111 开放格式") == set() and first("丙 规定 细则 开放格式") == set()
+    assert first("丙 规定 开放格式") == {"X5"}
+
+
+def test_names_of_a_work():
+    from citata.service import _work_names
+
+    law = {"title": "中华人民共和国示例法", "short": None, "cite_key": "示例法"}
+    assert _work_names(law) == {"中华人民共和国示例法", "示例法"}
+    assert _work_names({**law, "short": "WHO", "cite_key": "LAW"}) == {"中华人民共和国示例法", "示例法"}
+    std = {"title": "示例准则第12号——仓库 盘点", "short": "盘点准则", "cite_key": "S12"}
+    assert _work_names(std) == {"示例准则第12号仓库盘点", "盘点准则", "s12", "仓库盘点"}
