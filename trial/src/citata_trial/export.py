@@ -13,6 +13,9 @@ from citata_trial.config import TZ
 FILES = ("questions.tsv", "gold.tsv", "judgments.tsv", "misses.tsv", "answers.tsv")
 
 
+FLAG = {True: "1", False: "0", None: "-"}
+
+
 def _flat(s: str | None) -> str:
     return " ".join((s or "").split())
 
@@ -47,6 +50,7 @@ def export(conn) -> dict[str, str]:
     code = {q["question_id"]: q["code"] for q in qs}
     queries = conn.execute("SELECT * FROM trial.query WHERE question_id = ANY(%s) ORDER BY query_id", (ids,)).fetchall()
     qtext = {r["query_id"]: r["text"] for r in queries}
+    cut = {r["query_id"]: FLAG[r["truncated"]] for r in queries}  # 1: the search had more hits than it returned
     judgments = conn.execute(
         "SELECT * FROM trial.judgment WHERE question_id = ANY(%s) ORDER BY judgment_id", (ids,)
     ).fetchall()
@@ -74,7 +78,7 @@ def export(conn) -> dict[str, str]:
             good[m["question_id"]].add(undated(m["citation"]))
     gold = [[qid[i], " ".join(sorted(good[i] - bad[i]))] for i in ids if good[i] - bad[i]]
 
-    jrows = [["id", "query", "citation", "grade", "tester", "date"]] + [
+    jrows = [["id", "query", "citation", "grade", "tester", "date", "truncated"]] + [
         [
             qid[j["question_id"]],
             _flat(qtext.get(j["source_id"], "")) if j["kind"] == "hit" else "answer",
@@ -82,6 +86,7 @@ def export(conn) -> dict[str, str]:
             j["grade"],
             code[j["question_id"]],
             j["updated_at"].astimezone(TZ).date().isoformat(),  # the testers' day, not the server's
+            cut.get(j["source_id"], "-") if j["kind"] == "hit" else "",
         ]
         for j in judgments
     ]
@@ -89,11 +94,13 @@ def export(conn) -> dict[str, str]:
         [qid[m["question_id"]], _flat(m["text"]), m["citation"] or ""] for m in misses
     ]
     model_q: dict[int, list[str]] = defaultdict(list)
+    model_cut: dict[int, list[str]] = defaultdict(list)
     for r in queries:
         if r["answer_id"]:
             model_q[r["answer_id"]].append(_flat(r["text"]))
+            model_cut[r["answer_id"]].append(cut[r["query_id"]])
     head = ["id", "model", "searches", "citations", "quotes_found", "read", "rating", "correction", "comment"]
-    head += ["seconds", "requests", "input_tokens", "output_tokens", "cost_usd"]
+    head += ["seconds", "requests", "input_tokens", "output_tokens", "cost_usd", "searches_truncated"]
     arows = [head] + [
         [
             qid[a["question_id"]],
@@ -109,6 +116,7 @@ def export(conn) -> dict[str, str]:
             if a["finished_at"]
             else "",
             *[(a["usage"] or {}).get(k, "") for k in ("requests", "input_tokens", "output_tokens", "cost")],
+            " ".join(model_cut[a["answer_id"]]),  # one for each of searches, in order
         ]
         for a in answers
     ]

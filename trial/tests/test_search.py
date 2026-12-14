@@ -1,4 +1,5 @@
 import re
+from dataclasses import replace
 
 from citata_trial import web
 
@@ -28,16 +29,49 @@ def test_search_shows_hits_and_judging(signed_in, grab):
     assert r.json() == {"grade": None}
 
 
-def test_a_search_says_when_there_are_more_hits(signed_in, monkeypatch):
+def modes(conn, qid) -> list[tuple]:
+    rows = conn.execute(
+        "SELECT match_mode, truncated FROM trial.query WHERE question_id = %s ORDER BY query_id", (qid,)
+    )
+    return [(r["match_mode"], r["truncated"]) for r in rows]
+
+
+def test_a_search_says_when_there_are_more_hits(signed_in, trial_conn, monkeypatch, grab):
+    from citata_trial import export
+
     c = signed_in()
     qid, page = search(c, "档案 移交")
     assert "还有更多" not in page  # every hit is shown
     monkeypatch.setattr(web, "SEARCH_LIMIT", 1)
     page = c.post(f"/q/{qid}/search", data={"text": "档案"}).text
-    assert page.count("只显示最相关的 1 条，还有更多；加一个关键词可以缩小范围。") == 1  # this search, not the first
-    # a search that fell back to any of its words would only widen with another word
+    more = "只显示最相关的 1 条，还有更多；加一个条文里会出现的关键词，可以缩小范围。"
+    assert page.count(more) == 1  # under this search, not the first
+    assert modes(trial_conn, qid) == [("all", False), ("all", True)]
+    for source, citation in re.findall(r'data-kind="hit" data-source="(\d+)" data-citation="([^"]+)"', page):
+        c.post(
+            "/judge",
+            data={"question_id": qid, "kind": "hit", "source_id": source, "citation": citation, "label": "yes"},
+        )
+    rows = [r.split("\t") for r in export.export(trial_conn)["judgments.tsv"].splitlines()]
+    at = rows[0].index("truncated")
+    assert {(r[1], r[at]) for r in rows[1:]} == {("档案 移交", "0"), ("档案", "1")}
+
+
+def test_more_hits_of_any_word(signed_in, trial_conn, monkeypatch):
+    """A search that fell back to any of its words would only widen with another word, so it is not suggested."""
+    monkeypatch.setattr(web, "SEARCH_LIMIT", 1)
+    qid, page = search(signed_in(), "档案 完全无关的词")
+    assert modes(trial_conn, qid) == [("any", True)]
+    assert "只显示最相关的 1 条，还有更多；换更准确的词再搜一次。" in page and "可以缩小范围" not in page
+
+
+def test_more_hits_in_english(settings, signed_in, monkeypatch):
+    monkeypatch.setattr(web, "SEARCH_LIMIT", 1)
+    c = signed_in(settings=replace(settings, lang="en"))
+    _, page = search(c, "档案")
+    assert "Only the 1 best matches are shown; there are more. Adding a word you expect" in page
     _, page = search(c, "档案 完全无关的词")
-    assert "只包含其中一部分" in page and "只显示最相关的 1 条，还有更多；换更准确的词再搜一次。" in page
+    assert "Only the 1 best matches are shown; there are more. Try more exact words." in page
 
 
 def test_judging_a_citation_not_shown_is_refused(signed_in, grab):

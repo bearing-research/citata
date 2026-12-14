@@ -331,6 +331,29 @@ def test_export_includes_answers(signed_in, trial_conn, grab):
     assert "DAM#第五条" in files["gold.tsv"]
 
 
+def test_the_models_cut_searches_are_recorded(signed_in, trial_conn):
+    from citata_trial import export
+
+    base = script()
+
+    def fn(messages, info):
+        done = returns(messages)
+        if len(done) == 0:
+            return ModelResponse(parts=[ToolCallPart("kb_search", {"query": "档案", "limit": 1})])
+        if len(done) == 1:
+            return ModelResponse(parts=[ToolCallPart("kb_search", {"query": "档案 移交"})])
+        # then as usual, from the second search on
+        return base([m for m in messages if not any(p is done[0] for p in getattr(m, "parts", []))], info)
+
+    c = signed_in(FunctionModel(fn, model_name="scripted"))
+    qid = ask(c)
+    page = wait(c, qid)
+    c.post(f"/q/{qid}/feedback", data={"answer_id": re.findall(r'id="a(\d+)"', page)[0], "rating": "right"})
+    rows = [r.split("\t") for r in export.export(trial_conn)["answers.tsv"].splitlines()]
+    row = dict(zip(rows[0], rows[1], strict=True))
+    assert (row["searches"], row["searches_truncated"]) == ("档案|档案 移交", "1 0")
+
+
 @pytest.mark.parametrize("path", ["/a/999999/status"])
 def test_status_of_unknown_answer(signed_in, path):
     assert signed_in().get(path).status_code == 404

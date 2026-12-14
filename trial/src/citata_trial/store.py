@@ -43,9 +43,9 @@ def add_query(
     hits: list[dict],
     match_mode: str | None,
     answer_id: int | None = None,
-    truncated: bool = False,
+    truncated: bool | None = None,
 ) -> int:
-    """Store one search and its hits; truncated: more hits exist than these."""
+    """Store one search and its hits; truncated: more hits exist than these (None: not known)."""
     return conn.execute(
         """INSERT INTO trial.query (question_id, answer_id, text, source, match_mode, hits, truncated)
            VALUES (%s, %s, %s, %s, %s, %s, %s) RETURNING query_id""",

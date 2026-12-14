@@ -229,6 +229,7 @@ async def run(
                     if step["tool"] == "kb_search" and out is not None:
                         step["hits"] = [h.get("citation") for h in out.get("hits", []) if isinstance(h, dict)]
                         step["match_mode"] = out.get("match_mode")
+                        step["truncated"] = out.get("truncated")
                     elif step["tool"] == "kb_expand" and out is not None:
                         found = [*out.get("references", []), *out.get("hits", [])]
                         step["hits"] = [h.get("citation") for h in found if isinstance(h, dict)]
