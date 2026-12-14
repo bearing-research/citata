@@ -79,7 +79,7 @@ export CITATA_DSN=postgresql://.../citata TRIAL_DSN=postgresql://.../trial TRIAL
 export TRIAL_MODEL=... TRIAL_MODEL_BASE_URL=... TRIAL_MODEL_API_KEY=...
 export TRIAL_MODEL_FORCED_TOOL_CHOICE=0  # only for a model that refuses tool_choice "required" (Claude Sonnet, Opus 5.5)
 export TRIAL_MODEL_PRICE=2,10   # optional: USD per million input,output tokens, for the cost shown
-export TRIAL_MODEL_MAX_TOKENS=8192   # optional: the most tokens one reply may have (default 8192; 0 sends none)
+export TRIAL_MODEL_MAX_TOKENS=32768   # optional: the most tokens one reply may have (default 32768; 0 sends none)
 export TRIAL_SITE=path/to/site.toml   # optional: the prompt and wording
 uv run --package citata-trial citata-trial init
 uv run --package citata-trial citata-trial add-tester 管理员 --admin   # prints an invite link

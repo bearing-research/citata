@@ -146,9 +146,10 @@ async def run(
     on_usage: Callable[[dict, str | None], Awaitable[None]] | None = None,
 ) -> dict:
     """Answer one prompt. on_step gets each tool call as it happens ({tool, query|seeds|ref, hits?, error?}), on_usage
-    what the run has used after each model call (usage_dict) and the model name the provider reported. Returns {text, citations, messages, usage, model}; each
-    citation is checked against citata (resolves, quote_found); model is the name the provider gave in its last reply
-    (it may differ from the name asked for, e.g. a dated version behind an undated name), None if it gave none."""
+    what the run has used after each model call (usage_dict) and the model name the provider reported. Returns {text,
+    citations, messages, usage, model}; each citation is checked against citata (resolves, quote_found); model is the
+    name the provider gave in its last reply (it may differ from the name asked for, e.g. a dated version behind an
+    undated name), None if it gave none."""
     agent = Agent(model, output_type=Reply, instructions=instructions, retries={"tools": 1, "output": 2})
 
     sent_back = False  # whether this answer's citations have been sent back once to be read
