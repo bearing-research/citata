@@ -68,6 +68,12 @@ def test_pdb_sql():
     sql, params = pdb_sql([["档案"], ["—"]], "law", "pdb:jieba", "2025-01-01", {}, 10)
     assert sql is not None and params is not None and "t1_0" not in params and "%(t1_0)s" not in sql
     assert pdb_sql([["—"]], "law", "pdb:jieba", "2025-01-01", {}, 10) == (None, None)
+    # Any word: the words are joined with OR inside one bracket, so the corpus and the filters still bind them all.
+    sql, _ = pdb_sql([["档案"], ["保存"]], "law", "pdb:jieba", "2025-01-01", {"work": "DAM"}, 10, match="any")
+    assert sql is not None
+    where = " ".join(sql.split("WHERE", 1)[1].split("ORDER BY")[0].split())
+    assert where.startswith("s.corpus_key = %(c)s AND ((") and where.endswith(")) AND w.cite_key = %(work)s")
+    assert ") OR (" in where and "|||" in where
     with pytest.raises(ValueError):
         pdb_sql([["x"]], "p", "pdb:x');drop", "2025-01-01", {}, 10)
 
