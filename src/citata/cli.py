@@ -9,6 +9,7 @@ version, overlapping dates, a change to confirmed text) or the arguments were wr
 import datetime as dt
 import enum
 import json
+import os
 from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
@@ -16,8 +17,9 @@ from typing import Annotated
 
 import psycopg
 import typer
+from vestigo.store import ArtifactStore
 
-from citata import load, objstore
+from citata import load, objstore, provenance
 from citata.db import connect, install_schema
 from citata.split import UnknownProfile, split
 
@@ -74,18 +76,37 @@ def _refusals() -> Generator[None, None, None]:
     except UnknownProfile as e:
         typer.echo(f"refused: {e.args[0]}", err=True)
         raise typer.Exit(2) from None
+    except (provenance.LedgerError, provenance.FetchError) as e:
+        typer.echo(f"refused: {e}", err=True)
+        raise typer.Exit(2) from None
     except (objstore.ObjectError, OSError) as e:  # the object store: a damaged copy, no space, no permission
         typer.echo(f"refused by the object store: {e}", err=True)
         raise typer.Exit(2) from None
+
+
+@contextmanager
+def _ledger(required: bool = False, create: bool = False) -> Generator[ArtifactStore | None, None, None]:
+    """The ingestion ledger where CITATA_LEDGER names its directory; None where it does not, unless required."""
+    if not (required or provenance.configured()):
+        yield None
+        return
+    store = provenance.open_ledger(create=create)
+    try:
+        yield store
+    finally:
+        store.close()
 
 
 @app.command()
 def init(
     pg_search: Annotated[bool, typer.Option(help="Also create the ParadeDB BM25 index (needs pg_search).")] = False,
 ) -> None:
-    """Create the kb schema."""
+    """Create the kb schema, and, where CITATA_LEDGER is set, the ingestion ledger's schema with its guards."""
     with _refusals(), connect() as conn:
         install_schema(conn, pg_search=pg_search)
+        with _ledger(create=True) as ledger:
+            if ledger is not None:
+                provenance.install_guards(ledger)
 
 
 @corpus_app.command("add")
@@ -195,9 +216,38 @@ def load_cmd(
     issuer: Annotated[str | None, typer.Option()] = None,
     doc_type: Annotated[str | None, typer.Option()] = None,
     doc_number: Annotated[str | None, typer.Option(help="The issuer's number of this version.")] = None,
+    sources: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--from",
+            help="The original this text was made from: a ledger record (id@v=N, as `citata fetch` prints it) or a "
+            "file (Word, PDF, HTML or text; one fetched with `citata fetch` is found by its bytes). Converted again "
+            "and recorded, so a hand correction is the difference. Repeat for the inputs of --built-with.",
+        ),
+    ] = None,
+    built_with: Annotated[
+        str | None, typer.Option(help="The script that built this text from the --from files (a file or id@v=N).")
+    ] = None,
+    convert_root: Annotated[
+        str | None, typer.Option(help="As `citata convert --root`, for the --from original.")
+    ] = None,
+    convert_headings: Annotated[
+        bool, typer.Option("--convert-headings", help="As `citata convert --headings`, for the --from original.")
+    ] = False,
+    note: Annotated[
+        str | None, typer.Option(help="Why the text was corrected or built so, kept with the step.")
+    ] = None,
+    by: Annotated[str | None, typer.Option(help="Who loads it; default: CITATA_PERSON, else the login.")] = None,
 ) -> None:
-    """Load one version of a work. Refused unless the file passes its profile's checks."""
-    with _refusals(), connect() as conn:
+    """Load one version of a work. Refused unless the file passes its profile's checks. Where CITATA_LEDGER is set,
+    where the text came from is recorded in the ingestion ledger first (see `citata trace`)."""
+    for s in [*(sources or []), *([built_with] if built_with else [])]:
+        if not provenance.is_ref(s) and not Path(s).is_file():
+            typer.echo(f"refused: {s} is neither a ledger record (id@v=N) nor a file", err=True)
+            raise typer.Exit(2)
+    stated = bool(sources or built_with or note)
+    origin = provenance.Origin(list(sources or []), built_with, convert_root, convert_headings, note)
+    with _refusals(), connect() as conn, _ledger(required=stated) as ledger:
         vid, r = load.load_version(
             conn,
             corpus,
@@ -211,6 +261,9 @@ def load_cmd(
             issuer=issuer,
             doc_type=doc_type,
             doc_number=doc_number,
+            by=_person(by),
+            origin=origin if stated else None,
+            ledger=ledger,
         )
     for w in r.warnings:
         typer.echo(f"warning: {w}", err=True)
@@ -311,12 +364,26 @@ def verify(
         bool, typer.Option(help="Delete orphaned and temporary files older than the grace period.")
     ] = False,
     grace_minutes: Annotated[int, typer.Option(min=0, help="Leave files younger than this alone.")] = 60,
+    ledger_check: Annotated[
+        bool,
+        typer.Option(
+            "--ledger",
+            help="Also check each version's ingestion ledger record: present, the same bytes, pinned.",
+        ),
+    ] = False,
+    repin: Annotated[bool, typer.Option(help="With --ledger, pin a loaded text whose pin is missing.")] = False,
 ) -> None:
     """Check every file in the object store against its hash and against the database."""
     from citata.verify import verify as run_verify
 
+    ledger_problems: list[str] = []
+    repinned: list[str] = []
     with _refusals(), connect() as conn:
         r = run_verify(conn, remove_orphans=remove_orphans, grace=dt.timedelta(minutes=grace_minutes))
+        if ledger_check:
+            with _ledger(required=True) as ledger:
+                assert ledger is not None
+                ledger_problems, repinned = provenance.check_loaded(conn, ledger, repin=repin)
     typer.echo(f"{r.objects} files stored, {r.references} references")
     for h, ref in r.missing:
         typer.echo(f"  missing: {h} ({ref})")
@@ -327,13 +394,81 @@ def verify(
     for p in r.leftovers:
         typer.echo(f"  temporary file: {p}" + (" (removed)" if str(p) in r.removed else ""))
     typer.echo("store matches the database" if r.ok else f"{len(r.missing)} missing, {len(r.damaged)} damaged")
-    if not r.ok:
+    for p in ledger_problems:
+        typer.echo(f"  ledger: {p}")
+    for p in repinned:
+        typer.echo(f"  ledger: {p} was not pinned; pinned now")
+    if ledger_check:
+        typer.echo("ledger matches the database" if not ledger_problems else f"{len(ledger_problems)} ledger problems")
+    if not r.ok or ledger_problems:
         raise typer.Exit(1)
 
 
 def split_groups(groups: str) -> tuple[str, ...]:
     """'staff, legal' as ('staff', 'legal'), as the read API reads its groups header."""
     return tuple(g.strip() for g in groups.split(",") if g.strip())
+
+
+def _person(by: str | None) -> str | None:
+    return by or os.environ.get("CITATA_PERSON") or None
+
+
+@app.command()
+def fetch(
+    url: str,
+    output: Annotated[
+        Path | None, typer.Option("--output", "-o", help="Where to write the file; default: its name, here.")
+    ] = None,
+    by: Annotated[str | None, typer.Option(help="Who fetches it; default: CITATA_PERSON, else the login.")] = None,
+) -> None:
+    """Download an original and record it in the ingestion ledger with where it came from (URL, redirects, time, the
+    server's headers, who). Prints its ledger record (id@v=N): load the text made from it with
+    `citata load ... --from id@v=N` (or --from FILE). Never overwrites a file."""
+    with _refusals(), connect() as conn, _ledger(required=True) as ledger:
+        assert ledger is not None
+        who = _person(by) or conn.info.user
+        ref, got = provenance.fetch(ledger, url, who)
+        out = output or Path(provenance.file_name(got))
+        if not provenance.save(got, out):
+            typer.echo(f"refused: {out} exists with other content (recorded as {ref})", err=True)
+            raise typer.Exit(2)
+    typer.echo(json.dumps({"ledger": str(ref), "file": str(out), "sha256": ref.sha256, "final_url": got.final_url}))
+
+
+@app.command()
+def trace(
+    ref: Annotated[str, typer.Argument(help="A version, KEY@YYYY-MM-DD, or a ledger record, id@v=N.")],
+    diff: Annotated[bool, typer.Option("--diff", help="Also print each hand edit as a diff.")] = False,
+) -> None:
+    """Where a text came from, as JSON: the steps that made it (download, conversion, hand edits, a script), each
+    with who, when, its tool and settings and its bytes' SHA-256, back to the URLs the originals were fetched from."""
+    with _refusals(), connect() as conn, _ledger(required=True) as ledger:
+        assert ledger is not None
+        head: dict = {}
+        if provenance.is_ref(ref):
+            lref = ref
+        else:
+            key, _, day = ref.rpartition("@")
+            try:
+                version_date = _date(day)
+            except ValueError:
+                typer.echo(
+                    f"refused: {ref} is neither a version (KEY@YYYY-MM-DD) nor a ledger record (id@v=N)", err=True
+                )
+                raise typer.Exit(2) from None
+            v = load._version(conn, key, version_date)
+            if v["ledger_ref"] is None:
+                typer.echo(f"refused: {ref} was loaded without a ledger record", err=True)
+                raise typer.Exit(2)
+            lref = v["ledger_ref"]
+            head = {"version": ref, "loaded_by": v["loaded_by"], "source_hash": v["source_hash"]}
+        t = provenance.trace(ledger, lref)
+        typer.echo(
+            json.dumps({**head, "origin": provenance.origin_summary(t), "trace": t}, ensure_ascii=False, indent=2)
+        )
+        if diff:
+            for d in provenance.edits(ledger, t):
+                typer.echo(d)
 
 
 @app.command()

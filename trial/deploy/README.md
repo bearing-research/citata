@@ -17,16 +17,19 @@ and a DNS A record for the host name you put in `TRIAL_DOMAIN` pointing at it. C
    docker compose run --rm loader citata-trial init
    ```
 4. Load the documents into citata, one of two ways:
-   - from the files (corpora, `citata convert`, `citata load`, `citata confirm`, synonyms, names), as in citata's
-     README: copy the text files to the VM and run the loads with
-     `docker compose run --rm -v $PWD/texts:/texts loader citata ...`;
+   - from the files (corpora, `citata fetch`, `citata convert`, `citata load`, `citata confirm`, synonyms, names), as
+     in citata's README: copy the text files to the VM and run the loads with
+     `docker compose run --rm -v $PWD/texts:/texts loader citata ...`. The loader records each load in the ingestion
+     ledger (`CITATA_LEDGER`, its files in the `ledger` volume, its records in the citata database's `ledger`
+     schema); `citata trace KEY@DATE` shows where a text came from;
    - or from a knowledge base already loaded and checked elsewhere (a developer's machine): a dump of its database
      and a tar of its object store (`pg_dump -Fc --no-owner`, `tar -C $CITATA_OBJECTS -cf objects.tar .`). Copy both
      to the VM and, instead of `citata init --pg-search` in step 3:
      ```
      docker compose exec -T db pg_restore -U citata -d citata --no-owner < citata.dump
      docker compose run --rm -v $PWD:/in loader tar --no-same-owner -C /objects -xf /in/objects.tar
-     docker compose run --rm loader citata verify
+     docker compose run --rm -v $PWD:/in loader tar --no-same-owner -C /ledger -xf /in/ledger.tar  # if it has a ledger
+     docker compose run --rm loader citata verify --ledger
      ```
      The tar is unpacked as the image's user, so the store stays writable for later loads. `pg_restore` reports
      that the schema `paradedb` exists already; that is expected. `citata verify` must say the
@@ -52,7 +55,8 @@ Health: the app's `/healthz` answers 200 when both databases answer and 503 othe
 10 MB.
 
 Backups: the `backup` service makes, every night (`BACKUP_AT`, default 03:00 in `TRIAL_TZ`), a dump of each
-database and a tar of citata's object store (the original files) in `trial/deploy/backups/`, and keeps the newest
+database, a tar of citata's object store (the original files) and a tar of the ingestion ledger's files in
+`trial/deploy/backups/`, and keeps the newest
 `BACKUP_KEEP` (default 14) of each; nothing is removed after a run that failed, and the log says `backup FAILED`.
 The judgements in `trial` are the only data that cannot be rebuilt. A backup on the VM's own disk is lost with the
 VM: copy the directory elsewhere (rsync or rclone from another machine, on a schedule). `docker compose run --rm
@@ -76,7 +80,8 @@ docker compose exec db createdb -U citata trial
 docker compose exec -T db pg_restore -U citata -d citata --no-owner --no-acl < backups/citata-<stamp>.dump
 docker compose exec -T db pg_restore -U citata -d trial --no-owner --no-acl < backups/trial-<stamp>.dump
 docker compose run --rm -v $PWD/backups:/backups loader tar --no-same-owner -C /objects -xf /backups/objects-<stamp>.tar
-docker compose run --rm loader citata verify
+docker compose run --rm -v $PWD/backups:/backups loader tar --no-same-owner -C /ledger -xf /backups/ledger-<stamp>.tar
+docker compose run --rm loader citata verify --ledger
 ```
 
 `pg_restore` of citata reports that the schema `paradedb` exists already; that is expected (the image makes it).

@@ -230,6 +230,9 @@ class Service:
             "source_url": v["source_url"],
             "source_hash": v["source_hash"],
             "source_type": v["source_type"],
+            # .get: views made before these columns (an upgraded database) do not carry them
+            "ledger_ref": v.get("ledger_ref"),
+            "loaded_by": v.get("loaded_by"),
         }
 
     def _matching(self, old: dict, new: dict) -> lineage.Matching:

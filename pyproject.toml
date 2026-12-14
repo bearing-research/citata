@@ -14,6 +14,7 @@ dependencies = [
     "psycopg[binary]>=3.2",
     "typer>=0.29",
     "uvicorn>=0.30",
+    "vestigo[postgres]",
 ]
 
 [dependency-groups]
@@ -47,6 +48,9 @@ convert = [
 [tool.uv.workspace]
 # trial/: a web app for testers to try a knowledge base, with a model (development and testing only).
 members = ["trial"]
+
+[tool.uv.sources]
+vestigo = { git = "https://github.com/bearing-research/vestigo", branch = "main" }  # main, not a release (owner, 14 December 2026)
 
 [tool.ruff]
 line-length = 120

@@ -97,6 +97,17 @@ SELECT pg_temp.must_fail('changing a confirmed version''s effective date',
     $$UPDATE kb.version SET effective_from = DATE '2020-04-01' WHERE version_date = DATE '2020-01-01'$$);
 SELECT pg_temp.must_fail('changing a version''s source hash',
     $$UPDATE kb.version SET source_hash = repeat('b', 64) WHERE version_date = DATE '2020-01-01'$$);
+-- The ledger record may be filled once where it was missing, never changed; who loaded it never changes.
+UPDATE kb.version SET ledger_ref = 'text.abc@v=1' WHERE version_date = DATE '2020-01-01';
+SELECT pg_temp.must_refuse('changing a version''s ledger record',
+    $$UPDATE kb.version SET ledger_ref = 'text.abc@v=2' WHERE version_date = DATE '2020-01-01'$$);
+SELECT pg_temp.must_refuse('removing a version''s ledger record',
+    $$UPDATE kb.version SET ledger_ref = NULL WHERE version_date = DATE '2020-01-01'$$);
+SELECT pg_temp.must_refuse('changing who loaded a version',
+    $$UPDATE kb.version SET loaded_by = 'someone else' WHERE version_date = DATE '2020-01-01'$$);
+SELECT pg_temp.must_fail('a ledger record that is not id@v=N',
+    $$INSERT INTO kb.version (work_id, title, version_date, source_hash, source_type, retrieved_at, ledger_ref)
+      SELECT work_id, 't', DATE '1999-01-01', repeat('a', 64), 'text/plain', now(), 'a/b@v=1' FROM kb.work LIMIT 1$$);
 SELECT pg_temp.must_fail('changing a version''s source media type',
     $$UPDATE kb.version SET source_type = 'text/markdown' WHERE version_date = DATE '2020-01-01'$$);
 SELECT pg_temp.must_fail('unconfirming a version',

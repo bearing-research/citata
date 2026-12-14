@@ -127,6 +127,12 @@ class VersionInfo(BaseModel):
     source_url: str | None
     source_hash: str = Field(description="SHA-256 of the original file; GET /api/source returns the file")
     source_type: str = Field(description="Media type of the original file")
+    ledger_ref: str | None = Field(
+        None,
+        description="The loaded text's record in the ingestion ledger (id@v=N): where it was fetched, how it was "
+        "converted and corrected, by whom (`citata trace`); null if loaded without one",
+    )
+    loaded_by: str | None = Field(None, description="Who loaded this version")
     provisions: int | None = None
     changes_from_previous: Changes | None = None
 

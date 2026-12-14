@@ -65,6 +65,10 @@ CREATE TABLE kb.version (
     source_hash         text NOT NULL CHECK (source_hash ~ '^[0-9a-f]{64}$'),   -- SHA-256 of the file as fetched
     source_type         text NOT NULL CHECK (source_type ~ '^[a-z]+/[a-z0-9.+-]+$'),  -- media type of that file
     retrieved_at        timestamptz NOT NULL,
+    -- The ingestion ledger's record of the text loaded (vestigo, `id@v=N`): where it was fetched, how it was
+    -- converted and corrected. Null for a version loaded without one; may be filled once, never changed.
+    ledger_ref          text CHECK (ledger_ref ~ '^[A-Za-z0-9._-]+@v=[1-9][0-9]*$'),
+    loaded_by           text NOT NULL DEFAULT current_user,   -- who loaded it (the person named, else the login)
     confirmed_by        text,
     confirmed_at        timestamptz,                    -- when this deployment's knowledge base took it as fact
     created_at          timestamptz NOT NULL DEFAULT now(),
@@ -275,10 +279,12 @@ DECLARE
     dated boolean;
 BEGIN
     -- Identity and source never change.
-    IF (NEW.work_id, NEW.version_date, NEW.source_hash, NEW.source_type, NEW.retrieved_at, NEW.created_at)
+    IF (NEW.work_id, NEW.version_date, NEW.source_hash, NEW.source_type, NEW.retrieved_at, NEW.loaded_by,
+        NEW.created_at)
        IS DISTINCT FROM (OLD.work_id, OLD.version_date, OLD.source_hash, OLD.source_type, OLD.retrieved_at,
-                         OLD.created_at)
-       OR NEW.source_url IS DISTINCT FROM OLD.source_url THEN
+                         OLD.loaded_by, OLD.created_at)
+       OR NEW.source_url IS DISTINCT FROM OLD.source_url
+       OR (OLD.ledger_ref IS NOT NULL AND NEW.ledger_ref IS DISTINCT FROM OLD.ledger_ref) THEN
         RAISE EXCEPTION 'citata: the identity and source of version % cannot change', OLD.version_id
             USING ERRCODE = 'restrict_violation';
     END IF;

@@ -67,6 +67,22 @@ CITATA_DEV_PERSON=dev CITATA_BROWSE_GROUP=all uv run citata serve   # then http:
 
 Each loaded file is kept as it was, by SHA-256, in an object store (a directory, `CITATA_OBJECTS`, one per database). `GET /api/source?ref=DAM@2024-12-01` returns it, and `uv run citata verify` checks every stored file against its hash and against the database (`--remove-orphans` deletes files no version names, once they are an hour old).
 
+### Where a text came from: the ingestion ledger
+
+With `CITATA_LEDGER` set to a directory, every load is recorded first in an ingestion ledger ([vestigo](https://github.com/bearing-research/vestigo), from its main branch, so install citata from the lock (`uv sync`, or `uv export` then `pip install -r`): a wheel alone would take vestigo's last release; its records in the same database, schema `ledger`, made by `citata init`), and each version names its record (`ledger_ref`):
+
+```
+export CITATA_LEDGER=ledger CITATA_PERSON=alice
+uv run citata init                                                 # also the ledger's schema and its guards
+uv run citata fetch https://example.org/law.html                   # writes law.html; prints its record, fetch.…@v=1
+uv run citata convert law.html                                     # writes law.txt; correct it by hand if needed
+uv run citata load law.txt --from fetch.…@v=1 --note "typo in art. 3" --corpus law --work X --title … --version-date …
+uv run citata trace X@2024-12-01 --diff                            # URL, conversion, hand edit (as a diff), who, when
+uv run citata verify --ledger                                      # each version's record: present, same bytes, pinned
+```
+
+The load converts the original again and records the result; where the text loaded differs from it, the difference is recorded as a hand edit by the person loading, with the note. A text built by a script names it (`--built-with SCRIPT --from INPUT ...`). `--from` also takes a file: one with the bytes of a recorded fetch is that fetch, any other is recorded as supplied by the person. The ledger's versions cannot be rewritten, and a loaded one cannot be deleted, even by plain SQL (vestigo's guards).
+
 ## Develop
 
 ```

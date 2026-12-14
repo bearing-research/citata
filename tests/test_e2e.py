@@ -157,7 +157,17 @@ def test_installed_wheel_creates_the_schema(make_db, tmp_path):
     venv = tmp_path / "venv"
     subprocess.run(["uv", "venv", "-q", "--python", sys.executable, str(venv)], check=True, timeout=120)
     py = venv / "bin" / "python"
-    subprocess.run(["uv", "pip", "install", "-q", "--python", str(py), str(wheel)], check=True, timeout=300)
+    # The locked dependencies first: vestigo comes from its main branch (uv.lock), which a wheel's metadata cannot name.
+    locked = tmp_path / "locked.txt"
+    subprocess.run(
+        ["uv", "export", "-q", "--frozen", "--no-hashes", "--no-dev", "--no-emit-project", "-o", str(locked)],
+        cwd=root,
+        check=True,
+        timeout=120,
+    )
+    subprocess.run(
+        ["uv", "pip", "install", "-q", "--python", str(py), "-r", str(locked), str(wheel)], check=True, timeout=300
+    )
     dsn = make_db()
     env = {**os.environ, "CITATA_DSN": dsn}
     r = subprocess.run([str(venv / "bin" / "citata"), "init"], env=env, capture_output=True, text=True, timeout=60)

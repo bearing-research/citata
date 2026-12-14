@@ -397,6 +397,7 @@ dependencies = [
     { name = "psycopg", extra = ["binary"] },
     { name = "typer" },
     { name = "uvicorn" },
+    { name = "vestigo", extra = ["postgres"] },
 ]
 
 [package.optional-dependencies]
@@ -432,6 +433,7 @@ requires-dist = [
     { name = "python-docx", marker = "extra == 'convert'", specifier = ">=1.2.0" },
     { name = "typer", specifier = ">=0.29" },
     { name = "uvicorn", specifier = ">=0.30" },
+    { name = "vestigo", extras = ["postgres"], git = "https://github.com/bearing-research/vestigo?branch=main" },
 ]
 provides-extras = ["convert"]
 
@@ -2466,6 +2468,17 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/b5/ed/e5edf642fd8ce51f4695d71ce6ac8a3396bf04ddc0c58fa1e88979096117/uvicorn-0.56.0.tar.gz", hash = "sha256:060a22a20146effda0dc29a84b500504a5645f357b796f2e53c075b39c3ca440", size = 116944, upload-time = "2026-12-07T13:56:52.882Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/89/03/e02c59c64b5e225d7a277e10586ac3e60ddb3c9ee839ce201313520d914a/uvicorn-0.56.0-py3-none-any.whl", hash = "sha256:978b4f27e7959078085df9213cc290aa1e3eb03de47dbee9dc3522dbd861827d", size = 88595, upload-time = "2026-12-07T13:56:51.747Z" },
+]
+
+[[package]]
+name = "vestigo"
+version = "0.10.0"
+source = { git = "https://github.com/bearing-research/vestigo?branch=main#89197333093385f23f48757579fb98429562d894" }
+
+[package.optional-dependencies]
+postgres = [
+    { name = "psycopg", extra = ["binary"] },
+    { name = "psycopg-pool" },
 ]
 
 [[package]]
