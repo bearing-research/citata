@@ -25,12 +25,14 @@ import hmac
 import html
 import logging
 import os
+import time
 from collections.abc import AsyncGenerator, Iterator, Mapping
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated, Any, Literal
 from urllib.parse import quote, urlencode
 
+import anyio
 import psycopg
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, JSONResponse, Response
@@ -340,6 +342,25 @@ def _mcp_security() -> TransportSecuritySettings:
     return TransportSecuritySettings(enable_dns_rebinding_protection=True, allowed_hosts=hosts, allowed_origins=origins)
 
 
+START_WAIT = 60.0  # seconds the server waits at start for the database to answer (it may start after the server)
+
+
+async def _schema_check(pool) -> None:
+    """Refuse to serve a database whose schema is not this code's (db.SchemaOutOfDate). Waits up to START_WAIT for
+    the database to answer first, as a server started with its database must."""
+    deadline = time.monotonic() + START_WAIT
+    while True:
+        try:
+            with pool.connection(timeout=5) as conn:
+                db.check_current(conn)
+            return
+        except (PoolTimeout, psycopg.OperationalError) as e:
+            if time.monotonic() > deadline:
+                raise
+            log.warning("waiting for the database: %s", type(e).__name__)
+            await anyio.sleep(2)
+
+
 def app() -> FastAPI:
     pool = db.pool()
     mcp = mcp_server.build_http(pool, session_from)
@@ -352,8 +373,7 @@ def app() -> FastAPI:
     async def lifespan(api: FastAPI) -> AsyncGenerator[None]:
         pool.open()
         try:
-            with pool.connection() as conn:
-                db.check_current(conn)  # refuse to serve a database whose schema is not this code's
+            await _schema_check(pool)
             async with mcp.session_manager.run():
                 yield
         finally:

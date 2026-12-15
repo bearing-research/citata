@@ -97,7 +97,7 @@ def applied(conn: psycopg.Connection[Any]) -> list[str] | None:
     of upgrades yet."""
     if conn.execute("SELECT to_regclass('kb.schema_upgrade') AS t").fetchone()["t"] is None:  # ty: ignore[not-subscriptable]
         return None
-    rows = conn.execute("SELECT name FROM kb.schema_upgrade ORDER BY applied_at, name").fetchall()
+    rows = conn.execute("SELECT name FROM kb.schema_upgrade ORDER BY seq").fetchall()
     return [r["name"] for r in rows]
 
 
@@ -109,6 +109,17 @@ def pending(conn: psycopg.Connection[Any], upgrades: tuple[str, ...] | None = No
     if done is None:
         if conn.execute("SELECT to_regclass('kb.version') AS t").fetchone()["t"] is None:  # ty: ignore[not-subscriptable]
             raise SchemaOutOfDate("the database has no kb schema: run citata init")
+        table, column = BASELINE_MARK
+        has = conn.execute(
+            """SELECT 1 FROM information_schema.columns
+                WHERE table_schema = 'kb' AND table_name = %s AND column_name = %s""",
+            (table, column),
+        ).fetchone()
+        if not has:
+            raise SchemaOutOfDate(
+                f"the database was made before kb.{table}.{column}, before upgrades began: rebuild it by loading "
+                "its files again"
+            )
         return [BASELINE, *upgrades]
     unknown = [n for n in done if n != BASELINE and n not in upgrades]
     if unknown:
@@ -131,21 +142,12 @@ def upgrade(
     A database made before the upgrades table gets it, and is recorded as at the baseline if it has the baseline's
     newest column; an older one is refused (rebuild it by loading its files again)."""
     upgrades = UPGRADES if upgrades is None else upgrades
+    if not conn.autocommit:
+        raise ValueError("upgrade needs an autocommit connection: each upgrade commits in its own transaction")
     conn.execute("SELECT pg_advisory_lock(%s)", (UPGRADE_LOCK,))
     try:
-        todo = pending(conn, upgrades)
+        todo = pending(conn, upgrades)  # refuses a database older than the baseline
         if BASELINE in todo:
-            table, column = BASELINE_MARK
-            has = conn.execute(
-                """SELECT 1 FROM information_schema.columns
-                    WHERE table_schema = 'kb' AND table_name = %s AND column_name = %s""",
-                (table, column),
-            ).fetchone()
-            if not has:
-                raise SchemaOutOfDate(
-                    f"the database was made before kb.{table}.{column}, before upgrades began: rebuild it by loading "
-                    "its files again"
-                )
             with conn.transaction():
                 conn.execute((schema_dir / "upgrades.sql").read_text())  # ty: ignore[no-matching-overload]
                 conn.execute("INSERT INTO kb.schema_upgrade (name) VALUES (%s)", (BASELINE,))
@@ -157,4 +159,7 @@ def upgrade(
                 conn.execute("INSERT INTO kb.schema_upgrade (name) VALUES (%s)", (name,))
         return todo
     finally:
-        conn.execute("SELECT pg_advisory_unlock(%s)", (UPGRADE_LOCK,))
+        try:
+            conn.execute("SELECT pg_advisory_unlock(%s)", (UPGRADE_LOCK,))
+        except psycopg.Error:
+            pass  # the connection broke (and with it the lock): the upgrade's own error is the one to see

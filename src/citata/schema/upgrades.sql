@@ -1,6 +1,7 @@
 -- Which schema upgrades a database has had (citata upgrade). Safe to run again: `citata upgrade` runs it first, so
 -- a database made before this table gets it. Insert-only, like the access log.
 CREATE TABLE IF NOT EXISTS kb.schema_upgrade (
+    seq         bigint GENERATED ALWAYS AS IDENTITY UNIQUE,  -- the order applied (one transaction shares now())
     name        text PRIMARY KEY,
     applied_at  timestamptz NOT NULL DEFAULT now(),
     applied_by  text NOT NULL DEFAULT current_user

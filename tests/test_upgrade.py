@@ -99,3 +99,23 @@ def test_cli(empty_db, conn, monkeypatch):
     r = runner.invoke(app, ["upgrade"])
     assert r.exit_code == 0 and "applied: baseline" in r.output
     assert runner.invoke(app, ["upgrade"]).output.strip() == "up to date"
+
+
+def test_older_than_the_baseline_is_named_at_once(conn, monkeypatch):
+    _before_upgrades(conn)
+    monkeypatch.setattr(db, "BASELINE_MARK", ("version", "a_column_from_the_future"))
+    with pytest.raises(SchemaOutOfDate, match="rebuild"):
+        check_current(conn)
+
+
+def test_the_record_keeps_the_order_applied(conn, schema_dir, monkeypatch):
+    names = ("zz_first", "aa_second")
+    for n in names:
+        (schema_dir / "upgrades" / f"{n}.sql").write_text("SELECT 1;")
+    upgrade(conn, schema_dir, names)
+    assert applied(conn) == ["baseline", *names]
+
+
+def test_upgrade_needs_autocommit(empty_db):
+    with db.connect(empty_db, autocommit=False) as c, pytest.raises(ValueError, match="autocommit"):
+        upgrade(c)
