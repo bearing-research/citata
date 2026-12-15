@@ -3,21 +3,21 @@ import datetime as dt
 import hashlib
 import json
 
+import psycopg
 import pytest
-from fastapi.testclient import TestClient
 
 from citata import load
 from citata.db import connect
 from citata.mcp_server import build
 from citata.service import Session
-from citata.web import app
 
 
 @pytest.fixture
-def client(kb, monkeypatch):
+def client(kb, monkeypatch, web_app):
     monkeypatch.setenv("CITATA_DSN", kb)
+    monkeypatch.setenv("CITATA_ALLOWED_HOSTS", "testserver")  # the test client's host name
     monkeypatch.delenv("CITATA_DEV_PERSON", raising=False)
-    return TestClient(app())
+    return web_app()
 
 
 H = {"X-Remote-User": "reader"}
@@ -162,10 +162,100 @@ def test_source_file_missing_from_the_store(client, store):
     assert r.status_code == 500 and "missing" in r.json()["detail"]
 
 
-def test_source_filename_with_a_slash(empty_db, conn, texts, monkeypatch):
+def test_source_filename_with_a_slash(empty_db, conn, texts, monkeypatch, web_app):
     monkeypatch.setenv("CITATA_DSN", empty_db)
     load.add_corpus(conn, "std", "Standards", "en", "pg:english", "headings", needs_confirmation=False)
     load.load_version(conn, "std", "GB/T1", "A standard", texts / "paper.md", dt.date(2025, 1, 1))
-    r = TestClient(app()).get("/api/source", params={"ref": "GB/T1"}, headers=H)
+    r = web_app().get("/api/source", params={"ref": "GB/T1"}, headers=H)
     assert r.status_code == 200
     assert r.headers["content-disposition"] == "inline; filename*=UTF-8''GB%2FT1%402025-01-01.md"
+
+
+# ----------------------------------------------------------------------------------------------- production serving
+
+MCP_HEADERS = {"Accept": "application/json, text/event-stream", "Content-Type": "application/json"}
+
+
+def _rpc(client, method: str, params: dict, headers: dict):
+    body = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
+    return client.post("/mcp", json=body, headers={**MCP_HEADERS, **headers})
+
+
+def _tool(client, name: str, args: dict, headers: dict) -> dict:
+    r = _rpc(client, "tools/call", {"name": name, "arguments": args}, headers)
+    assert r.status_code == 200, r.text
+    result = r.json()["result"]
+    if not result.get("isError"):
+        result["data"] = result.get("structuredContent") or json.loads(result["content"][0]["text"])
+    return result
+
+
+def test_healthz(client, kb, monkeypatch):
+    assert client.get("/healthz").json() == {"ok": True}  # no person needed
+    monkeypatch.setenv("CITATA_DSN", kb + "_missing")
+    assert client.get("/healthz").status_code == 503
+
+
+def test_mcp_over_http(client):
+    """Who asks comes from the proxy's headers; the date and session id from the harness's headers, not the tools."""
+    who = {**H, "X-Citata-As-Of": "2025-06-30", "X-Citata-Session": "http-sess"}
+    r = _rpc(client, "tools/list", {}, who)
+    tools = {t["name"]: t for t in r.json()["result"]["tools"]}
+    assert set(tools) == {"kb_search", "kb_expand", "kb_get", "kb_versions", "kb_related"}
+    assert "ctx" not in json.dumps(tools["kb_get"]["inputSchema"])
+    assert "restricted" not in json.dumps(tools)
+    res = _tool(client, "kb_get", {"ref": "DAM#第四条"}, who)
+    assert not res.get("isError") and res["data"]["citation"] == "DAM@2024-12-01#第四条"
+    later = _tool(client, "kb_get", {"ref": "DAM#第四条"}, {**who, "X-Citata-As-Of": "2026-08-01"})
+    assert later["data"]["citation"] == "DAM@2026-05-01#第四条"
+    # read rules hold per caller
+    assert _tool(client, "kb_get", {"ref": "SECRET#第一条"}, who)["isError"]
+    legal = _tool(client, "kb_get", {"ref": "SECRET#第一条"}, {**who, "X-Remote-Groups": "legal"})
+    assert not legal.get("isError")
+    with connect(client.app.state.pool.conninfo) as conn:
+        log = conn.execute("SELECT person FROM kb.access_log WHERE session_id = 'http-sess'").fetchall()
+    assert log and {r["person"] for r in log} == {"reader"}
+
+
+def test_mcp_over_http_refusals(client):
+    no_one = _tool(client, "kb_get", {"ref": "DAM#第四条"}, {})
+    assert no_one["isError"] and "not signed in" in no_one["content"][0]["text"]
+    bad_date = _tool(client, "kb_get", {"ref": "DAM#第四条"}, {**H, "X-Citata-As-Of": "June"})
+    assert bad_date["isError"] and "X-Citata-As-Of" in bad_date["content"][0]["text"]
+    # another host name than the allowed ones (DNS rebinding)
+    r = _rpc(client, "tools/list", {}, {**H, "Host": "evil.example"})
+    assert r.status_code in (400, 421)
+
+
+def test_allowed_hosts(kb, monkeypatch, web_app):
+    monkeypatch.setenv("CITATA_DSN", kb)
+    monkeypatch.setenv("CITATA_ALLOWED_HOSTS", "kb.example.org")
+    c = web_app()
+    assert _rpc(c, "tools/list", {}, {**H, "Host": "kb.example.org"}).status_code == 200
+    assert _rpc(c, "tools/list", {}, {**H, "Host": "kb.example.org:443"}).status_code == 200
+    assert _rpc(c, "tools/list", {}, {**H, "Host": "localhost"}).status_code != 200
+
+
+def test_proxy_secret(kb, monkeypatch, web_app):
+    monkeypatch.setenv("CITATA_DSN", kb)
+    monkeypatch.setenv("CITATA_ALLOWED_HOSTS", "testserver")
+    monkeypatch.setenv("CITATA_PROXY_SECRET", "s3cret")
+    c = web_app()
+    assert c.get("/api/corpora", headers=H).status_code == 401
+    assert c.get("/api/corpora", headers={**H, "X-Citata-Proxy-Secret": "wrong"}).status_code == 401
+    assert c.get("/api/corpora", headers={**H, "X-Citata-Proxy-Secret": "s3cret"}).status_code == 200
+    assert _rpc(c, "tools/list", {}, H).status_code == 401
+    assert _rpc(c, "tools/list", {}, {**H, "X-Citata-Proxy-Secret": "s3cret"}).status_code == 200
+    assert c.get("/healthz").status_code == 200
+
+
+def test_statement_timeout(kb, monkeypatch):
+    from citata.db import pool
+
+    monkeypatch.setenv("CITATA_STATEMENT_TIMEOUT", "100ms")
+    with pool(kb, 1) as p, p.connection() as conn:
+        with pytest.raises(psycopg.errors.QueryCanceled):
+            conn.execute("SELECT pg_sleep(1)")
+    monkeypatch.setenv("CITATA_STATEMENT_TIMEOUT", "1s; DROP TABLE x")
+    with pytest.raises(ValueError, match="CITATA_STATEMENT_TIMEOUT"):
+        pool(kb, 1)

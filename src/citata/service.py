@@ -63,6 +63,10 @@ class NotFound(Exception):
     pass
 
 
+class NotSignedIn(Exception):
+    """A request over HTTP that the signing-in proxy did not name a person for."""
+
+
 class InvalidArgument(ValueError):
     """A tool was called with arguments it cannot take (no seeds, too many)."""
 

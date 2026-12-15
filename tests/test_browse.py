@@ -2,23 +2,21 @@ import datetime as dt
 import re
 
 import pytest
-from fastapi.testclient import TestClient
 
 from citata import browse, load
 from citata.db import connect
-from citata.web import app
 
 H = {"X-Remote-User": "librarian", "X-Remote-Groups": "kb_admin"}
 AS_OF = {"as_of": "2026-08-01"}
 
 
 @pytest.fixture
-def browser(kb, monkeypatch):
+def browser(kb, monkeypatch, web_app):
     """The web app on the shared knowledge base, browsing open to the group kb_admin."""
     monkeypatch.setenv("CITATA_DSN", kb)
     monkeypatch.setenv("CITATA_BROWSE_GROUP", "kb_admin")
     monkeypatch.delenv("CITATA_DEV_PERSON", raising=False)
-    return TestClient(app())
+    return web_app()
 
 
 def _id(page: str, path: str) -> int:
@@ -28,10 +26,10 @@ def _id(page: str, path: str) -> int:
     return int(m.group(1))
 
 
-def test_off_unless_a_group_is_named(kb, monkeypatch):
+def test_off_unless_a_group_is_named(kb, monkeypatch, web_app):
     monkeypatch.setenv("CITATA_DSN", kb)
     monkeypatch.delenv("CITATA_BROWSE_GROUP", raising=False)
-    c = TestClient(app())
+    c = web_app()
     assert c.get("/browse", headers=H).status_code == 404
     monkeypatch.setenv("CITATA_BROWSE_GROUP", "all")
     assert c.get("/browse", headers={"X-Remote-User": "anyone"}).status_code == 200
@@ -131,13 +129,13 @@ def test_pages_escape_the_query(browser):
     assert "<script>x" not in page
 
 
-def test_drafts_are_shown(empty_db, law_conn, load_dam, monkeypatch):
+def test_drafts_are_shown(empty_db, law_conn, load_dam, monkeypatch, web_app):
     load_dam(law_conn, "law_v1.txt", dt.date(2024, 12, 1), effective_from=dt.date(2025, 1, 1))
     load.confirm(law_conn, "DAM", dt.date(2024, 12, 1), "librarian")
     load_dam(law_conn, "law_v2.txt", dt.date(2026, 5, 1))  # loaded, not confirmed
     monkeypatch.setenv("CITATA_DSN", empty_db)
     monkeypatch.setenv("CITATA_BROWSE_GROUP", "all")
-    c = TestClient(app())
+    c = web_app()
     h = {"X-Remote-User": "librarian"}
     page = c.get("/browse/work", params={"key": "DAM"}, headers=h).text
     assert 'class="tag draft"' in page
@@ -152,7 +150,7 @@ def test_drafts_are_shown(empty_db, law_conn, load_dam, monkeypatch):
     assert "2026-05-01" not in str(c.get("/api/versions", params={"work": "DAM"}, headers=h).json())
 
 
-def test_a_renamed_version_is_shown_under_its_own_title(empty_db, law_conn, texts, monkeypatch):
+def test_a_renamed_version_is_shown_under_its_own_title(empty_db, law_conn, texts, monkeypatch, web_app):
     for title, file, day in (
         ("示例暂行办法", "law_v1.txt", dt.date(2024, 12, 1)),
         ("示例办法", "law_v2.txt", dt.date(2026, 5, 1)),
@@ -161,7 +159,7 @@ def test_a_renamed_version_is_shown_under_its_own_title(empty_db, law_conn, text
     load.confirm(law_conn, "REN", dt.date(2024, 12, 1), "librarian")  # the later one stays a draft
     monkeypatch.setenv("CITATA_DSN", empty_db)
     monkeypatch.setenv("CITATA_BROWSE_GROUP", "all")
-    c = TestClient(app())
+    c = web_app()
 
     def page(path: str, **params) -> str:
         r = c.get(path, params=params, headers={"X-Remote-User": "librarian"})
@@ -174,21 +172,21 @@ def test_a_renamed_version_is_shown_under_its_own_title(empty_db, law_conn, text
     assert "<td>示例暂行办法</td>" in page("/browse/corpus", key="law")
 
 
-def test_a_provision_not_in_the_index(empty_db, law_conn, load_dam, monkeypatch):
+def test_a_provision_not_in_the_index(empty_db, law_conn, load_dam, monkeypatch, web_app):
     load_dam(law_conn, "law_v1.txt", dt.date(2024, 12, 1), effective_from=dt.date(2025, 1, 1))
     load.confirm(law_conn, "DAM", dt.date(2024, 12, 1), "librarian")
     pid = law_conn.execute("SELECT provision_id FROM kb.provision WHERE path = '第四条'").fetchone()["provision_id"]
     law_conn.execute("DELETE FROM kb.search_doc WHERE provision_id = %s", (pid,))  # derived data: a reindex is due
     monkeypatch.setenv("CITATA_DSN", empty_db)
     monkeypatch.setenv("CITATA_BROWSE_GROUP", "all")
-    c, h = TestClient(app()), {"X-Remote-User": "librarian"}
+    c, h = web_app(), {"X-Remote-User": "librarian"}
     page = c.get("/browse/search", params={"q": "移交", "pid": pid, "as_of": "2025-06-30"}, headers=h).text
     assert "is not in the search index" in page and "does not match" not in page
     assert "Not indexed" in c.get("/browse/provision", params={"id": pid}, headers=h).text
     assert '<td class="no">' in c.get("/browse", headers=h).text  # indexed differs from stored
 
 
-def test_a_tokenizer_this_database_cannot_search(empty_db, law_conn, load_dam, monkeypatch):
+def test_a_tokenizer_this_database_cannot_search(empty_db, law_conn, load_dam, monkeypatch, web_app):
     """The corpus's tokenizer was changed by hand to one with no index here: the pages say so."""
     url = "javascript:alert(1)"
     load_dam(law_conn, "law_v1.txt", dt.date(2024, 12, 1), effective_from=dt.date(2025, 1, 1), source_url=url)
@@ -197,7 +195,7 @@ def test_a_tokenizer_this_database_cannot_search(empty_db, law_conn, load_dam, m
     pid = law_conn.execute("SELECT provision_id FROM kb.provision WHERE path = '第四条'").fetchone()["provision_id"]
     monkeypatch.setenv("CITATA_DSN", empty_db)
     monkeypatch.setenv("CITATA_BROWSE_GROUP", "all")
-    c, h = TestClient(app()), {"X-Remote-User": "librarian"}
+    c, h = web_app(), {"X-Remote-User": "librarian"}
     said = "no index for the tokenizer"
     for path, params in (
         ("/browse/provision", {"id": pid}),
@@ -231,7 +229,7 @@ def test_browsing_is_logged(browser, kb):
     assert row["action"] == "browse" and row["detail"] == {"page": "work", "work": "DAM"}
 
 
-def test_source_out_of_step_with_the_profile(empty_db, law_conn, load_dam, store, monkeypatch):
+def test_source_out_of_step_with_the_profile(empty_db, law_conn, load_dam, store, monkeypatch, web_app):
     load_dam(law_conn, "law_v1.txt", dt.date(2024, 12, 1), effective_from=dt.date(2025, 1, 1))
     monkeypatch.setenv("CITATA_DSN", empty_db)
     monkeypatch.setenv("CITATA_BROWSE_GROUP", "all")
@@ -239,9 +237,7 @@ def test_source_out_of_step_with_the_profile(empty_db, law_conn, load_dam, store
         if f.is_file():
             f.chmod(0o600)
             f.unlink()
-    page = TestClient(app()).get(
-        "/browse/version", params={"key": "DAM", "date": "2024-12-01"}, headers={"X-Remote-User": "x"}
-    )
+    page = web_app().get("/browse/version", params={"key": "DAM", "date": "2024-12-01"}, headers={"X-Remote-User": "x"})
     assert page.status_code == 200 and "Source file:" in page.text
 
 

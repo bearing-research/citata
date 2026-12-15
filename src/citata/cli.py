@@ -491,13 +491,12 @@ def mcp(
 def serve(
     host: Annotated[str, typer.Option()] = "127.0.0.1",
     port: Annotated[int, typer.Option()] = 8000,
+    workers: Annotated[int, typer.Option(min=1, help="Processes; each has its own pool of CITATA_DB_POOL.")] = 1,
 ) -> None:
-    """Run the read API and search page."""
+    """Run the read API, the search page and the MCP endpoint (/mcp) for agents on other machines."""
     import uvicorn
 
-    from citata.web import app as web_app
-
-    uvicorn.run(web_app(), host=host, port=port)
+    uvicorn.run("citata.web:app", factory=True, host=host, port=port, workers=workers, timeout_graceful_shutdown=30)
 
 
 def main() -> None:
