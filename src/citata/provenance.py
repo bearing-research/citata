@@ -16,10 +16,10 @@ and the step that made each one from the others.
 Each step is a ledger version: its executor and parameters, its inputs (the versions it was made from), who
 (`principal`) and when, and the SHA-256 of its bytes. Equal bytes are stored once. The ledger is written first, then
 the load: `kb.version.ledger_ref` names the loaded text's ledger version, whose SHA-256 must equal the version's
-`source_hash`; once the load commits, the ledger version is pinned, which keeps it and everything it was made from
-against the ledger's garbage collection. A ledger entry without a load is harmless (work that was done and not
-loaded); a load is never without its entry. If the pin is lost (the process stopped between commit and pin),
-`citata verify --ledger` pins it.
+`source_hash`; once the load commits, the ledger version and every step it was made from are pinned, which keeps
+each from garbage collection and from deletion. A ledger entry without a load is harmless (work that was done and not
+loaded); a load is never without its entry. If a pin is lost (the process stopped between commit and pin),
+`citata verify --ledger --repin` makes it.
 
 The ledger's metadata lives in the knowledge base's own database, in a schema of its own (`CITATA_LEDGER_SCHEMA`,
 default `ledger`), and its bytes in a directory (`CITATA_LEDGER`). On PostgreSQL `citata init` installs vestigo's
@@ -387,11 +387,53 @@ def record_origin(store: ArtifactStore, origin: Origin | None, loaded: bytes, na
     return Recorded(start, warnings, url, at)
 
 
-def pin(store: ArtifactStore, ref: Ref | str, holder: str, by: str | None) -> None:
-    """Hold a loaded text, and everything it was made from, against the ledger's garbage collection."""
-    v = _get(store, ref)
-    if not any(r["holder"] == holder for r in store.retention_roots(v.id, v.version, kind=PIN_KIND)):
-        store.retain(v.id, v.version, kind=PIN_KIND, holder=holder, created_by=by)
+def _walk(store: ArtifactStore, ref: Ref | str) -> tuple[list[ArtifactVersion], list[str]]:
+    """A ledger version and every version it was made from that resolves, each once, the version itself first; and
+    the steps that do not resolve (deleted), each as the error naming it. The walk goes on past a missing step."""
+    out: dict[tuple[str, int], ArtifactVersion] = {}
+    missing: list[str] = []
+    todo: list[Ref | str] = [ref]
+    while todo:
+        try:
+            v = _get(store, todo.pop())
+        except LedgerError as e:
+            if str(e) not in missing:
+                missing.append(str(e))
+            continue
+        if (v.id, v.version) not in out:
+            out[(v.id, v.version)] = v
+            todo.extend(_inputs(v))
+    return list(out.values()), missing
+
+
+def chain(store: ArtifactStore, ref: Ref | str) -> list[ArtifactVersion]:
+    """A ledger version and every version it was made from, each once, the version itself first. A step that is
+    missing (deleted) raises LedgerError naming it."""
+    steps, missing = _walk(store, ref)
+    if missing:
+        raise LedgerError("; ".join(missing))
+    return steps
+
+
+def _pinned(store: ArtifactStore, v: ArtifactVersion, holder: str) -> bool:
+    return any(r["holder"] == holder for r in store.retention_roots(v.id, v.version, kind=PIN_KIND))
+
+
+def pin(store: ArtifactStore, ref: Ref | str, holder: str, by: str | None) -> list[ArtifactVersion]:
+    """Pin a loaded text and every step it was made from, each under `holder`. A pin on the text alone would keep
+    its inputs from garbage collection, but not from an explicit delete (vestigo lets an explicit delete take a
+    version that a kept one descends from); a pin on each step keeps each one, by the store and by its guards.
+    Returns the versions newly pinned. A step that is missing does not stop the others being pinned; it raises
+    LedgerError naming it once they are."""
+    steps, missing = _walk(store, ref)
+    made = []
+    for v in steps:
+        if not _pinned(store, v, holder):
+            store.retain(v.id, v.version, kind=PIN_KIND, holder=holder, created_by=by)
+            made.append(v)
+    if missing:
+        raise LedgerError("; ".join(missing))
+    return made
 
 
 def holder(cite_key: str, version_date: dt.date) -> str:
@@ -474,8 +516,9 @@ def edits(store: ArtifactStore, t: dict[str, Any]) -> list[str]:
 def check_loaded(
     conn: psycopg.Connection[Any], store: ArtifactStore, repin: bool = False
 ) -> tuple[list[str], list[str]]:
-    """Each version's ledger record: it resolves, its bytes are there and hash to the version's source_hash, and it
-    is pinned (with `repin`, a missing pin is made). Returns the problems found, and the versions pinned again."""
+    """Each version's ledger record and every step it was made from: each resolves, its bytes are there and match
+    their recorded SHA-256, the text's hash to the version's source_hash, and each is pinned (with `repin`, a missing
+    pin is made). Returns the problems found, and the steps pinned again."""
     problems: list[str] = []
     repinned: list[str] = []
     rows = conn.execute(
@@ -485,22 +528,29 @@ def check_loaded(
     ).fetchall()
     for r in rows:
         name = f"{r['cite_key']}@{r['version_date']}"
-        try:
-            v = _get(store, r["ledger_ref"])
-            data = read(store, r["ledger_ref"])
-        except LedgerError as e:
-            problems.append(f"{name}: {e}")
-            continue
-        except OSError as e:  # the blob store itself: missing directory, no permission
-            problems.append(f"{name}: {r['ledger_ref']}: {e}")
-            continue
-        if sha256(data) != r["source_hash"]:
-            problems.append(f"{name}: {r['ledger_ref']} holds other bytes than the version loaded")
+        # A missing or damaged step is reported, and the others are still checked and pinned: one broken input must
+        # not leave the rest of the chain, the loaded text included, open to deletion.
+        steps, missing = _walk(store, r["ledger_ref"])
+        problems.extend(f"{name}: {m}" for m in missing)
+        for v in steps:
+            ref = f"{v.id}@v={v.version}"
+            try:
+                data = read(store, ref)
+            except LedgerError as e:
+                problems.append(f"{name}: {e}")
+                continue
+            except OSError as e:  # the blob store itself: missing directory, no permission
+                problems.append(f"{name}: {ref}: {e}")
+                continue
+            if ref == r["ledger_ref"] and sha256(data) != r["source_hash"]:
+                problems.append(f"{name}: {r['ledger_ref']} holds other bytes than the version loaded")
         h = holder(r["cite_key"], r["version_date"])
-        if not any(x["holder"] == h for x in store.retention_roots(v.id, v.version, kind=PIN_KIND)):
+        for v in steps:
+            if _pinned(store, v, h):
+                continue
             if repin:
                 store.retain(v.id, v.version, kind=PIN_KIND, holder=h, created_by=r["loaded_by"])
-                repinned.append(f"{name}: {r['ledger_ref']}")
+                repinned.append(f"{name}: {v.id}@v={v.version}")
             else:
-                problems.append(f"{name}: {r['ledger_ref']} is not pinned (`citata verify --ledger --repin`)")
+                problems.append(f"{name}: {v.id}@v={v.version} is not pinned (`citata verify --ledger --repin`)")
     return problems, repinned
