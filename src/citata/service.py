@@ -77,6 +77,7 @@ class Session:
     as_of: dt.date = field(default_factory=dt.date.today)
     groups: tuple[str, ...] = ()
     session_id: str | None = None
+    client: str | None = None  # the agent's OAuth client, where a token signed the person in (oidc)
 
 
 def _citation(row: dict) -> str:
@@ -111,7 +112,12 @@ class Service:
     def log(self, action: str, detail: dict) -> None:
         self.conn.execute(
             "INSERT INTO kb.access_log (person, session_id, action, detail) VALUES (%s, %s, %s, %s)",
-            (self.s.person, self.s.session_id, action, Jsonb(detail)),
+            (
+                self.s.person,
+                self.s.session_id,
+                action,
+                Jsonb({**detail, "client": self.s.client} if self.s.client else detail),
+            ),
         )
 
     def corpora(self) -> list[dict]:

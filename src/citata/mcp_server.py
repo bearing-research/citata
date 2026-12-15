@@ -16,15 +16,18 @@ still sees only the corpora the caller's groups may read. Each call borrows a co
 
 from __future__ import annotations
 
-from collections.abc import Callable, Generator, Mapping
+from collections.abc import Callable, Generator
 from contextlib import AbstractContextManager, contextmanager
 from typing import Literal
 
 import psycopg
+from mcp.server.auth.middleware.auth_context import get_access_token
+from mcp.server.auth.settings import AuthSettings
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from psycopg_pool import ConnectionPool, PoolTimeout
 
+from citata import oidc
 from citata.db import connect
 from citata.service import InvalidArgument, NotFound, NotSignedIn, Service, Session
 
@@ -64,15 +67,42 @@ def build(session: Session, conn) -> MCPServer:
     return server
 
 
-def build_http(pool: ConnectionPool, session_from: Callable[[Mapping[str, str]], Session]) -> MCPServer:
-    """The HTTP server: each call takes its Session from the request's headers (`session_from`, which raises
-    NotSignedIn without a person) and a connection from `pool`."""
+def build_http(
+    pool: ConnectionPool,
+    session_from: Callable[..., Session],
+    sign_in: oidc.Settings | None = None,
+) -> MCPServer:
+    """The HTTP server: each call takes its Session from the request (`session_from(headers, claims=...)`, which
+    raises NotSignedIn without a person) and a connection from `pool`. With `sign_in`, a bearer token signs the
+    person in (citata.oidc) and the server publishes its protected resource metadata; without, the proxy's headers
+    name the person."""
     listing = "those your groups allow (the read API's /api/corpora lists them)"
-    server = MCPServer("citata", instructions=_instructions("the date your session was given", listing))
+    auth = verifier = None
+    if sign_in is not None:
+        auth = AuthSettings(
+            issuer_url=sign_in.issuer,
+            resource_server_url=sign_in.resource,
+            required_scopes=[sign_in.scope] if sign_in.scope else None,
+            validate_token_resource=False,  # the verifier checks the audience itself
+        )
+        verifier = oidc.Verifier(sign_in)
+    server = MCPServer(
+        "citata",
+        instructions=_instructions("the date your session was given", listing),
+        auth=auth,
+        token_verifier=verifier,
+    )
 
     @contextmanager
     def use(ctx: Context | None) -> Generator[Service]:
-        session = session_from((ctx.headers if ctx is not None else None) or {})
+        headers = (ctx.headers if ctx is not None else None) or {}
+        if sign_in is not None:
+            token = get_access_token()
+            if token is None or not token.claims:
+                raise NotSignedIn("not signed in")
+            session = session_from(headers, claims=token.claims, sign_in=sign_in)
+        else:
+            session = session_from(headers)
         with pool.connection() as conn:
             yield Service(conn, session)
 

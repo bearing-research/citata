@@ -42,7 +42,7 @@ from psycopg_pool import PoolTimeout
 from starlette.routing import Route
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from citata import browse, db, mcp_server, objstore, schemas
+from citata import browse, db, mcp_server, objstore, oidc, schemas
 from citata.mcp_server import BUSY
 from citata.service import InvalidArgument, NotFound, NotSignedIn, Service, Session
 
@@ -95,11 +95,24 @@ LABELS = {
 }
 
 
-def session_from(headers: Mapping[str, str], as_of: dt.date | None = None) -> Session:
-    """Who is asking, from the signing-in proxy's headers (or CITATA_DEV_PERSON in development). The date is
-    `as_of` if given, else the `X-Citata-As-Of` header (an MCP client sets it for its whole session), else today."""
+def session_from(
+    headers: Mapping[str, str],
+    as_of: dt.date | None = None,
+    claims: dict[str, Any] | None = None,
+    sign_in: oidc.Settings | None = None,
+) -> Session:
+    """Who is asking: from a verified token's claims where `/mcp` signs agents in itself (citata.oidc), else from the
+    signing-in proxy's headers (or CITATA_DEV_PERSON in development). The date is `as_of` if given, else the
+    `X-Citata-As-Of` header (an MCP client sets it for its whole session), else today."""
     h = {k.lower(): v for k, v in headers.items()}
-    if h.get("x-remote-user"):
+    client = None
+    if claims is not None and sign_in is not None:
+        person = oidc.person(sign_in, claims)
+        if person is None:
+            raise NotSignedIn("the token names no person")
+        groups: str | tuple[str, ...] = oidc.groups(sign_in, claims)
+        client = oidc.client(claims)
+    elif h.get("x-remote-user"):
         person, groups = h["x-remote-user"], h.get("x-remote-groups", "")
     elif os.environ.get("CITATA_DEV_PERSON"):
         person, groups = os.environ["CITATA_DEV_PERSON"], os.environ.get("CITATA_DEV_GROUPS", "")
@@ -110,11 +123,14 @@ def session_from(headers: Mapping[str, str], as_of: dt.date | None = None) -> Se
             as_of = dt.date.fromisoformat(h["x-citata-as-of"].strip())
         except ValueError:
             raise InvalidArgument(f"X-Citata-As-Of is not a date (YYYY-MM-DD): {h['x-citata-as-of']!r}") from None
+    if isinstance(groups, str):
+        groups = tuple(g.strip() for g in groups.split(",") if g.strip())
     return Session(
         person=person,
         as_of=as_of or dt.date.today(),
         session_id=h.get("x-citata-session"),
-        groups=tuple(g.strip() for g in groups.split(",") if g.strip()),
+        groups=groups,
+        client=client,
     )
 
 
@@ -363,7 +379,8 @@ async def _schema_check(pool) -> None:
 
 def app() -> FastAPI:
     pool = db.pool()
-    mcp = mcp_server.build_http(pool, session_from)
+    sign_in = oidc.settings()
+    mcp = mcp_server.build_http(pool, session_from, sign_in)
     # stateless: each MCP request stands alone, so any worker can answer it and a restart loses no session
     mcp_app = mcp.streamable_http_app(
         streamable_http_path="/mcp", stateless_http=True, json_response=True, transport_security=_mcp_security()
@@ -390,8 +407,21 @@ def app() -> FastAPI:
     api.state.pool = pool
     if secret := os.environ.get("CITATA_PROXY_SECRET", ""):
         api.add_middleware(ProxySecret, secret=secret)
-    # /mcp itself, not a mount (which would redirect /mcp to /mcp/)
-    api.router.routes.extend(Route(r.path, SignedIn(r.endpoint)) if isinstance(r, Route) else r for r in mcp_app.routes)
+    # /mcp itself, not a mount (which would redirect /mcp to /mcp/), and with token sign-in its protected resource
+    # metadata; without, /mcp answers only requests the proxy named a person for
+    if sign_in is None:
+        mcp_routes = [Route(r.path, SignedIn(r.endpoint)) if isinstance(r, Route) else r for r in mcp_app.routes]
+    else:
+        # the SDK's bearer-token middleware sits on its own app; put it around /mcp here
+        mcp_routes = []
+        for r in mcp_app.routes:
+            if isinstance(r, Route) and r.path == "/mcp":
+                endpoint: ASGIApp = r.app
+                for cls, args, kwargs in reversed(mcp_app.user_middleware):
+                    endpoint = cls(endpoint, *args, **kwargs)
+                r = Route(r.path, endpoint)
+            mcp_routes.append(r)
+    api.router.routes.extend(mcp_routes)
 
     @api.get("/healthz", include_in_schema=False)
     def healthz():

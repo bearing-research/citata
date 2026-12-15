@@ -13,6 +13,7 @@ dependencies = [
     "mcp>=2.3,<3",
     "psycopg-pool>=3.2",
     "psycopg[binary]>=3.2",
+    "pyjwt[crypto]>=2.10",
     "typer>=0.29",
     "uvicorn>=0.30",
     "vestigo[postgres]",

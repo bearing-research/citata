@@ -349,6 +349,7 @@ def web_files(tmp_path) -> Iterator[Any]:
             return base + path
 
         def put(self, name: str, data: bytes) -> str:
+            (root / name).parent.mkdir(parents=True, exist_ok=True)
             (root / name).write_bytes(data)
             return base + name
 
