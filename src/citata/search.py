@@ -196,14 +196,30 @@ def synonyms(cur, corpus_key: str, norm) -> dict[str, list[str]]:
     return {k: sorted(v) for k, v in out.items()}
 
 
-def terms(cur, corpus_key: str, query: str, tokenizer: str) -> list[list[str]]:
-    """The query's words, normalised, each followed by its synonyms: what is searched for, one list per word."""
+CJK_TERM = re.compile(r"[\u3400-\u9fff\uf900-\ufaff]{2,}")
+MAX_VARIANTS = 16  # forms of one query word searched at most, itself included
+
+
+def terms(cur, corpus_key: str, query: str, tokenizer: str, compounds: bool = False) -> list[list[str]]:
+    """The query's words, normalised, each followed by its synonyms: what is searched for, one list per word.
+
+    A Chinese word is often a compound of listed terms written without a space (保存期限: 保存 + 期限). With
+    `compounds`, a listed term of two or more CJK characters inside a word is replaced by each of its equivalents
+    too (保管期限, 保存年限, ...), longest terms first, up to MAX_VARIANTS forms. Words in other scripts are matched
+    whole only.
+    """
     norm = for_language(language(cur, corpus_key), tokenizer)
     syn = synonyms(cur, corpus_key, norm)
+    parts = sorted((k for k in syn if CJK_TERM.fullmatch(k)), key=len, reverse=True)
     out = []
     for w in query_words(query):
         n = norm(w)
-        out.append([n, *(x for x in syn.get(n, []) if x != n)])
+        forms = [n, *(x for x in syn.get(n, []) if x != n)]
+        for k in parts if compounds else ():
+            for f in list(forms):
+                if k != f and k in f:
+                    forms.extend(v for v in (f.replace(k, e) for e in syn[k]) if v not in forms)
+        out.append(forms[:MAX_VARIANTS])
     return out
 
 
@@ -222,23 +238,42 @@ def _filters(filters: dict, params: dict) -> str:
 MATCHES = ("all", "any")
 
 
-def plan(cur, corpus_key: str, tokenizer: str, query: str, as_of, filters: dict, limit: int, match: str = "all"):
-    """What a search runs: the query's words, normalised, each with its synonyms, and the SQL with its parameters
-    (None, None for a query with nothing to search)."""
+def plan(
+    cur,
+    corpus_key: str,
+    tokenizer: str,
+    query: str,
+    as_of,
+    filters: dict,
+    limit: int,
+    match: str = "all",
+    compounds: bool = False,
+):
+    """What a search runs: the query's words, normalised, each with its synonyms (and with `compounds`, the
+    variants `terms` makes inside compound words), and the SQL with its parameters (None, None for a query with
+    nothing to search)."""
     if match not in MATCHES:
         raise UnknownMatch(f"match must be one of {MATCHES}, not {match!r}")
-    t = terms(cur, corpus_key, query, tokenizer)
+    t = terms(cur, corpus_key, query, tokenizer, compounds)
     kind = backend(tokenizer)
     sql, params = (pdb_sql if kind == "pdb" else tsvector_sql)(t, corpus_key, tokenizer, as_of, filters, limit, match)
     return t, sql, params
 
 
 def search(
-    cur, corpus_key: str, tokenizer: str, query: str, as_of, filters: dict, limit: int, match: str = "all"
+    cur,
+    corpus_key: str,
+    tokenizer: str,
+    query: str,
+    as_of,
+    filters: dict,
+    limit: int,
+    match: str = "all",
+    compounds: bool = False,
 ) -> list[dict]:
     """Provisions of one corpus in force on as_of that match every word of the query (or a synonym of it), or with
-    match="any", at least one."""
-    _, sql, params = plan(cur, corpus_key, tokenizer, query, as_of, filters, limit, match)
+    match="any", at least one. `compounds`: see `terms`."""
+    _, sql, params = plan(cur, corpus_key, tokenizer, query, as_of, filters, limit, match, compounds)
     if sql is None:
         return []
     cur.execute(sql, params)

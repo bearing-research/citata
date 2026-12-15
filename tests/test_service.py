@@ -62,6 +62,24 @@ def test_synonyms_widen_search(svc):
     assert [h["citation"] for h in svc().kb_search("数字档案 开放格式")["hits"]] == ["DAM@2024-12-01#第六条"]
 
 
+def test_synonyms_inside_a_compound_word(svc):
+    # 数字档案应当 is one word of the query; the listed term inside it is replaced by its equivalent (电子档案应当)
+    r = svc().kb_search("数字档案应当 开放格式")
+    assert r["match_mode"] == "all" and [h["citation"] for h in r["hits"]] == ["DAM@2024-12-01#第六条"]
+
+
+def test_compound_variants_only_when_the_words_as_typed_find_nothing(svc):
+    s = svc()
+    cur = s.conn.cursor()
+    assert fts.terms(cur, "law", "数字档案应当", "cjk_bigram") == [["数字档案应当"]]
+    assert fts.terms(cur, "law", "数字档案应当", "cjk_bigram", compounds=True) == [["数字档案应当", "电子档案应当"]]
+    # 电子档案应当 is in the text as typed, so its variant 数字档案应当 is not searched or shown
+    r = s.kb_search("电子档案应当 开放格式")
+    assert r["match_mode"] == "all" and [h["citation"] for h in r["hits"]] == ["DAM@2024-12-01#第六条"]
+    plan = fts.plan(cur, "law", "cjk_bigram", "电子档案应当", dt.date(2026, 1, 1), {}, 10)
+    assert plan[0] == [["电子档案应当"]]
+
+
 def test_a_name_finds_its_provision_first(svc):
     r = svc().kb_search("档案移交时限条款 是什么")
     first = r["hits"][0]

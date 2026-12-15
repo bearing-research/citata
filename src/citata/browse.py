@@ -455,16 +455,17 @@ class Browser:
                 out.append(entry)
                 continue
             try:
-                # The full-text step of kb_search, as it runs by default: every word, then any word if that finds
-                # nothing. The provisions it puts before these (cited, or found by a name or a title) are not explained.
-                mode = "all"
-                terms, sql, params = fts.plan(cur, ck, c["tokenizer"], query, self.s.as_of, {}, limit, mode)
-                if sql is not None:
-                    cur.execute(sql, params)
-                    if not cur.fetchall():
-                        mode = "any"
-                        terms, sql, params = fts.plan(cur, ck, c["tokenizer"], query, self.s.as_of, {}, limit, mode)
+                # The full-text step of kb_search, as it runs by default: every word, then every word with synonyms
+                # inside compound words, then any word, each only if the one before finds nothing. The provisions
+                # it puts before these (cited, or found by a name or a title) are not explained.
+                for mode, compounds in (("all", False), ("all", True), ("any", False)):
+                    terms, sql, params = fts.plan(
+                        cur, ck, c["tokenizer"], query, self.s.as_of, {}, limit, mode, compounds
+                    )
+                    if sql is None or cur.execute(sql, params).fetchall():
+                        break
                 entry["match_mode"] = mode
+                entry["compounds"] = compounds
                 typed = query_words(query)  # as typed; terms are normalised (citata.normalize), one per word
                 entry["terms"] = [
                     {

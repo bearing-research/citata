@@ -302,6 +302,8 @@ class Service:
         """Provisions in force on the session date. match="all": every word (or a synonym of it) must match; "any":
         any word or, in a language without spaces, any part of one; "auto" (the default): all, and any only if that
         finds nothing, as when a question is typed as a sentence. The result's `match_mode` says which one ran.
+        Where every word finds nothing, "all" and "auto" first try again with synonyms inside compound words
+        (`fts.terms`: 保存期限 also as 保管期限), so a query that finds something as typed is searched as typed.
         Hits come in this order: the provision the query cites, those with a name the query holds (`_named`), those
         of a work the query names that match its other words (`_titled`), then the full-text hits."""
         if match not in (*fts.MATCHES, "auto"):
@@ -341,13 +343,13 @@ class Service:
 
         searched: list[str] = []
 
-        def run(mode: str) -> list[dict]:
+        def run(mode: str, compounds: bool = False) -> list[dict]:
             out = []
             searched.clear()
             for ck in targets:
                 try:
                     out += fts.search(
-                        self.conn.cursor(), ck, tokenizers[ck], query, self.s.as_of, filters, limit + 1, mode
+                        self.conn.cursor(), ck, tokenizers[ck], query, self.s.as_of, filters, limit + 1, mode, compounds
                     )
                     searched.append(ck)
                 except fts.UnknownTokenizer:
@@ -356,7 +358,7 @@ class Service:
 
         works, rest = self._titled(query, targets, filters)
 
-        def inside(mode: str) -> list[dict]:
+        def inside(mode: str, compounds: bool = False) -> list[dict]:
             """Hits in each work the query names, for the query's other words: the rest of it, or where it is only
             names, those of the other works, or the one name's own words."""
             out = []
@@ -367,7 +369,17 @@ class Service:
                     words = rest if self._searchable(rest, tokenizers[ck]) else others or query
                     only = {**filters, "work": w["cite_key"]}
                     out.append(
-                        fts.search(self.conn.cursor(), ck, tokenizers[ck], words, self.s.as_of, only, limit + 1, mode)
+                        fts.search(
+                            self.conn.cursor(),
+                            ck,
+                            tokenizers[ck],
+                            words,
+                            self.s.as_of,
+                            only,
+                            limit + 1,
+                            mode,
+                            compounds,
+                        )
                     )
                 except fts.UnknownTokenizer:
                     continue
@@ -376,7 +388,12 @@ class Service:
 
         used = "all" if match == "auto" else match
         found, titled = run(used), inside(used)
+        compounds = False
+        if used == "all" and not found and not titled and exact is None:
+            compounds = True  # every word as typed finds nothing: synonyms inside compound words, still every word
+            found, titled = run(used, compounds), inside(used, compounds)
         if match == "auto" and not found and not titled and exact is None:
+            compounds = False
             used = "any"  # a name hit is no reason to give up on the words
             found, titled = run(used), inside(used)
         if len(works) == 1 and not titled and not self._searchable(rest, tokenizers[works[0]["corpus_key"]]):
@@ -391,7 +408,7 @@ class Service:
                     *(
                         a
                         for ck in searched
-                        for t in fts.terms(self.conn.cursor(), ck, query, tokenizers[ck])
+                        for t in fts.terms(self.conn.cursor(), ck, query, tokenizers[ck], compounds)
                         for a in t
                     ),
                 ]

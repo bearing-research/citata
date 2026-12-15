@@ -92,6 +92,9 @@ def test_any_word_stays_inside_the_corpus_and_the_filters(three_corpora, service
 
 def test_synonyms(svc):
     assert "DAM@2024-12-01#第六条" in [h["citation"] for h in svc().kb_search("数字档案")["hits"]]
+    # a listed term inside a compound word (数字档案应当 -> 电子档案应当), every word required
+    r = svc().kb_search("数字档案应当 开放格式")
+    assert r["match_mode"] == "all" and "DAM@2024-12-01#第六条" in [h["citation"] for h in r["hits"]]
 
 
 def test_filters_and_ranking(svc):
