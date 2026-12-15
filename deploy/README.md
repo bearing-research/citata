@@ -96,10 +96,12 @@ one server answers everyone; each call still sees only what the caller's groups 
 (stateless), so any worker can answer it and a restart loses nothing. An agent that runs on this host can still use
 `citata mcp` over stdio as before.
 
-A browser sign-in lasts `OAUTH2_PROXY_COOKIE_EXPIRE` (12 hours); then the browser goes back to the provider, which
-signs the person in again without a prompt while its own session lasts. `/oauth2/sign_out` ends citata's; the
-provider's session is the provider's. Groups changed at the provider reach a browser at its next sign-in and an
-agent with its next token.
+A browser sign-in is renewed with the provider every `OAUTH2_PROXY_COOKIE_REFRESH` (1 hour) and lasts at most
+`OAUTH2_PROXY_COOKIE_EXPIRE` (12 hours); then the browser goes back to the provider, which signs the person in
+again without a prompt while its own session lasts. `/oauth2/sign_out` ends citata's; the provider's session is the
+provider's. A person disabled at the provider, or moved to other groups, is caught at the next renewal: within the
+hour in the browser, and for an agent when its access token expires (keep the provider's access token lifetime
+short, an hour, and let agents renew with refresh tokens, which the provider refuses once the person is disabled).
 
 ## Casdoor
 
@@ -125,7 +127,8 @@ Then, in Casdoor's console at `https://<CASDOOR_DOMAIN>` (user `admin`, `CASDOOR
 2. Add an application in that organisation: redirect URI `https://<CITATA_DOMAIN>/oauth2/callback`; grant types
    authorization code and refresh token (and client credentials if service accounts use it); token format
    `JWT-Custom` with the token fields `Name` and `Groups` and the group format `Name`, so tokens carry `name` and
-   `groups` as names. Turn **sign-up off** on it (Casdoor allows it by default; anyone could then make an account
+   `groups` as names. Set the token's lifetime to 1 hour ("Token expire", in hours; Casdoor's default is a week),
+   so a person you disable loses agents' access within the hour. Turn **sign-up off** on it (Casdoor allows it by default; anyone could then make an account
    and sign in). Put its client ID and secret in `.env` (`OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET`). Tokens name the
    person by `name`, the account name (`compose.casdoor.yaml` sets that).
 3. Add the people, or a sign-in provider (WeCom, DingTalk, Lark, LDAP) that brings them in, and put each in their
@@ -141,6 +144,33 @@ read rule. Leave it off.
 
 Casdoor's own pictures are served from itself (`staticBaseUrl` cleared), not from its CDN. Its dump is checked for
 readability by `restore-test`; restoring it is a `pg_restore` into a new `casdoor` database owned by `casdoor`.
+
+### Managing people in Casdoor
+
+Without WeCom, DingTalk, Lark or a directory connected, Casdoor's own accounts are the list of people. An admin
+does all of it in the console at `https://<CASDOOR_DOMAIN>` (Users, Groups and Applications in the menu), in the
+organisation made above:
+
+- **Add a person:** Users, Add; the account name (the name the access log shows: choose a scheme, such as
+  pinyin, and keep to it), display name, and a temporary password; under Groups, the groups whose corpora they may
+  read. Hand them the password by a channel of your own; they change it in their profile after signing in. Casdoor
+  sends e-mail (and so "forgot password") only once an e-mail provider is set up in it.
+- **Change what someone may read:** edit their groups. It takes effect at their next renewal (within the hour).
+- **Reset a password:** the user's page, Password. Their existing sign-ins carry on until the next renewal.
+- **Remove a leaver:** the user's page, turn **Is forbidden** on. Within the hour their browser is sent back to a
+  sign-in that refuses them, and their agents' refresh tokens are refused. Disable rather than delete: the access
+  log keeps the account name, and a deleted name could later be given to someone else.
+- **Register an agent tool:** an application of its own (above), with its client ID given to the tool's owner;
+  remove the application to cut the tool off.
+- **A service account** (an unattended agent): an application with the client credentials grant; its token
+  names the application. Remove the application, or change its secret, to stop it.
+
+Groups are names the corpora's read rules use (`citata corpus add --read-rule <group>`); a corpus read by `all`
+needs no group. Casdoor can also import users from a spreadsheet and require a second factor (an authenticator
+app); neither has been tried with this kit.
+
+Tried on 15 December 2026 with the kit in compose: a person turned to Is forbidden kept the site until the next
+renewal and was then sent to a sign-in that refused them, and their agent's refresh token was refused.
 
 ## Updating
 

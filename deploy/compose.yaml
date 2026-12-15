@@ -135,6 +135,9 @@ services:
       - --skip-provider-button
       - --cookie-secure=true
       - --cookie-expire=${OAUTH2_PROXY_COOKIE_EXPIRE:-12h}
+      # every hour the sign-in is renewed with the provider (refresh token), so a person disabled there loses the
+      # site within the hour rather than when the cookie expires
+      - --cookie-refresh=${OAUTH2_PROXY_COOKIE_REFRESH:-1h}
 
   proxy:
     image: caddy:2
