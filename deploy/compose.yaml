@@ -1,0 +1,127 @@
+# The citata service on one host: PostgreSQL 18 (ParadeDB's image by default), the service, and Caddy for HTTPS in
+# front of the organisation's sign-in service. Hosting-neutral: any Linux host with Docker Compose.
+# Secrets come from deploy/.env (copy .env.example; git ignores .env). The runbook is README.md here.
+name: citata
+
+# every container's log rotates: at most 5 files of 10 MB each (docker compose logs reads them)
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: "5"
+
+services:
+  db:
+    # paradedb/paradedb carries pg_search (AGPL-3.0) for pdb:* corpora; postgres:18 serves pg:* and cjk_bigram
+    # corpora alone. Which one a deployment runs is the owner's decision.
+    image: ${CITATA_DB_IMAGE:-paradedb/paradedb:0.27.2-pg18}
+    restart: unless-stopped
+    logging: *logging
+    environment:
+      POSTGRES_USER: citata
+      POSTGRES_PASSWORD: ${PGPASSWORD:?set PGPASSWORD in deploy/.env}
+      POSTGRES_DB: citata
+    volumes:
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U citata"]
+      interval: 5s
+      retries: 20
+
+  citata:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    image: citata:${CITATA_TAG:-latest}
+    restart: unless-stopped
+    stop_grace_period: 40s  # uvicorn gives running requests 30 s
+    logging: *logging
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/healthz', timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      start_period: 60s
+      retries: 3
+    environment:
+      # its own login (roles.sql): reads the knowledge base, writes only the access log
+      CITATA_DSN: postgresql://citata_app:${CITATA_APP_PASSWORD:?set CITATA_APP_PASSWORD in deploy/.env}@db/citata
+      CITATA_OBJECTS: /objects
+      CITATA_PROXY_SECRET: ${CITATA_PROXY_SECRET:?set CITATA_PROXY_SECRET in deploy/.env}
+      CITATA_ALLOWED_HOSTS: ${CITATA_DOMAIN:?set CITATA_DOMAIN in deploy/.env}
+      CITATA_WORKERS: ${CITATA_WORKERS:-2}
+      CITATA_DB_POOL: ${CITATA_DB_POOL:-10}
+      CITATA_STATEMENT_TIMEOUT: ${CITATA_STATEMENT_TIMEOUT:-30s}
+      CITATA_UI_LANG: ${CITATA_UI_LANG:-en}
+      CITATA_BROWSE_GROUP: ${CITATA_BROWSE_GROUP:-}
+    volumes:
+      - objects:/objects:ro
+
+  # the owner's login, for what changes the database: init, upgrade, loads, confirmations, verify.
+  # Not started by `up`: `docker compose run --rm loader citata ...`
+  loader:
+    image: citata:${CITATA_TAG:-latest}
+    profiles: [tools]
+    logging: *logging
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      CITATA_DSN: postgresql://citata:${PGPASSWORD}@db/citata
+      CITATA_OBJECTS: /objects
+      CITATA_LEDGER: /ledger  # the ingestion ledger: its files here, its records in the database (schema ledger)
+    volumes:
+      - objects:/objects
+      - ledger:/ledger
+
+  # nightly backups into ./backups (backup.sh); `docker compose run --rm backup now` makes one at once and
+  # `docker compose run --rm backup restore-test` restores the newest into a scratch database and checks it
+  backup:
+    image: ${CITATA_DB_IMAGE:-paradedb/paradedb:0.27.2-pg18}
+    restart: unless-stopped
+    logging: *logging
+    depends_on:
+      db:
+        condition: service_healthy
+    entrypoint: ["/bin/sh", "/backup.sh"]
+    user: "0"  # writes ./backups, which Docker creates as root on first start
+    environment:
+      PGPASSWORD: ${PGPASSWORD}
+      TZ: ${CITATA_TZ:-UTC}
+      BACKUP_AT: ${BACKUP_AT:-03:00}
+      BACKUP_KEEP: ${BACKUP_KEEP:-14}
+    volumes:
+      - ./backup.sh:/backup.sh:ro
+      - ./backups:/backups
+      - objects:/objects:ro
+      - ledger:/ledger:ro
+
+  proxy:
+    image: caddy:2
+    restart: unless-stopped
+    logging: *logging
+    depends_on: [citata]
+    environment:
+      CITATA_DOMAIN: ${CITATA_DOMAIN}
+      CITATA_PROXY_SECRET: ${CITATA_PROXY_SECRET}
+      AUTH_UPSTREAM: "${AUTH_UPSTREAM:?set AUTH_UPSTREAM in deploy/.env, the sign-in service forward-auth address}"
+      AUTH_URI: ${AUTH_URI:-/api/verify}
+      AUTH_USER_HEADER: ${AUTH_USER_HEADER:-Remote-User}
+      AUTH_GROUPS_HEADER: ${AUTH_GROUPS_HEADER:-Remote-Groups}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  pgdata:
+  objects:
+  ledger:
+  caddy_data:
+  caddy_config:

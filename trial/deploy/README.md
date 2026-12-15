@@ -33,8 +33,8 @@ and a DNS A record for the host name you put in `TRIAL_DOMAIN` pointing at it. C
      ```
      The tar is unpacked as the image's user, so the store stays writable for later loads. `pg_restore` reports
      that the schema `paradedb` exists already; that is expected. `citata verify` must say the
-     store matches the database. The dump must come from the same citata version as the image (there are no
-     migrations).
+     store matches the database. Then `docker compose run --rm loader citata upgrade` brings a dump from an
+     earlier citata to the image's schema (a dump older than the ingestion ledger must be rebuilt instead).
 5. Make the app's own login, `trial_app` (`TRIAL_APP_PASSWORD` in `.env`), which reads the knowledge base, writes
    only citata's access log, and reads and writes the trial database:
    ```
@@ -87,13 +87,11 @@ docker compose run --rm loader citata verify --ledger
 `pg_restore` of citata reports that the schema `paradedb` exists already; that is expected (the image makes it).
 `--no-acl` leaves out the grants to `trial_app`, which does not exist yet: step 5 makes it and grants again.
 
-Updating: `git pull`, `docker compose build app loader`, `docker compose run --rm loader citata-trial init` (the
-schema file is idempotent, and the new code may need what it adds), `roles.sql` again as in step 5, then `docker compose up -d app`.
-
-That does not change citata's own schema, which has no migrations. Where the new code needs a column the citata
-database lacks (`git log` of `src/citata/schema/kb.sql` since the last update says so), build a new citata database by
-loading the files again, and switch to it together with the code: the pages fail on the old one, though `/healthz`
-still answers.
+Updating: `git pull`, `docker compose build app loader`, `docker compose run --rm backup now`,
+`docker compose run --rm loader citata upgrade` (citata's schema upgrades; `citata mcp`, which every answer runs,
+refuses a database without them), `docker compose run --rm loader citata-trial init` (the trial schema file is
+idempotent, and the new code may need what it adds), `roles.sql` again as in step 5, then `docker compose up -d app`.
+The first `citata upgrade` on a database made before upgrades existed only records it as at the baseline.
 
 The image is built from uv's own image (Python 3.14 with uv). CI builds it and starts its commands; a deployment
 and the VM's size are not verified.

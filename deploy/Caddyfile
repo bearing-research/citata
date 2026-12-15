@@ -1,0 +1,28 @@
+# HTTPS in front of citata. Every request is first sent to the organisation's sign-in service (forward_auth: Authelia,
+# Authentik, oauth2-proxy and the like); only when it answers 2xx is the request passed on, with the person and groups
+# it names copied into X-Remote-User and X-Remote-Groups. Whatever a client sent in those headers, or in the proxy
+# secret's, is removed first, so only the sign-in service and this proxy can set them.
+{$CITATA_DOMAIN} {
+	encode zstd gzip
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		X-Frame-Options DENY
+		Referrer-Policy same-origin
+		X-Robots-Tag "noindex, nofollow"
+	}
+	route {
+		# the health check is for compose inside; an uptime monitor checks the site itself
+		respond /healthz 404
+		request_header -X-Remote-User
+		request_header -X-Remote-Groups
+		request_header -X-Citata-Proxy-Secret
+		forward_auth {$AUTH_UPSTREAM} {
+			uri {$AUTH_URI}
+			copy_headers {$AUTH_USER_HEADER}>X-Remote-User {$AUTH_GROUPS_HEADER}>X-Remote-Groups
+		}
+		reverse_proxy citata:8000 {
+			header_up X-Citata-Proxy-Secret {$CITATA_PROXY_SECRET}
+		}
+	}
+}

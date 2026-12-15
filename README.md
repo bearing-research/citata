@@ -8,6 +8,7 @@ Each document is a work with versions. Every version is split into addressable p
 
 - Notes for coding agents, including the owner's rules: [`AGENTS.md`](AGENTS.md)
 - Schema: [`src/citata/schema/`](src/citata/schema/)
+- Running it in production: [`deploy/README.md`](deploy/README.md)
 
 ## Try it
 
@@ -23,9 +24,14 @@ uv run citata check tests/texts/law_v1.txt --profile legal_zh --show
 uv run citata load tests/texts/law_v1.txt --corpus law --work DAM --title 示例档案管理办法 \
     --version-date 2024-12-01 --effective-from 2025-01-01
 uv run citata confirm DAM 2024-12-01 --by librarian
-CITATA_DEV_PERSON=dev uv run citata serve          # search page on http://127.0.0.1:8000, API schema at /openapi.json
+CITATA_DEV_PERSON=dev uv run citata serve          # search page on http://127.0.0.1:8000, API schema at /openapi.json,
+                                                   # MCP over HTTP at /mcp
 uv run citata mcp --person dev --as-of 2025-06-30  # MCP tools on stdio
 ```
+
+To run it for real, behind your sign-in service, with backups: [`deploy/`](deploy/README.md). After updating
+citata, `uv run citata upgrade` brings an existing database to the new schema; the servers refuse to start until it
+has run.
 
 `uv run citata --help` lists every command; each command has its own `--help`.
 
