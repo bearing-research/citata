@@ -28,6 +28,12 @@ services:
       initAdminPassword: ${CASDOOR_ADMIN_PASSWORD:?set CASDOOR_ADMIN_PASSWORD in deploy/.env}
       TZ: ${CITATA_TZ:-UTC}
 
+  citata:
+    environment:
+      # Casdoor's tokens name the person in `name`, the account name (unique in its organisation; people cannot
+      # change it themselves), or for a service account the application's name
+      CITATA_OIDC_USER_CLAIMS: ${OIDC_USER_CLAIMS:-preferred_username,name}
+
   proxy:
     environment:
       CASDOOR_DOMAIN: ${CASDOOR_DOMAIN}

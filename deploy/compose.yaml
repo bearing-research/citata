@@ -55,8 +55,10 @@ services:
       # agents on /mcp: bearer tokens from this provider, issued for https://CITATA_DOMAIN/mcp
       CITATA_OIDC_ISSUER: ${OIDC_ISSUER:?set OIDC_ISSUER in deploy/.env}
       CITATA_PUBLIC_URL: https://${CITATA_DOMAIN}
-      CITATA_OIDC_USER_CLAIMS: ${OIDC_USER_CLAIMS:-preferred_username,name,sub}
+      CITATA_OIDC_USER_CLAIMS: ${OIDC_USER_CLAIMS:-preferred_username,sub}
       CITATA_OIDC_GROUPS_CLAIM: ${OIDC_GROUPS_CLAIM:-groups}
+      CITATA_OIDC_AUDIENCE: ${OIDC_AUDIENCE:-}
+      CITATA_OIDC_SCOPE: ${OIDC_SCOPE:-}
       CITATA_WORKERS: ${CITATA_WORKERS:-2}
       CITATA_DB_POOL: ${CITATA_DB_POOL:-10}
       CITATA_STATEMENT_TIMEOUT: ${CITATA_STATEMENT_TIMEOUT:-30s}

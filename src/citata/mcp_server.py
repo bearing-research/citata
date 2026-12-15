@@ -7,8 +7,9 @@ is given for; none of these come from the agent.
 
 The tool descriptions then list the corpora this person may read, read from kb.corpus at start-up.
 
-Over HTTP (`/mcp` on `citata serve`, for agents on other machines), who is asking comes from the signing-in proxy
-in front, as for the read API (`X-Remote-User`, `X-Remote-Groups`), and the date and session id from headers the
+Over HTTP (`/mcp` on `citata serve`, for agents on other machines), who is asking comes from a bearer token where
+CITATA_OIDC_ISSUER is set (`oidc.py`; identity headers are then ignored), else from the signing-in proxy in front,
+as for the read API (`X-Remote-User`, `X-Remote-Groups`); the date and session id from headers the
 agent's harness sets for the whole session (`X-Citata-As-Of`, default today; `X-Citata-Session`), never from a
 tool's arguments. One server answers every person there, so the tool descriptions do not list corpora; each call
 still sees only the corpora the caller's groups may read. Each call borrows a connection from the server's pool.

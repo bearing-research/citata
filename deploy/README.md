@@ -76,7 +76,12 @@ Register at the provider:
   the client (`detail.client`, the token's `azp`), so it shows which agent read what for whom. The client needs a
   client ID at the provider: register one per agent harness (redirect URI as the harness documents), or let
   clients register themselves where the provider offers dynamic registration. The access token itself must carry
-  the person (`preferred_username`, else `name`, else `sub`: `OIDC_USER_CLAIMS`) and groups (`OIDC_GROUPS_CLAIM`).
+  the person (`preferred_username`, else `sub`: `OIDC_USER_CLAIMS`; never a display name, which is neither unique
+  nor fixed) and groups (`OIDC_GROUPS_CLAIM`). A provider that puts something other than the requested resource in
+  the token's audience needs `OIDC_AUDIENCE`; `OIDC_SCOPE` makes a scope required (403 without it).
+- **Anyone the provider signs in can read every corpus whose read rule is `all`.** So the provider must not let
+  strangers make accounts: turn self sign-up off, or keep citata's application to an organisation whose accounts
+  you make or bring in from your directory.
 - **Agents that run unattended** (a nightly check, say) are service accounts: an application of their own with the
   client-credentials grant. Their token names the application, not a person, and usually has no groups, so they
   read only corpora whose read rule is `all` unless the provider gives the application groups.
@@ -120,7 +125,9 @@ Then, in Casdoor's console at `https://<CASDOOR_DOMAIN>` (user `admin`, `CASDOOR
 2. Add an application in that organisation: redirect URI `https://<CITATA_DOMAIN>/oauth2/callback`; grant types
    authorization code and refresh token (and client credentials if service accounts use it); token format
    `JWT-Custom` with the token fields `Name` and `Groups` and the group format `Name`, so tokens carry `name` and
-   `groups` as names. Put its client ID and secret in `.env` (`OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET`).
+   `groups` as names. Turn **sign-up off** on it (Casdoor allows it by default; anyone could then make an account
+   and sign in). Put its client ID and secret in `.env` (`OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET`). Tokens name the
+   person by `name`, the account name (`compose.casdoor.yaml` sets that).
 3. `docker compose up -d`, and sign in at `https://<CITATA_DOMAIN>`.
 
 Casdoor's own pictures are served from itself (`staticBaseUrl` cleared), not from its CDN. Its dump is checked for
