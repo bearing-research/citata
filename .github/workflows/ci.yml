@@ -89,11 +89,25 @@ jobs:
       - run: docker build -f deploy/Dockerfile -t citata .
       - run: docker run --rm citata citata --help
       - run: docker run --rm citata citata upgrade --help
-      - run: docker compose -f deploy/compose.yaml config -q
+      - run: |
+          docker compose -f deploy/compose.yaml config -q
+          docker compose -f deploy/compose.yaml -f deploy/compose.casdoor.yaml config -q
+          docker run --rm -e CITATA_DOMAIN -e CASDOOR_DOMAIN -e CITATA_PROXY_SECRET \
+            -v "$PWD/deploy/Caddyfile:/etc/caddy/Caddyfile:ro" \
+            -v "$PWD/deploy/casdoor.caddy:/etc/caddy/sites/casdoor.caddy:ro" \
+            caddy:2 caddy validate --config /etc/caddy/Caddyfile
+          sh -n deploy/backup.sh
         env:
           PGPASSWORD: x
           CITATA_APP_PASSWORD: y
           CITATA_PROXY_SECRET: z
           CITATA_DOMAIN: kb.example.org
-          AUTH_UPSTREAM: auth:9091
           CITATA_DB_IMAGE: postgres:18
+          OIDC_ISSUER: https://auth.example.org
+          OIDC_CLIENT_ID: citata
+          OIDC_CLIENT_SECRET: s
+          OAUTH2_PROXY_COOKIE_SECRET: c
+          CASDOOR_DOMAIN: auth.example.org
+          CASDOOR_TAG: v4.37.0
+          CASDOOR_ADMIN_PASSWORD: a
+          CASDOOR_DB_PASSWORD: b

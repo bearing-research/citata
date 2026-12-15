@@ -1,0 +1,45 @@
+# Casdoor, a self-hosted OpenID Connect provider (Apache-2.0; WeCom, DingTalk, Lark and other logins built in), for
+# an organisation without a provider of its own. Used on top of compose.yaml:
+#   docker compose -f compose.yaml -f compose.casdoor.yaml ...
+# (or COMPOSE_FILE=compose.yaml:compose.casdoor.yaml in .env). Its database lives on the same PostgreSQL server,
+# made by casdoor.sql. README.md, "Casdoor", has the setup.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: "5"
+
+services:
+  casdoor:
+    image: casbin/casdoor:${CASDOOR_TAG:?set CASDOOR_TAG in deploy/.env, a release of casbin/casdoor}
+    restart: unless-stopped
+    logging: *logging
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      driverName: postgres
+      dataSourceName: "user=casdoor password=${CASDOOR_DB_PASSWORD:?set CASDOOR_DB_PASSWORD in deploy/.env} host=db port=5432 sslmode=disable dbname=casdoor"
+      dbName: casdoor
+      origin: https://${CASDOOR_DOMAIN:?set CASDOOR_DOMAIN in deploy/.env}
+      # Casdoor loads its pictures from cdn.casbin.org unless told otherwise: served from itself instead
+      staticBaseUrl: ""
+      # the first start makes the admin account with this password (change it in Casdoor afterwards)
+      initAdminPassword: ${CASDOOR_ADMIN_PASSWORD:?set CASDOOR_ADMIN_PASSWORD in deploy/.env}
+      TZ: ${CITATA_TZ:-UTC}
+
+  proxy:
+    environment:
+      CASDOOR_DOMAIN: ${CASDOOR_DOMAIN}
+    volumes:
+      - ./casdoor.caddy:/etc/caddy/sites/casdoor.caddy:ro
+    networks:
+      default:
+        # inside compose, the provider's name reaches Caddy directly, so citata and oauth2-proxy fetch its keys
+        # and discovery document over HTTPS without leaving the host
+        aliases:
+          - ${CASDOOR_DOMAIN}
+
+  backup:
+    environment:
+      BACKUP_EXTRA_DATABASES: casdoor

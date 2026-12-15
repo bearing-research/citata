@@ -1,5 +1,6 @@
-# The citata service on one host: PostgreSQL 18 (ParadeDB's image by default), the service, and Caddy for HTTPS in
-# front of the organisation's sign-in service. Hosting-neutral: any Linux host with Docker Compose.
+# The citata service on one host: PostgreSQL 18 (ParadeDB's or plain), the service, oauth2-proxy signing people in
+# through the organisation's OpenID Connect provider, and Caddy for HTTPS. Hosting-neutral: any Linux host with Docker
+# Compose. compose.casdoor.yaml adds a self-hosted provider (Casdoor) where the organisation has none.
 # Secrets come from deploy/.env (copy .env.example; git ignores .env). The runbook is README.md here.
 name: citata
 
@@ -51,6 +52,11 @@ services:
       CITATA_OBJECTS: /objects
       CITATA_PROXY_SECRET: ${CITATA_PROXY_SECRET:?set CITATA_PROXY_SECRET in deploy/.env}
       CITATA_ALLOWED_HOSTS: ${CITATA_DOMAIN:?set CITATA_DOMAIN in deploy/.env}
+      # agents on /mcp: bearer tokens from this provider, issued for https://CITATA_DOMAIN/mcp
+      CITATA_OIDC_ISSUER: ${OIDC_ISSUER:?set OIDC_ISSUER in deploy/.env}
+      CITATA_PUBLIC_URL: https://${CITATA_DOMAIN}
+      CITATA_OIDC_USER_CLAIMS: ${OIDC_USER_CLAIMS:-preferred_username,name,sub}
+      CITATA_OIDC_GROUPS_CLAIM: ${OIDC_GROUPS_CLAIM:-groups}
       CITATA_WORKERS: ${CITATA_WORKERS:-2}
       CITATA_DB_POOL: ${CITATA_DB_POOL:-10}
       CITATA_STATEMENT_TIMEOUT: ${CITATA_STATEMENT_TIMEOUT:-30s}
@@ -92,24 +98,50 @@ services:
       TZ: ${CITATA_TZ:-UTC}
       BACKUP_AT: ${BACKUP_AT:-03:00}
       BACKUP_KEEP: ${BACKUP_KEEP:-14}
+      BACKUP_EXTRA_DATABASES: ${BACKUP_EXTRA_DATABASES:-}
     volumes:
       - ./backup.sh:/backup.sh:ro
       - ./backups:/backups
       - objects:/objects:ro
       - ledger:/ledger:ro
 
+  # signs people in (browsers) through the provider and answers Caddy's forward_auth with who they are
+  oauth2-proxy:
+    image: quay.io/oauth2-proxy/oauth2-proxy:${OAUTH2_PROXY_TAG:-v7.15.6}
+    restart: unless-stopped
+    logging: *logging
+    environment:
+      OAUTH2_PROXY_CLIENT_SECRET: ${OIDC_CLIENT_SECRET:?set OIDC_CLIENT_SECRET in deploy/.env}
+      OAUTH2_PROXY_COOKIE_SECRET: ${OAUTH2_PROXY_COOKIE_SECRET:?set OAUTH2_PROXY_COOKIE_SECRET in deploy/.env}
+    command:
+      - --provider=oidc
+      - --oidc-issuer-url=${OIDC_ISSUER}
+      - --client-id=${OIDC_CLIENT_ID:?set OIDC_CLIENT_ID in deploy/.env}
+      - --redirect-url=https://${CITATA_DOMAIN}/oauth2/callback
+      - --code-challenge-method=S256
+      - --scope=${OIDC_BROWSER_SCOPE:-openid profile}
+      - --oidc-groups-claim=${OIDC_GROUPS_CLAIM:-groups}
+      # a person is named by their user name (the X-Auth-Request-Preferred-Username Caddy passes on); the "email"
+      # oauth2-proxy insists on is read from the same claim, so people without an e-mail address can sign in too
+      - --oidc-email-claim=preferred_username
+      - --email-domain=*
+      - --http-address=0.0.0.0:4180
+      - --upstream=static://202
+      - --reverse-proxy
+      - --trusted-proxy-ip=10.0.0.0/8,172.16.0.0/12,192.168.0.0/16
+      - --set-xauthrequest
+      - --skip-provider-button
+      - --cookie-secure=true
+      - --cookie-expire=${OAUTH2_PROXY_COOKIE_EXPIRE:-12h}
+
   proxy:
     image: caddy:2
     restart: unless-stopped
     logging: *logging
-    depends_on: [citata]
+    depends_on: [citata, oauth2-proxy]
     environment:
       CITATA_DOMAIN: ${CITATA_DOMAIN}
       CITATA_PROXY_SECRET: ${CITATA_PROXY_SECRET}
-      AUTH_UPSTREAM: "${AUTH_UPSTREAM:?set AUTH_UPSTREAM in deploy/.env, the sign-in service forward-auth address}"
-      AUTH_URI: ${AUTH_URI:-/api/authz/forward-auth}
-      AUTH_USER_HEADER: ${AUTH_USER_HEADER:-Remote-User}
-      AUTH_GROUPS_HEADER: ${AUTH_GROUPS_HEADER:-Remote-Groups}
     ports:
       - "80:80"
       - "443:443"

@@ -1,0 +1,11 @@
+# Casdoor, the self-hosted OpenID Connect provider (compose.casdoor.yaml mounts this into Caddy).
+{$CASDOOR_DOMAIN} {
+	encode zstd gzip
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		Referrer-Policy strict-origin-when-cross-origin
+		X-Robots-Tag "noindex, nofollow"
+	}
+	reverse_proxy casdoor:8000
+}

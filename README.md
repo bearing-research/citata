@@ -29,7 +29,8 @@ CITATA_DEV_PERSON=dev uv run citata serve          # search page on http://127.0
 uv run citata mcp --person dev --as-of 2025-06-30  # MCP tools on stdio
 ```
 
-To run it for real, behind your sign-in service, with backups: [`deploy/`](deploy/README.md). After updating
+To run it for real, with sign-in through an OpenID Connect provider (people in the browser, agents with tokens on
+`/mcp`) and backups: [`deploy/`](deploy/README.md). After updating
 citata, `uv run citata upgrade` brings an existing database to the new schema; the servers refuse to start until it
 has run.
 

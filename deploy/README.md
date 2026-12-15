@@ -1,9 +1,11 @@
 # Running citata in production
 
 This directory runs the citata service on one Linux host with Docker Compose: PostgreSQL 18 (ParadeDB's image by
-default), `citata serve` (the read API, the search page and the MCP endpoint `/mcp` for agents), Caddy for HTTPS in
-front of your organisation's sign-in service, a loader for the commands that change the database, and nightly
-backups with a restore test. It uses nothing a particular cloud provides; any host with Docker works.
+or plain), `citata serve` (the read API, the search page and the MCP endpoint `/mcp` for agents), oauth2-proxy
+signing people in through your organisation's OpenID Connect provider, Caddy for HTTPS, a loader for the commands
+that change the database, and nightly backups with a restore test. `compose.casdoor.yaml` adds a provider of its
+own, Casdoor, for an organisation without one. It uses nothing a particular cloud provides; any host with Docker
+works.
 
 The trial app (`trial/deploy/`) is a different thing: a testing tool that calls a model. This is the service alone.
 
@@ -11,10 +13,10 @@ The trial app (`trial/deploy/`) is a different thing: a testing tool that calls 
 
 - **Where it runs.** One host with 4 cores and 8 GB is enough for the load measured below; the database's disk
   needs room for the documents, their index and the nightly backups (keep `BACKUP_KEEP` of each).
-- **Who signs people in.** Caddy asks your sign-in service about every request (`forward_auth`): Authelia, Authentik,
-  oauth2-proxy, or any service that answers 2xx with the person (and groups) in response headers, and 401 or a
-  redirect otherwise. Agents on other machines sign in through the same service, with whatever it offers machines
-  (a bearer token, a client certificate).
+- **Who signs people in.** Any OpenID Connect provider (`OIDC_ISSUER`): the organisation's own (Keycloak,
+  Authentik, Authelia, Entra ID, ...) or Casdoor run here (below). It must put the person's groups in a claim
+  (`groups` by default), since corpora are read by group. People sign in in the browser; agents bring a token from
+  the same provider ("Signing in", below).
 - **Which database image** (`CITATA_DB_IMAGE`, no default). `paradedb/paradedb` carries pg_search (AGPL-3.0) for
   corpora with a `pdb:*` tokenizer; plain `postgres:18` serves `pg:*` and `cjk_bigram` corpora only.
 - **Who confirms versions** (the librarian) and **which date agents answer for** (`X-Citata-As-Of`, below).
@@ -22,12 +24,19 @@ The trial app (`trial/deploy/`) is a different thing: a testing tool that calls 
 ## How a request is trusted
 
 1. Caddy removes any `X-Remote-User`, `X-Remote-Groups` and `X-Citata-Proxy-Secret` the client sent.
-2. It asks the sign-in service. Without a 2xx answer the request goes no further.
-3. It copies the person and groups from the sign-in service's answer into `X-Remote-User` and `X-Remote-Groups`
-   and adds the shared secret, `X-Citata-Proxy-Secret`.
-4. citata refuses any request without that secret (401), so a client that reaches the service's port some other way
-   cannot name a person. `citata serve` will not start on an address other than the local machine's without the
-   secret. Each corpus's read rule then decides what the person's groups may read.
+2. `/oauth2/*` (signing in and out) goes to oauth2-proxy.
+3. `/mcp` and its metadata (`/.well-known/oauth-protected-resource/mcp`) go straight to citata, which checks the
+   bearer token itself: signed by the provider (its published keys), issued by `OIDC_ISSUER`, for
+   `https://<CITATA_DOMAIN>/mcp` (the token's audience), not expired. The person and groups come from the token's
+   claims; headers cannot add to them. Without a valid token the answer is 401 with the address of the metadata,
+   which tells an MCP client where to sign in (RFC 9728).
+4. Everything else is first sent to oauth2-proxy (`forward_auth`). A browser without a valid sign-in is sent to
+   the provider's sign-in page and back. With one, Caddy copies the person (`preferred_username`) and groups into
+   `X-Remote-User` and `X-Remote-Groups`.
+5. Caddy adds the shared secret, `X-Citata-Proxy-Secret`. citata refuses any request without it (401), so a client
+   that reaches the service's port some other way cannot name a person. `citata serve` will not start on an
+   address other than the local machine's without the secret. Each corpus's read rule then decides what the
+   person's groups may read.
 
 The service logs into the database as `citata_app` (`roles.sql`), which reads the knowledge base and writes only
 the access log: nothing the service runs can change a provision or switch off the database's controls. Loads,
@@ -38,7 +47,7 @@ confirmations and upgrades run as the owner, through the `loader` service, which
 ```
 git clone https://github.com/bearing-research/citata && cd citata/deploy
 cp .env.example .env            # fill it in: passwords, CITATA_PROXY_SECRET (openssl rand -hex 32),
-                                # CITATA_DOMAIN, AUTH_UPSTREAM and the sign-in service's header names
+                                # CITATA_DOMAIN, the provider (OIDC_*), OAUTH2_PROXY_COOKIE_SECRET
 docker compose build
 docker compose up -d db
 docker compose run --rm loader citata init --pg-search     # without --pg-search on postgres:18
@@ -48,15 +57,31 @@ docker compose exec -T -e CITATA_APP_PASSWORD db \
 docker compose up -d
 ```
 
-Then add corpora and load documents with the loader, as in the main README (`citata corpus add`, `citata fetch`,
+With Casdoor, do "Casdoor" below before the last line. Then add corpora and load documents with the loader, as in the main README (`citata corpus add`, `citata fetch`,
 `citata convert`, `citata load`, `citata confirm`). Files from this host are passed in with a bind mount:
 `docker compose run --rm -v $PWD/texts:/texts loader citata load /texts/...`. Every load is recorded in the
 ingestion ledger (`citata trace KEY@DATE` shows where a text came from).
 
-## Connecting agents
+## Signing in
 
-An agent's MCP client connects to `https://<CITATA_DOMAIN>/mcp` (streamable HTTP) with the credentials the sign-in
-service expects, and with two headers its harness fixes for the whole session, never the model:
+Register at the provider:
+
+- **One application for the browser sign-in** (a confidential client): redirect URI
+  `https://<CITATA_DOMAIN>/oauth2/callback`, the code flow with PKCE, scopes `openid profile`; its ID token must carry
+  `preferred_username` and the groups claim. Its client ID and secret are `OIDC_CLIENT_ID` and `OIDC_CLIENT_SECRET`.
+- **Agents acting for a person** use an MCP client (most agent harnesses have one) pointed at
+  `https://<CITATA_DOMAIN>/mcp`. On the first 401 it reads the metadata, sends the person to the provider's sign-in
+  page, and uses the token it gets, issued in that person's name with the audience
+  `https://<CITATA_DOMAIN>/mcp` (the client sends it as `resource`, RFC 8707). The access log records the person and
+  the client (`detail.client`, the token's `azp`), so it shows which agent read what for whom. The client needs a
+  client ID at the provider: register one per agent harness (redirect URI as the harness documents), or let
+  clients register themselves where the provider offers dynamic registration. The access token itself must carry
+  the person (`preferred_username`, else `name`, else `sub`: `OIDC_USER_CLAIMS`) and groups (`OIDC_GROUPS_CLAIM`).
+- **Agents that run unattended** (a nightly check, say) are service accounts: an application of their own with the
+  client-credentials grant. Their token names the application, not a person, and usually has no groups, so they
+  read only corpora whose read rule is `all` unless the provider gives the application groups.
+
+Two headers the harness fixes for a whole agent session, never the model:
 
 - `X-Citata-As-Of: YYYY-MM-DD`, the day every answer is given for (default today);
 - `X-Citata-Session: <id>`, which the access log records, so one agent session's searches can be found together.
@@ -65,6 +90,41 @@ The tools are the same five as over stdio (`citata mcp`). Over HTTP their descri
 one server answers everyone; each call still sees only what the caller's groups may read. Each request stands alone
 (stateless), so any worker can answer it and a restart loses nothing. An agent that runs on this host can still use
 `citata mcp` over stdio as before.
+
+A browser sign-in lasts `OAUTH2_PROXY_COOKIE_EXPIRE` (12 hours); then the browser goes back to the provider, which
+signs the person in again without a prompt while its own session lasts. `/oauth2/sign_out` ends citata's; the
+provider's session is the provider's. Groups changed at the provider reach a browser at its next sign-in and an
+agent with its next token.
+
+## Casdoor
+
+[Casdoor](https://casdoor.org) (Apache-2.0) is an OpenID Connect provider with its own accounts and with sign-in
+through WeCom, DingTalk, Lark and other services built in. `compose.casdoor.yaml` runs it on this host, behind the
+same Caddy on a second host name, with its database on the same PostgreSQL server (its own login, `casdoor.sql`)
+and in the nightly backups. Inside compose its host name reaches Caddy directly, so citata and oauth2-proxy fetch
+its keys without leaving the host.
+
+```
+# in .env: COMPOSE_FILE=compose.yaml:compose.casdoor.yaml, CASDOOR_DOMAIN (a second DNS record to this host),
+# CASDOOR_TAG, CASDOOR_ADMIN_PASSWORD, CASDOOR_DB_PASSWORD, and OIDC_ISSUER=https://<CASDOOR_DOMAIN>
+set -a; . ./.env; set +a
+docker compose exec -T -e CASDOOR_DB_PASSWORD db \
+  sh -c 'psql -v ON_ERROR_STOP=1 -U citata -d citata -v casdoor_password="$CASDOOR_DB_PASSWORD"' < casdoor.sql
+docker compose up -d casdoor proxy
+```
+
+Then, in Casdoor's console at `https://<CASDOOR_DOMAIN>` (user `admin`, `CASDOOR_ADMIN_PASSWORD`; change it there):
+
+1. Add an organisation for your people (the built-in one takes no new users), its groups (the names corpora's read
+   rules use), and its people or a sign-in provider (WeCom, DingTalk, Lark, LDAP) that brings them in.
+2. Add an application in that organisation: redirect URI `https://<CITATA_DOMAIN>/oauth2/callback`; grant types
+   authorization code and refresh token (and client credentials if service accounts use it); token format
+   `JWT-Custom` with the token fields `Name` and `Groups` and the group format `Name`, so tokens carry `name` and
+   `groups` as names. Put its client ID and secret in `.env` (`OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET`).
+3. `docker compose up -d`, and sign in at `https://<CITATA_DOMAIN>`.
+
+Casdoor's own pictures are served from itself (`staticBaseUrl` cleared), not from its CDN. Its dump is checked for
+readability by `restore-test`; restoring it is a `pg_restore` into a new `casdoor` database owned by `casdoor`.
 
 ## Updating
 
@@ -112,7 +172,7 @@ service.
 
 - `/healthz` answers 200 when the database answers (503 otherwise) and needs no sign-in; compose's health check
   calls it inside, and Caddy does not serve it outside. An uptime monitor should check the site through the proxy
-  (expect the sign-in service's answer, such as 401 or a redirect, not a 5xx).
+  (expect a redirect to `/oauth2/sign_in`, not a 5xx; with Casdoor, check its site too).
 - A full pool or a statement past `CITATA_STATEMENT_TIMEOUT` answers 503 with `Retry-After`, and over MCP a tool error
   saying the knowledge base is busy; the log says `PoolTimeout` or `QueryCanceled`. Many of them mean too few
   connections (`CITATA_DB_POOL`, `CITATA_WORKERS`) or too small a host.
@@ -145,5 +205,5 @@ shared them). An agent answering a question makes 10 to 20 tool calls over half 
 searching sends a request every few seconds, so this would serve many more people than requests in flight; how
 many depends on how they work, which has not been measured. The larger library repeats the same laws, so every
 search matches ten times as many provisions as a library of distinct documents would, which makes it a harsh
-case. Not measured: through Caddy and a sign-in service, on the hardware a deployment buys, or with a sign-in
-service's own latency.
+case. Not measured: through Caddy and oauth2-proxy, on the hardware a deployment buys, or with the provider's own
+latency (a browser asks the provider only at sign-in; citata fetches its keys once and keeps them).

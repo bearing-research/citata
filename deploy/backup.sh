@@ -1,6 +1,7 @@
 #!/bin/sh
 # Backups into /backups (deploy/backups on the host): a dump of the citata database, a tar of the object store (the
-# original files the versions name by hash) and a tar of the ingestion ledger's files (its records are in the dump).
+# original files the versions name by hash) and a tar of the ingestion ledger's files (its records are in the dump),
+# plus a dump of each database named in BACKUP_EXTRA_DATABASES on the same server (a sign-in provider's, say).
 # The newest BACKUP_KEEP of each are kept; older ones are removed only after a run that fully succeeded.
 #   (no argument)  every night at BACKUP_AT (in TZ), as compose's backup service
 #   now            one backup at once: docker compose run --rm backup now
@@ -16,15 +17,25 @@ case "$KEEP" in '' | *[!0-9]* | 0) echo "BACKUP_KEEP must be a whole number of 1
 date -d "$AT" +%s >/dev/null 2>&1 || { echo "BACKUP_AT must be a time of day such as 03:00, not $AT" >&2; exit 2; }
 # one run at a time (the nightly one and a `now` before an update): a second waits for the first
 exec 9>/backups/.lock
-PARTS="citata objects ledger"
+EXTRA="${BACKUP_EXTRA_DATABASES:-}"
+for x in $EXTRA; do
+  case "$x" in
+    citata | objects | ledger | *[!a-z0-9_]*) echo "BACKUP_EXTRA_DATABASES: $x is not a database name it can take" >&2; exit 2 ;;
+  esac
+done
+PARTS="citata objects ledger $EXTRA"
 stamp=
 
 dump() {
   flock 9
   rm -f /backups/.citata-* /backups/.objects-* /backups/.ledger-*  # left by a run that was killed (we hold the lock)
+  for x in $EXTRA; do rm -f "/backups/.$x-"*; done
   stamp=$(date +%Y-%m-%dT%H%M%S)
   # each to a hidden temporary name first; renamed only once every part has succeeded
   pg_dump -h db -U citata -Fc -f "/backups/.citata-$stamp.dump" citata || return 1
+  for x in $EXTRA; do
+    pg_dump -h db -U citata -Fc -f "/backups/.$x-$stamp.dump" "$x" || return 1
+  done
   # a load writing to the store meanwhile: its temporary files are left out, and tar's status 1 (a file changed or
   # vanished as it was read) is accepted, since the store's files are written once and never change
   rc=0
@@ -33,7 +44,7 @@ dump() {
   rc=0
   tar -C /ledger -cf "/backups/.ledger-$stamp.tar" . || rc=$?
   [ "$rc" -le 1 ] || return 1
-  for f in "citata-$stamp.dump" "objects-$stamp.tar" "ledger-$stamp.tar"; do
+  for f in "citata-$stamp.dump" "objects-$stamp.tar" "ledger-$stamp.tar" $(for x in $EXTRA; do echo "$x-$stamp.dump"; done); do
     mv "/backups/.$f" "/backups/$f" || return 1
   done
   for kind in $PARTS; do
@@ -46,8 +57,10 @@ dump() {
 
 failed() {
   rm -f /backups/.citata-* /backups/.objects-* /backups/.ledger-*
+  for x in $EXTRA; do rm -f "/backups/.$x-"*; done
   # a part already renamed into place is no backup without the others
   [ -z "$stamp" ] || rm -f "/backups/citata-$stamp.dump" "/backups/objects-$stamp.tar" "/backups/ledger-$stamp.tar"
+  [ -z "$stamp" ] || for x in $EXTRA; do rm -f "/backups/$x-$stamp.dump"; done
   stamp=
   echo "backup FAILED; nothing older removed" >&2
   flock -u 9
@@ -111,6 +124,14 @@ restore_test() {
     echo "  $t: $restored restored, $live live"
     [ "$restored" -le "$live" ] || { echo "  $t has more rows in the backup than live" >&2; bad=1; }
     [ "$restored" -gt 0 ] || [ "$live" -eq 0 ] || { echo "  $t is empty in the backup" >&2; bad=1; }
+  done
+  # the other databases' dumps: present and readable (restoring them is their own software's business)
+  for x in $EXTRA; do
+    if pg_restore -l "/backups/$x-$s.dump" >/dev/null 2>&1; then
+      echo "  $x: dump readable"
+    else
+      echo "  $x: dump missing or unreadable" >&2; bad=1
+    fi
   done
   [ "$bad" -eq 0 ] || { echo "restore-test FAILED" >&2; return 1; }
   echo "restore-test passed"
