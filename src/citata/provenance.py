@@ -224,19 +224,62 @@ class Fetched:
     fetched_at: dt.datetime
 
 
+_IDNA_DEVIATIONS = "\u00df\u03c2\u200c\u200d"
+# What a browser leaves as it is (WHATWG URL: the path and the special-query percent-encode sets kept out)
+_PRINTABLE = "".join(chr(c) for c in range(0x21, 0x7F))
+_PATH_SAFE = "".join(c for c in _PRINTABLE if c not in '"#<>?`{}')
+_QUERY_SAFE = "".join(c for c in _PRINTABLE if c not in "\"#<>'")
+
+
+def request_url(url: str) -> str:
+    """The URL as it goes on the wire: a host in another script in IDNA, other characters outside ASCII
+    percent-encoded as UTF-8 (as a browser sends them); escapes already present are kept. The ledger records
+    the URL as given."""
+    try:
+        parts = urllib.parse.urlsplit(url)
+        host = parts.hostname or ""
+    except ValueError as e:  # a bracketed host that is not an IPv6 address, an unclosed bracket
+        raise FetchError(f"{url}: {e}") from None
+    if any(c in host for c in _IDNA_DEVIATIONS):
+        # Python's codec is IDNA 2003, which maps these away (faß.de to fass.de): another host than a browser's
+        raise FetchError(f"{url}: a host name with ß, ς or a zero-width joiner is not fetched")
+    try:
+        host = host.encode("idna").decode("ascii")
+    except UnicodeError as e:
+        raise FetchError(f"{url}: invalid host name: {e}") from None
+    netloc = f"[{host}]" if ":" in host else host
+    try:
+        port = parts.port
+    except ValueError as e:
+        raise FetchError(f"{url}: {e}") from None
+    if port is not None:
+        netloc += f":{port}"
+    if parts.username is not None:
+        raise FetchError(f"{url}: a URL with a user name is not fetched")
+    path = urllib.parse.quote(parts.path, safe=_PATH_SAFE)
+    query = urllib.parse.quote(parts.query, safe=_QUERY_SAFE)
+    # urlunsplit drops an empty query, so "x?" would lose its "?"
+    return urllib.parse.urlunsplit((parts.scheme, netloc, path, "", "")) + (
+        "?" + query if "?" in url.split("#", 1)[0] else ""
+    )
+
+
 def download(url: str) -> Fetched:
     """GET a URL (redirects followed). Refused for anything but http(s), an error status, or an answer past
     MAX_FETCH bytes."""
     if not re.match(r"^https?://", url):
         raise FetchError(f"{url}: only http and https URLs are fetched")
-    req = urllib.request.Request(url, headers={"User-Agent": f"citata/{tool_version()}"})
+    req = urllib.request.Request(request_url(url), headers={"User-Agent": f"citata/{tool_version()}"})
     try:
         with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
             data = r.read(MAX_FETCH + 1)
             if len(data) > MAX_FETCH:
                 raise FetchError(f"{url}: more than {MAX_FETCH} bytes; not a document")
             headers = {k.lower(): v for k, v in r.headers.items() if k.lower() in HEADERS_KEPT}
-            return Fetched(data, r.geturl(), r.status, headers, dt.datetime.now(dt.UTC))
+            final = r.geturl()
+            # not redirected: the URL as given, as the ledger records it, not its encoded form
+            final = url if final == req.full_url else final
+            return Fetched(data, final, r.status, headers, dt.datetime.now(dt.UTC))
     except urllib.error.HTTPError as e:
         e.close()  # it holds the response open
         raise FetchError(f"{url}: the server answered {e.code} {e.reason}") from None
