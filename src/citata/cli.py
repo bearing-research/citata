@@ -19,7 +19,7 @@ import psycopg
 import typer
 from vestigo.store import ArtifactStore
 
-from citata import load, objstore, provenance
+from citata import db, load, objstore, provenance
 from citata.db import connect, install_schema
 from citata.split import UnknownProfile, split
 
@@ -76,6 +76,9 @@ def _refusals() -> Generator[None, None, None]:
     except UnknownProfile as e:
         typer.echo(f"refused: {e.args[0]}", err=True)
         raise typer.Exit(2) from None
+    except db.SchemaOutOfDate as e:
+        typer.echo(f"refused: {e}", err=True)
+        raise typer.Exit(2) from None
     except (provenance.LedgerError, provenance.FetchError) as e:
         typer.echo(f"refused: {e}", err=True)
         raise typer.Exit(2) from None
@@ -107,6 +110,23 @@ def init(
         with _ledger(create=True) as ledger:
             if ledger is not None:
                 provenance.install_guards(ledger)
+
+
+@app.command()
+def upgrade(
+    check: Annotated[
+        bool, typer.Option(help="Only list the upgrades the database lacks; exit 1 if there are any.")
+    ] = False,
+) -> None:
+    """Bring the database's schema up to this version of citata: apply the upgrades it lacks, in order, each in
+    its own transaction. Take a backup first. The servers refuse to start until this has run."""
+    with _refusals(), connect() as conn:
+        if check:
+            todo = db.pending(conn)
+            typer.echo("\n".join(todo) if todo else "up to date")
+            raise typer.Exit(1 if todo else 0)
+        done = db.upgrade(conn)
+    typer.echo("applied: " + ", ".join(done) if done else "up to date")
 
 
 @corpus_app.command("add")
@@ -484,6 +504,8 @@ def mcp(
     from citata.mcp_server import run
     from citata.service import Session
 
+    with _refusals(), connect() as conn:
+        db.check_current(conn)
     run(Session(person=person, as_of=as_of, groups=split_groups(groups), session_id=session))
 
 

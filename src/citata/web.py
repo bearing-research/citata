@@ -352,6 +352,8 @@ def app() -> FastAPI:
     async def lifespan(api: FastAPI) -> AsyncGenerator[None]:
         pool.open()
         try:
+            with pool.connection() as conn:
+                db.check_current(conn)  # refuse to serve a database whose schema is not this code's
             async with mcp.session_manager.run():
                 yield
         finally:

@@ -62,7 +62,7 @@ CITATA_TEST_DB=server uv run pytest # or use the server libpq finds (PGHOST, ...
 uv run pytest trial/tests           # the trial app's tests (Docker)
 uv run pytest -m 'not e2e'          # skip the end-to-end tests
 createdb citata_selftest
-psql -v ON_ERROR_STOP=1 -d citata_selftest -f src/citata/schema/kb.sql -f src/citata/schema/search.sql -f src/citata/schema/selftest.sql
+psql -v ON_ERROR_STOP=1 -d citata_selftest -f src/citata/schema/kb.sql -f src/citata/schema/upgrades.sql -f src/citata/schema/search.sql -f src/citata/schema/selftest.sql
 ```
 
 The command line is `uv run citata --help`; the README has a walk-through. CI runs the suite on PostgreSQL 18 (plain, ParadeDB's image, and through testcontainers). Locally, Docker is the easy path: the first run pulls the ParadeDB image (about 1.6 GB unpacked), after which a run takes about half a minute. Without Docker, any PostgreSQL 16 or later passes the tests except the pg_search ones. The schema self-test needs `psql` on the PATH in both cases. In a cloud development container, `dockerd` may need starting by hand (`sudo dockerd &`).
