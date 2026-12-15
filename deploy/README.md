@@ -132,6 +132,13 @@ Then, in Casdoor's console at `https://<CASDOOR_DOMAIN>` (user `admin`, `CASDOOR
    groups. Casdoor takes users only into an organisation that already has an application, hence this order.
 4. `docker compose up -d`, and sign in at `https://<CITATA_DOMAIN>`.
 
+Agents' MCP clients: register each agent harness as an application of its own in the same organisation (as in
+step 2, with the redirect URI the harness documents, and sign-up off), and give the harness that client ID. Casdoor
+can let clients register themselves (the organisation's dynamic client registration setting, at
+`/api/oauth/register?organization=<name>`), but as of v4.37.0 its metadata does not advertise that endpoint, so
+MCP clients do not find it, and the applications it makes issue groups as `<organisation>/<group>`, which match no
+read rule. Leave it off.
+
 Casdoor's own pictures are served from itself (`staticBaseUrl` cleared), not from its CDN. Its dump is checked for
 readability by `restore-test`; restoring it is a `pg_restore` into a new `casdoor` database owned by `casdoor`.
 
