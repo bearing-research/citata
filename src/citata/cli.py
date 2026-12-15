@@ -19,7 +19,7 @@ import psycopg
 import typer
 from vestigo.store import ArtifactStore
 
-from citata import load, objstore, provenance
+from citata import db, load, objstore, provenance
 from citata.db import connect, install_schema
 from citata.split import UnknownProfile, split
 
@@ -76,6 +76,9 @@ def _refusals() -> Generator[None, None, None]:
     except UnknownProfile as e:
         typer.echo(f"refused: {e.args[0]}", err=True)
         raise typer.Exit(2) from None
+    except db.SchemaOutOfDate as e:
+        typer.echo(f"refused: {e}", err=True)
+        raise typer.Exit(2) from None
     except (provenance.LedgerError, provenance.FetchError) as e:
         typer.echo(f"refused: {e}", err=True)
         raise typer.Exit(2) from None
@@ -107,6 +110,23 @@ def init(
         with _ledger(create=True) as ledger:
             if ledger is not None:
                 provenance.install_guards(ledger)
+
+
+@app.command()
+def upgrade(
+    check: Annotated[
+        bool, typer.Option(help="Only list the upgrades the database lacks; exit 1 if there are any.")
+    ] = False,
+) -> None:
+    """Bring the database's schema up to this version of citata: apply the upgrades it lacks, in order, each in
+    its own transaction. Take a backup first. The servers refuse to start until this has run."""
+    with _refusals(), connect() as conn:
+        if check:
+            todo = db.pending(conn)
+            typer.echo("\n".join(todo) if todo else "up to date")
+            raise typer.Exit(1 if todo else 0)
+        done = db.upgrade(conn)
+    typer.echo("applied: " + ", ".join(done) if done else "up to date")
 
 
 @corpus_app.command("add")
@@ -484,6 +504,8 @@ def mcp(
     from citata.mcp_server import run
     from citata.service import Session
 
+    with _refusals(), connect() as conn:
+        db.check_current(conn)
     run(Session(person=person, as_of=as_of, groups=split_groups(groups), session_id=session))
 
 
@@ -491,13 +513,33 @@ def mcp(
 def serve(
     host: Annotated[str, typer.Option()] = "127.0.0.1",
     port: Annotated[int, typer.Option()] = 8000,
+    workers: Annotated[int, typer.Option(min=1, help="Processes; each has its own pool of CITATA_DB_POOL.")] = 1,
+    without_proxy_secret: Annotated[
+        bool, typer.Option(help="Listen beyond this machine without CITATA_PROXY_SECRET (the network must ensure it).")
+    ] = False,
 ) -> None:
-    """Run the read API and search page."""
+    """Run the read API, the search page and the MCP endpoint (/mcp) for agents on other machines.
+
+    Who is asking comes from the signing-in proxy's headers. On an address other than this machine's, the server
+    refuses to start unless CITATA_PROXY_SECRET is set (the proxy sends it with every request), so that no one who
+    reaches the port directly can name a person."""
+    import ipaddress
+
     import uvicorn
 
-    from citata.web import app as web_app
+    try:
+        local = host == "localhost" or ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        local = False
+    if not local and not os.environ.get("CITATA_PROXY_SECRET") and not without_proxy_secret:
+        typer.echo(
+            f"refused: {host} is reachable from other machines, and without CITATA_PROXY_SECRET anyone who reaches "
+            "it can name any person; set it (and have the proxy send it), or pass --without-proxy-secret",
+            err=True,
+        )
+        raise typer.Exit(2)
 
-    uvicorn.run(web_app(), host=host, port=port)
+    uvicorn.run("citata.web:app", factory=True, host=host, port=port, workers=workers, timeout_graceful_shutdown=30)
 
 
 def main() -> None:

@@ -1,5 +1,6 @@
 -- Self-test of the controls in kb.sql. Run on a database that holds only the schema:
---   psql -v ON_ERROR_STOP=1 -d <db> -f src/citata/schema/kb.sql -f src/citata/schema/search.sql \
+--   psql -v ON_ERROR_STOP=1 -d <db> -f src/citata/schema/kb.sql -f src/citata/schema/upgrades.sql \
+--        -f src/citata/schema/search.sql \
 --        -f src/citata/schema/selftest.sql
 -- Everything happens in one transaction that is rolled back. The texts are invented for the test.
 
@@ -190,6 +191,11 @@ SELECT pg_temp.must_fail('deleting from the access log', $$DELETE FROM kb.access
 
 -- TRUNCATE skips row triggers, so it is refused on its own.
 SELECT pg_temp.must_refuse('emptying the access log', $$TRUNCATE kb.access_log$$);
+
+INSERT INTO kb.schema_upgrade (name) VALUES ('selftest');
+SELECT pg_temp.must_refuse('changing the record of upgrades', $$UPDATE kb.schema_upgrade SET name = 'other'$$);
+SELECT pg_temp.must_refuse('deleting the record of upgrades', $$DELETE FROM kb.schema_upgrade$$);
+SELECT pg_temp.must_refuse('emptying the record of upgrades', $$TRUNCATE kb.schema_upgrade$$);
 SELECT pg_temp.must_refuse('emptying the provisions', $$TRUNCATE kb.provision CASCADE$$);
 SELECT pg_temp.must_refuse('emptying the versions', $$TRUNCATE kb.version CASCADE$$);
 SELECT pg_temp.must_refuse('emptying the works, and so their versions', $$TRUNCATE kb.work CASCADE$$);

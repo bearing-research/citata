@@ -21,20 +21,35 @@ English only, and are not part of the API schema.
 from __future__ import annotations
 
 import datetime as dt
+import hmac
 import html
+import logging
 import os
-from collections.abc import Iterator
+import time
+from collections.abc import AsyncGenerator, Iterator, Mapping
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated, Any, Literal
 from urllib.parse import quote, urlencode
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
+import anyio
+import psycopg
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 from fastapi.templating import Jinja2Templates
+from mcp.server.transport_security import TransportSecuritySettings
+from psycopg_pool import PoolTimeout
+from starlette.routing import Route
+from starlette.types import ASGIApp, Receive, Scope, Send
 
-from citata import browse, objstore, schemas
-from citata.db import connect
-from citata.service import InvalidArgument, NotFound, Service, Session
+from citata import browse, db, mcp_server, objstore, oidc, schemas
+from citata.mcp_server import BUSY
+from citata.service import InvalidArgument, NotFound, NotSignedIn, Service, Session
+
+log = logging.getLogger("citata.web")
+HEALTH_TIMEOUT = 5  # seconds the health check waits for the database
+PROXY_HEADER = "x-citata-proxy-secret"
+OPEN_PATHS = ("/healthz",)  # answered without the proxy's secret: the container's health check calls them directly
 
 LABELS = {
     "en": {
@@ -80,24 +95,53 @@ LABELS = {
 }
 
 
-def get_session(
-    x_remote_user: Annotated[str | None, Header(include_in_schema=False)] = None,
-    x_remote_groups: Annotated[str | None, Header(include_in_schema=False)] = None,
-    x_citata_session: Annotated[str | None, Header(include_in_schema=False)] = None,
-    as_of: Annotated[dt.date | None, Query(description="The day answers are given for; default today")] = None,
+def session_from(
+    headers: Mapping[str, str],
+    as_of: dt.date | None = None,
+    claims: dict[str, Any] | None = None,
+    sign_in: oidc.Settings | None = None,
 ) -> Session:
-    if x_remote_user:
-        person, groups = x_remote_user, x_remote_groups or ""
+    """Who is asking: from a verified token's claims where `/mcp` signs agents in itself (citata.oidc), else from the
+    signing-in proxy's headers (or CITATA_DEV_PERSON in development). The date is `as_of` if given, else the
+    `X-Citata-As-Of` header (an MCP client sets it for its whole session), else today."""
+    h = {k.lower(): v for k, v in headers.items()}
+    client = None
+    if claims is not None and sign_in is not None:
+        person = oidc.person(sign_in, claims)
+        if person is None:
+            raise NotSignedIn("the token names no person")
+        groups: str | tuple[str, ...] = oidc.groups(sign_in, claims)
+        client = oidc.client(claims)
+    elif h.get("x-remote-user"):
+        person, groups = h["x-remote-user"], h.get("x-remote-groups", "")
     elif os.environ.get("CITATA_DEV_PERSON"):
         person, groups = os.environ["CITATA_DEV_PERSON"], os.environ.get("CITATA_DEV_GROUPS", "")
     else:
-        raise HTTPException(401, "not signed in")
+        raise NotSignedIn("not signed in")
+    if as_of is None and h.get("x-citata-as-of"):
+        try:
+            as_of = dt.date.fromisoformat(h["x-citata-as-of"].strip())
+        except ValueError:
+            raise InvalidArgument(f"X-Citata-As-Of is not a date (YYYY-MM-DD): {h['x-citata-as-of']!r}") from None
+    if isinstance(groups, str):
+        groups = tuple(g.strip() for g in groups.split(",") if g.strip())
     return Session(
         person=person,
         as_of=as_of or dt.date.today(),
-        session_id=x_citata_session,
-        groups=tuple(g.strip() for g in groups.split(",") if g.strip()),
+        session_id=h.get("x-citata-session"),
+        groups=groups,
+        client=client,
     )
+
+
+def get_session(
+    request: Request,
+    as_of: Annotated[dt.date | None, Query(description="The day answers are given for; default today")] = None,
+) -> Session:
+    try:
+        return session_from(request.headers, as_of)
+    except NotSignedIn as e:
+        raise HTTPException(401, str(e)) from None
 
 
 TEMPLATES = Jinja2Templates(directory=Path(__file__).resolve().parent / "templates")
@@ -114,8 +158,8 @@ def _linker(as_of: str):
     return href
 
 
-def get_service(session: Annotated[Session, Depends(get_session)]) -> Iterator[Service]:
-    with connect() as conn:
+def get_service(request: Request, session: Annotated[Session, Depends(get_session)]) -> Iterator[Service]:
+    with request.app.state.pool.connection() as conn:
         yield Service(conn, session)
 
 
@@ -269,14 +313,128 @@ def page_provision(svc: Service, ref: str) -> HTMLResponse:
     return _page(r["citation"], "".join(parts))
 
 
+class SignedIn:
+    """/mcp answers only a request the proxy named a person for (or CITATA_DEV_PERSON is set): 401 otherwise, so
+    that a proxy which stops sending the person shows as refused requests, not as tool errors inside 200s."""
+
+    def __init__(self, app: ASGIApp):
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http" and not dict(scope["headers"]).get(b"x-remote-user"):
+            if not os.environ.get("CITATA_DEV_PERSON"):
+                await JSONResponse({"detail": "not signed in"}, status_code=401)(scope, receive, send)
+                return
+        await self.app(scope, receive, send)
+
+
+class ProxySecret:
+    """Refuses every request that does not carry the signing-in proxy's shared secret (CITATA_PROXY_SECRET) in
+    `X-Citata-Proxy-Secret`, so that the identity headers are believed only from that proxy, even if the server is
+    reachable some other way. Off when the setting is empty; the health check is always answered."""
+
+    def __init__(self, app: ASGIApp, secret: str):
+        self.app = app
+        self.secret = secret.encode()
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http" and scope["path"] not in OPEN_PATHS:
+            given = dict(scope["headers"]).get(PROXY_HEADER.encode(), b"")
+            if not hmac.compare_digest(given, self.secret):
+                await JSONResponse({"detail": "not through the signing-in proxy"}, status_code=401)(
+                    scope, receive, send
+                )
+                return
+        await self.app(scope, receive, send)
+
+
+def _mcp_security() -> TransportSecuritySettings:
+    """The host names the MCP endpoint answers to (CITATA_ALLOWED_HOSTS, comma separated, such as kb.example.org or
+    kb.example.org:443), against DNS rebinding; default the local machine only, as uvicorn's default address."""
+    hosts = [h.strip() for h in os.environ.get("CITATA_ALLOWED_HOSTS", "").split(",") if h.strip()]
+    hosts = hosts or ["127.0.0.1", "localhost", "[::1]"]
+    hosts += [h + ":*" for h in hosts if ":" not in h.rpartition("]")[2]]  # any port as well, unless one is named
+    origins = [f"{scheme}://{h}" for h in hosts for scheme in ("http", "https")]
+    return TransportSecuritySettings(enable_dns_rebinding_protection=True, allowed_hosts=hosts, allowed_origins=origins)
+
+
+START_WAIT = 60.0  # seconds the server waits at start for the database to answer (it may start after the server)
+
+
+async def _schema_check(pool) -> None:
+    """Refuse to serve a database whose schema is not this code's (db.SchemaOutOfDate). Waits up to START_WAIT for
+    the database to answer first, as a server started with its database must."""
+    deadline = time.monotonic() + START_WAIT
+    while True:
+        try:
+            with pool.connection(timeout=5) as conn:
+                db.check_current(conn)
+            return
+        except (PoolTimeout, psycopg.OperationalError) as e:
+            if time.monotonic() > deadline:
+                raise
+            log.warning("waiting for the database: %s", type(e).__name__)
+            await anyio.sleep(2)
+
+
 def app() -> FastAPI:
+    pool = db.pool()
+    sign_in = oidc.settings()
+    mcp = mcp_server.build_http(pool, session_from, sign_in)
+    # stateless: each MCP request stands alone, so any worker can answer it and a restart loses no session
+    mcp_app = mcp.streamable_http_app(
+        streamable_http_path="/mcp", stateless_http=True, json_response=True, transport_security=_mcp_security()
+    )
+
+    @asynccontextmanager
+    async def lifespan(api: FastAPI) -> AsyncGenerator[None]:
+        pool.open()
+        try:
+            await _schema_check(pool)
+            async with mcp.session_manager.run():
+                yield
+        finally:
+            pool.close()
+
     api = FastAPI(
         title="citata",
         summary="Read API of a knowledge base of precisely cited text",
         version="0.0.1",
         docs_url=None,
         redoc_url=None,
+        lifespan=lifespan,
     )
+    api.state.pool = pool
+    if secret := os.environ.get("CITATA_PROXY_SECRET", ""):
+        api.add_middleware(ProxySecret, secret=secret)
+    # /mcp itself, not a mount (which would redirect /mcp to /mcp/), and with token sign-in its protected resource
+    # metadata; without, /mcp answers only requests the proxy named a person for
+    if sign_in is None:
+        mcp_routes = [Route(r.path, SignedIn(r.endpoint)) if isinstance(r, Route) else r for r in mcp_app.routes]
+    else:
+        # the SDK's bearer-token middleware sits on its own app; put it around /mcp here
+        mcp_routes = []
+        for r in mcp_app.routes:
+            if isinstance(r, Route) and r.path == "/mcp":
+                endpoint: ASGIApp = r.app
+                for cls, args, kwargs in reversed(mcp_app.user_middleware):
+                    endpoint = cls(endpoint, *args, **kwargs)
+                r = Route(r.path, endpoint)
+            mcp_routes.append(r)
+    api.router.routes.extend(mcp_routes)
+
+    @api.get("/healthz", include_in_schema=False)
+    def healthz():
+        """The database answers, on a connection of its own (not from the pool, so a busy server is not reported as
+        down): 200, else 503. For a container's health check or a load balancer."""
+        try:
+            with psycopg.connect(os.environ.get("CITATA_DSN", ""), connect_timeout=HEALTH_TIMEOUT) as conn:
+                conn.execute(f"SET statement_timeout = '{HEALTH_TIMEOUT}s'")  # a lock held by a load does not hang it
+                conn.execute("SELECT 1 FROM kb.corpus LIMIT 1")
+        except psycopg.Error as e:
+            log.warning("health check: the database does not answer: %s", type(e).__name__)
+            return JSONResponse({"ok": False}, status_code=503)
+        return {"ok": True}
 
     @api.exception_handler(NotFound)
     def not_found(request: Request, exc: NotFound) -> Response:
@@ -295,6 +453,12 @@ def app() -> FastAPI:
     @api.exception_handler(browse.BrowseRefused)
     def browse_refused(request: Request, exc: browse.BrowseRefused) -> Response:
         return _page("Forbidden", f"<p>{_e(exc)}</p>", 403)
+
+    @api.exception_handler(PoolTimeout)
+    @api.exception_handler(psycopg.errors.QueryCanceled)
+    def busy(request: Request, exc: Exception) -> JSONResponse:
+        log.warning("%s on %s", type(exc).__name__, request.url.path)
+        return JSONResponse({"detail": BUSY}, status_code=503, headers={"Retry-After": "5"})
 
     @api.exception_handler(objstore.ObjectError)
     def object_error(request: Request, exc: objstore.ObjectError) -> JSONResponse:

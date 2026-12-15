@@ -1,0 +1,47 @@
+# HTTPS in front of citata. People (browsers) are signed in by oauth2-proxy through the organisation's OpenID Connect
+# provider: every request is first sent to it (forward_auth); only a 2xx answer lets the request on, with the person
+# and groups it names copied into X-Remote-User and X-Remote-Groups, and a 401 sends the browser to sign in. Agents
+# use /mcp with a bearer token, which citata checks itself, so /mcp and its metadata skip forward_auth. Whatever a
+# client sent in the identity headers, or in the proxy secret's, is removed first, so only this proxy can set them.
+# where compose.casdoor.yaml mounts the provider's own site; nothing there without it
+import /etc/caddy/sites/*.caddy
+
+(citata) {
+	reverse_proxy citata:8000 {
+		header_up X-Citata-Proxy-Secret {$CITATA_PROXY_SECRET}
+	}
+}
+
+{$CITATA_DOMAIN} {
+	encode zstd gzip
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		X-Frame-Options DENY
+		Referrer-Policy same-origin
+		X-Robots-Tag "noindex, nofollow"
+	}
+	route {
+		# the health check is for compose inside; an uptime monitor checks the site itself
+		respond /healthz 404
+		request_header -X-Remote-User
+		request_header -X-Remote-Groups
+		request_header -X-Citata-Proxy-Secret
+		# signing in and out (/oauth2/sign_in, /oauth2/callback, /oauth2/sign_out)
+		reverse_proxy /oauth2/* oauth2-proxy:4180
+		# agents: citata checks the bearer token (401 with where to get one, RFC 9728)
+		@agents path /mcp /.well-known/oauth-protected-resource /.well-known/oauth-protected-resource/*
+		handle @agents {
+			import citata
+		}
+		forward_auth oauth2-proxy:4180 {
+			uri /oauth2/auth
+			copy_headers X-Auth-Request-Preferred-Username>X-Remote-User X-Auth-Request-Groups>X-Remote-Groups
+			@signin status 401
+			handle_response @signin {
+				redir * /oauth2/sign_in?rd={uri} 302
+			}
+		}
+		import citata
+	}
+}

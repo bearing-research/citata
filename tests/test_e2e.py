@@ -17,6 +17,7 @@ import httpx2
 import pytest
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
+from mcp.client.streamable_http import streamable_http_client
 
 from citata.db import connect
 
@@ -146,6 +147,30 @@ def test_mcp_over_stdio(env):
     with connect(env["CITATA_DSN"]) as conn:
         log = conn.execute("SELECT action FROM kb.access_log WHERE session_id = 'e2e' ORDER BY 1").fetchall()
     assert {r["action"] for r in log} >= {"search", "get"}
+
+
+def test_mcp_over_http(server, env):
+    """An agent on another machine: the MCP SDK's HTTP client against `citata serve`, the person from the proxy's
+    header and the date and session from the harness's."""
+    headers = {"X-Remote-User": "e2e-remote", "X-Citata-As-Of": "2025-06-30", "X-Citata-Session": "e2e-http"}
+
+    async def go():
+        async with (
+            httpx2.AsyncClient(headers=headers, timeout=30) as http,
+            streamable_http_client(f"{server.base_url}/mcp", http_client=http) as (read, write),
+            ClientSession(read, write) as session,
+        ):
+            await session.initialize()
+            tools = {t.name for t in (await session.list_tools()).tools}
+            get = await session.call_tool("kb_get", {"ref": "DAM#第四条"})
+            return tools, get
+
+    tools, get = asyncio.run(go())
+    assert tools == {"kb_search", "kb_expand", "kb_get", "kb_versions", "kb_related"}
+    assert not get.is_error and _data(get)["citation"] == "DAM@2024-12-01#第四条"
+    with connect(env["CITATA_DSN"]) as conn:
+        log = conn.execute("SELECT person FROM kb.access_log WHERE session_id = 'e2e-http'").fetchall()
+    assert {r["person"] for r in log} == {"e2e-remote"}
 
 
 @pytest.mark.skipif(shutil.which("uv") is None, reason="needs uv")

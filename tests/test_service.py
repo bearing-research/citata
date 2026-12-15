@@ -21,7 +21,7 @@ def svc(kb, service):
 
 @pytest.mark.skipif(shutil.which("psql") is None, reason="needs psql")
 def test_schema_selftest(make_db):
-    files = [str(SCHEMA_DIR / f) for f in ("kb.sql", "search.sql", "selftest.sql")]
+    files = [str(SCHEMA_DIR / f) for f in ("kb.sql", "upgrades.sql", "search.sql", "selftest.sql")]
     args = ["psql", "-X", "-q", "-v", "ON_ERROR_STOP=1", "-d", make_db()]
     for f in files:
         args += ["-f", f]

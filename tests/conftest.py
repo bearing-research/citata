@@ -9,7 +9,7 @@ empty one.
 Databases: `empty_db` (a fresh database with the schema), `conn` (a connection to it), `law_conn` (the same with
 the corpus `law`: cjk_bigram, legal_zh, confirmation and dates on), `load_dam` (loads a test regulation into
 `law` as work DAM), `kb` and `kb_bm25` (loaded knowledge bases shared by read-only tests), `service` (a Service
-for a database and a date).
+for a database and a date), `web_app` (the read API and MCP endpoint as a started test client).
 Ingestion ledger: `ledger` (a vestigo ledger in `empty_db`'s database, schema `ledger`, guards installed, its bytes in
 the test's own directory; CITATA_LEDGER and CITATA_DSN point at them), `web_files` (a directory served over HTTP on
 localhost: `web_files.put(name, bytes)` returns the URL).
@@ -204,6 +204,25 @@ def service() -> Iterator[Callable[..., Service]]:
         c.close()
 
 
+@pytest.fixture
+def web_app() -> Iterator[Callable[[], Any]]:
+    """Start the web app (`citata.web.app()`, its pool and MCP endpoint) as a test client: `web_app()`, after the
+    environment (CITATA_DSN, ...) is set. Each client is stopped after the test."""
+    from fastapi.testclient import TestClient
+
+    from citata.web import app
+
+    started: list[TestClient] = []
+
+    def make() -> TestClient:
+        started.append(TestClient(app()).__enter__())
+        return started[-1]
+
+    yield make
+    for c in reversed(started):
+        c.__exit__(None, None, None)
+
+
 # ----------------------------------------------------------------------------------------------- knowledge bases
 
 
@@ -330,6 +349,7 @@ def web_files(tmp_path) -> Iterator[Any]:
             return base + path
 
         def put(self, name: str, data: bytes) -> str:
+            (root / name).parent.mkdir(parents=True, exist_ok=True)
             (root / name).write_bytes(data)
             return base + name
 
