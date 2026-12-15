@@ -731,3 +731,15 @@ def test_a_quotation_folds_width_but_not_numbers_written_otherwise():
     assert _quote_form("三十日内，经办人员（一）１０") == _quote_form("三十日内,经办人员 (一)10")
     assert _quote_form("10⁵次") != _quote_form("105次")  # NFKC would make these the same
     assert _quote_form("①") != _quote_form("1")
+
+
+def test_compound_variants_stop_at_the_cap():
+    # a pasted paragraph is one word: 30 listed terms inside it must not multiply into 2**30 forms
+    pairs = [(chr(0x4E00 + 2 * i) * 2, chr(0x4E01 + 2 * i) * 2) for i in range(30)]
+    syn = {a: [b] for a, b in pairs} | {b: [a] for a, b in pairs}
+    word = "".join(a for a, _ in pairs)
+    forms = fts._variants([word], sorted(syn, key=len, reverse=True), syn)
+    assert len(forms) == fts.MAX_VARIANTS and forms[0] == word and len(set(forms)) == len(forms)
+    # whole-word synonyms beyond the cap are all kept, with no variants added
+    many = [word, *(f"同义{i}" for i in range(20))]
+    assert fts._variants(many, sorted(syn, key=len, reverse=True), syn) == many

@@ -197,7 +197,7 @@ def synonyms(cur, corpus_key: str, norm) -> dict[str, list[str]]:
 
 
 CJK_TERM = re.compile(r"[\u3400-\u9fff\uf900-\ufaff]{2,}")
-MAX_VARIANTS = 16  # forms of one query word searched at most, itself included
+MAX_VARIANTS = 16  # forms of one query word with compound variants, itself and its whole-word synonyms included
 
 
 def terms(cur, corpus_key: str, query: str, tokenizer: str, compounds: bool = False) -> list[list[str]]:
@@ -215,11 +215,29 @@ def terms(cur, corpus_key: str, query: str, tokenizer: str, compounds: bool = Fa
     for w in query_words(query):
         n = norm(w)
         forms = [n, *(x for x in syn.get(n, []) if x != n)]
-        for k in parts if compounds else ():
-            for f in list(forms):
-                if k != f and k in f:
-                    forms.extend(v for v in (f.replace(k, e) for e in syn[k]) if v not in forms)
-        out.append(forms[:MAX_VARIANTS])
+        if compounds:
+            forms = _variants(forms, parts, syn)
+        out.append(forms)
+    return out
+
+
+def _variants(forms: list[str], parts: list[str], syn: dict[str, list[str]]) -> list[str]:
+    """forms, then forms with a listed term inside replaced by an equivalent, until MAX_VARIANTS forms in all (the
+    whole-word synonyms already in forms are all kept). Stops at the cap, so a long word holding many listed terms
+    costs at most MAX_VARIANTS forms per term."""
+    seen = set(forms)
+    out = list(forms)
+    for k in parts:
+        for f in list(out):
+            if k == f or k not in f:
+                continue
+            for e in syn[k]:
+                if len(out) >= max(MAX_VARIANTS, len(forms)):
+                    return out
+                v = f.replace(k, e)
+                if v not in seen:
+                    seen.add(v)
+                    out.append(v)
     return out
 
 
