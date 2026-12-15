@@ -60,6 +60,12 @@ def test_fetch_sends_a_url_outside_ascii_percent_encoded(ledger, web_files):
     assert provenance.trace(ledger, ref)["params"]["url"] == url + "?title=第一条"  # recorded as given
     assert provenance.request_url("https://例子.cn/a%20b/条?x=1#f") == ("https://xn--fsqu00a.cn/a%20b/%E6%9D%A1?x=1")
     assert provenance.request_url("http://[::1]:8080/页") == "http://[::1]:8080/%E9%A1%B5"
+    assert got.final_url == url + "?title=第一条" and provenance.file_name(got) == "条例 2.txt"
+    assert provenance.request_url("http://h/a[1]|b?q='x'&e=") == "http://h/a[1]|b?q=%27x%27&e="
+    assert provenance.request_url("http://h/x?") == "http://h/x?"
+    for bad in ("http://[::1/x", "http://[abc]/x", "https://faß.de/x"):
+        with pytest.raises(provenance.FetchError):
+            provenance.request_url(bad)
 
 
 def test_fetch_refuses_errors_and_other_schemes(ledger, web_files):
