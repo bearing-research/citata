@@ -11,7 +11,7 @@
 · <a href="{{ href('/browse/search', q=query, corpus=corpus) }}">explain without it</a></p>{% endif %}
 <p class="muted small">Every word is required; a word matches if it or one of its synonyms does. Words and synonyms are shown as searched, after the same normalising as the indexed text (for Chinese: full-width forms, variant characters, numbers). Search falls back to any word when every word finds nothing, as this page does; it says which ran. Only the version of each work in force on {{ as_of }} is searched. A query that reads as a citation is also looked up as one on the search page; that is not shown here.</p>
 {% if query %}{% for e in corpora %}
-<h2>{{ e.corpus.corpus_key }} <span class="muted small">tokenizer <code>{{ e.corpus.tokenizer }}</code>{% if e.match_mode %}, {{ "every word" if e.match_mode == "all" else "any word (no provision has every word)" }}{% endif %}</span></h2>
+<h2>{{ e.corpus.corpus_key }} <span class="muted small">tokenizer <code>{{ e.corpus.tokenizer }}</code>{% if e.match_mode %}, {{ ("every word, with synonyms inside compound words (none has every word as typed)" if e.compounds else "every word") if e.match_mode == "all" else "any word (no provision has every word)" }}{% endif %}</span></h2>
 {% if e.problem %}<p class=bad>{{ e.problem }}</p>{% else %}
 <table><tr><th>Word</th><th>Searched as</th><th>Tokens</th><th>Query</th>{% if e.target %}<th>This provision</th>{% endif %}</tr>
 {% for t in e.terms %}{% set ti = loop.index0 %}{% for a in t.alternatives %}<tr>{% if loop.first %}<td rowspan="{{ t.alternatives | length }}">{{ t.word }}</td>{% endif %}

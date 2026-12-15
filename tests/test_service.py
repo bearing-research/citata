@@ -62,6 +62,24 @@ def test_synonyms_widen_search(svc):
     assert [h["citation"] for h in svc().kb_search("数字档案 开放格式")["hits"]] == ["DAM@2024-12-01#第六条"]
 
 
+def test_synonyms_inside_a_compound_word(svc):
+    # 数字档案应当 is one word of the query; the listed term inside it is replaced by its equivalent (电子档案应当)
+    r = svc().kb_search("数字档案应当 开放格式")
+    assert r["match_mode"] == "all" and [h["citation"] for h in r["hits"]] == ["DAM@2024-12-01#第六条"]
+
+
+def test_compound_variants_only_when_the_words_as_typed_find_nothing(svc):
+    s = svc()
+    cur = s.conn.cursor()
+    assert fts.terms(cur, "law", "数字档案应当", "cjk_bigram") == [["数字档案应当"]]
+    assert fts.terms(cur, "law", "数字档案应当", "cjk_bigram", compounds=True) == [["数字档案应当", "电子档案应当"]]
+    # 电子档案应当 is in the text as typed, so its variant 数字档案应当 is not searched or shown
+    r = s.kb_search("电子档案应当 开放格式")
+    assert r["match_mode"] == "all" and [h["citation"] for h in r["hits"]] == ["DAM@2024-12-01#第六条"]
+    plan = fts.plan(cur, "law", "cjk_bigram", "电子档案应当", dt.date(2026, 1, 1), {}, 10)
+    assert plan[0] == [["电子档案应当"]]
+
+
 def test_a_name_finds_its_provision_first(svc):
     r = svc().kb_search("档案移交时限条款 是什么")
     first = r["hits"][0]
@@ -713,3 +731,15 @@ def test_a_quotation_folds_width_but_not_numbers_written_otherwise():
     assert _quote_form("三十日内，经办人员（一）１０") == _quote_form("三十日内,经办人员 (一)10")
     assert _quote_form("10⁵次") != _quote_form("105次")  # NFKC would make these the same
     assert _quote_form("①") != _quote_form("1")
+
+
+def test_compound_variants_stop_at_the_cap():
+    # a pasted paragraph is one word: 30 listed terms inside it must not multiply into 2**30 forms
+    pairs = [(chr(0x4E00 + 2 * i) * 2, chr(0x4E01 + 2 * i) * 2) for i in range(30)]
+    syn = {a: [b] for a, b in pairs} | {b: [a] for a, b in pairs}
+    word = "".join(a for a, _ in pairs)
+    forms = fts._variants([word], sorted(syn, key=len, reverse=True), syn)
+    assert len(forms) == fts.MAX_VARIANTS and forms[0] == word and len(set(forms)) == len(forms)
+    # whole-word synonyms beyond the cap are all kept, with no variants added
+    many = [word, *(f"同义{i}" for i in range(20))]
+    assert fts._variants(many, sorted(syn, key=len, reverse=True), syn) == many
