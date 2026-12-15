@@ -224,12 +224,43 @@ class Fetched:
     fetched_at: dt.datetime
 
 
+def request_url(url: str) -> str:
+    """The URL as it goes on the wire: a host in another script in IDNA, other characters outside ASCII
+    percent-encoded as UTF-8 (as a browser sends them); escapes already present are kept. The ledger records
+    the URL as given."""
+    parts = urllib.parse.urlsplit(url)
+    host = parts.hostname or ""
+    try:
+        host = host.encode("idna").decode("ascii")
+    except UnicodeError as e:
+        raise FetchError(f"{url}: invalid host name: {e}") from None
+    netloc = f"[{host}]" if ":" in host else host
+    try:
+        port = parts.port
+    except ValueError as e:
+        raise FetchError(f"{url}: {e}") from None
+    if port is not None:
+        netloc += f":{port}"
+    if parts.username is not None:
+        raise FetchError(f"{url}: a URL with a user name is not fetched")
+    safe = "/%:@!$&'()*+,;=-._~?"
+    return urllib.parse.urlunsplit(
+        (
+            parts.scheme,
+            netloc,
+            urllib.parse.quote(parts.path, safe=safe),
+            urllib.parse.quote(parts.query, safe=safe),
+            "",
+        )
+    )
+
+
 def download(url: str) -> Fetched:
     """GET a URL (redirects followed). Refused for anything but http(s), an error status, or an answer past
     MAX_FETCH bytes."""
     if not re.match(r"^https?://", url):
         raise FetchError(f"{url}: only http and https URLs are fetched")
-    req = urllib.request.Request(url, headers={"User-Agent": f"citata/{tool_version()}"})
+    req = urllib.request.Request(request_url(url), headers={"User-Agent": f"citata/{tool_version()}"})
     try:
         with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
             data = r.read(MAX_FETCH + 1)
