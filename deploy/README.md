@@ -120,15 +120,24 @@ docker compose up -d casdoor proxy
 
 Then, in Casdoor's console at `https://<CASDOOR_DOMAIN>` (user `admin`, `CASDOOR_ADMIN_PASSWORD`; change it there):
 
-1. Add an organisation for your people (the built-in one takes no new users), its groups (the names corpora's read
-   rules use), and its people or a sign-in provider (WeCom, DingTalk, Lark, LDAP) that brings them in.
+1. Add an organisation for your people (the built-in one takes no new users) and its groups (the names corpora's
+   read rules use).
 2. Add an application in that organisation: redirect URI `https://<CITATA_DOMAIN>/oauth2/callback`; grant types
    authorization code and refresh token (and client credentials if service accounts use it); token format
    `JWT-Custom` with the token fields `Name` and `Groups` and the group format `Name`, so tokens carry `name` and
    `groups` as names. Turn **sign-up off** on it (Casdoor allows it by default; anyone could then make an account
    and sign in). Put its client ID and secret in `.env` (`OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET`). Tokens name the
    person by `name`, the account name (`compose.casdoor.yaml` sets that).
-3. `docker compose up -d`, and sign in at `https://<CITATA_DOMAIN>`.
+3. Add the people, or a sign-in provider (WeCom, DingTalk, Lark, LDAP) that brings them in, and put each in their
+   groups. Casdoor takes users only into an organisation that already has an application, hence this order.
+4. `docker compose up -d`, and sign in at `https://<CITATA_DOMAIN>`.
+
+Agents' MCP clients: register each agent harness as an application of its own in the same organisation (as in
+step 2, with the redirect URI the harness documents, and sign-up off), and give the harness that client ID. Casdoor
+can let clients register themselves (the organisation's dynamic client registration setting, at
+`/api/oauth/register?organization=<name>`), but as of v4.37.0 its metadata does not advertise that endpoint, so
+MCP clients do not find it, and the applications it makes issue groups as `<organisation>/<group>`, which match no
+read rule. Leave it off.
 
 Casdoor's own pictures are served from itself (`staticBaseUrl` cleared), not from its CDN. Its dump is checked for
 readability by `restore-test`; restoring it is a `pg_restore` into a new `casdoor` database owned by `casdoor`.
