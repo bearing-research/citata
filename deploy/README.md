@@ -15,8 +15,8 @@ The trial app (`trial/deploy/`) is a different thing: a testing tool that calls 
   oauth2-proxy, or any service that answers 2xx with the person (and groups) in response headers, and 401 or a
   redirect otherwise. Agents on other machines sign in through the same service, with whatever it offers machines
   (a bearer token, a client certificate).
-- **Which database image.** `paradedb/paradedb` carries pg_search (AGPL-3.0) for corpora with a `pdb:*` tokenizer;
-  plain `postgres:18` serves `pg:*` and `cjk_bigram` corpora only (`CITATA_DB_IMAGE`).
+- **Which database image** (`CITATA_DB_IMAGE`, no default). `paradedb/paradedb` carries pg_search (AGPL-3.0) for
+  corpora with a `pdb:*` tokenizer; plain `postgres:18` serves `pg:*` and `cjk_bigram` corpora only.
 - **Who confirms versions** (the librarian) and **which date agents answer for** (`X-Citata-As-Of`, below).
 
 ## How a request is trusted
@@ -42,8 +42,9 @@ cp .env.example .env            # fill it in: passwords, CITATA_PROXY_SECRET (op
 docker compose build
 docker compose up -d db
 docker compose run --rm loader citata init --pg-search     # without --pg-search on postgres:18
-set -a; . ./.env; set +a
-docker compose exec -T db psql -v ON_ERROR_STOP=1 -U citata -d citata -v app_password="$CITATA_APP_PASSWORD" < roles.sql
+set -a; . ./.env; set +a                                   # roles.sql reads the password from the environment
+docker compose exec -T -e CITATA_APP_PASSWORD db \
+  sh -c 'psql -v ON_ERROR_STOP=1 -U citata -d citata -v app_password="$CITATA_APP_PASSWORD"' < roles.sql
 docker compose up -d
 ```
 
@@ -70,9 +71,11 @@ one server answers everyone; each call still sees only what the caller's groups 
 ```
 cd citata && git pull
 cd deploy && docker compose build
+set -a; . ./.env; set +a
 docker compose run --rm backup now                       # a backup first
 docker compose run --rm loader citata upgrade            # applies the schema upgrades the new code brings
-docker compose exec -T db psql -v ON_ERROR_STOP=1 -U citata -d citata -v app_password="$CITATA_APP_PASSWORD" < roles.sql
+docker compose exec -T -e CITATA_APP_PASSWORD db \
+  sh -c 'psql -v ON_ERROR_STOP=1 -U citata -d citata -v app_password="$CITATA_APP_PASSWORD"' < roles.sql
 docker compose up -d
 ```
 
@@ -85,14 +88,18 @@ pages. Rolling back the code past an upgrade means restoring the backup taken be
 The `backup` service makes, every night at `BACKUP_AT` (in `CITATA_TZ`), a dump of the database, a tar of the object
 store (the original files, by hash) and a tar of the ingestion ledger's files in `deploy/backups/`, and keeps the
 newest `BACKUP_KEEP` of each. A failed run removes its partial files, keeps everything older and logs
-`backup FAILED`. `docker compose run --rm backup now` makes one at once.
+`backup FAILED`. `docker compose run --rm backup now` makes one at once (it waits if the nightly one is running).
+The files are readable by root on the host only: the dump holds the access log, who read what.
 
 **Copy `deploy/backups/` off this host.** A backup on the same disk is lost with the host. Any tool that copies a
 directory works: a cron job with `rsync` or `rclone` to another machine or an object store, after `BACKUP_AT`.
 
 **Test the backups.** `docker compose run --rm backup restore-test` restores the newest backup into a scratch
-database (dropped afterwards), checks every version's original file in the restored store against its hash, and
-compares the restored tables' row counts with the live database. It exits 1 on any difference. Run it after the
+database (dropped afterwards), checks every version's original file in the restored store against its hash, checks
+that the ledger tar has a file for every version the restored ledger records, and compares the restored tables' row
+counts with the live database. It exits 1 when a file is missing or damaged, the ledger tar is short, a table is
+empty in the backup but not live, or the backup has more rows than live. Fewer rows than live is not an error,
+since loads after the backup add rows; read the counts it prints. Run it after the
 first backup, after each update, and from time to time (a weekly cron job).
 
 To restore for real: stop the service (`docker compose stop citata`), drop and create the `citata` database,

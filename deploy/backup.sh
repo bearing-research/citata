@@ -9,14 +9,19 @@
 #                  backup restore-test). Exits 1 on any difference.
 # A backup on the host's own disk is lost with the host: copy /backups elsewhere (README.md).
 set -eu
+umask 077  # the dumps hold the access log (who read what): only root on the host reads them
 KEEP="${BACKUP_KEEP:-14}"
 AT="${BACKUP_AT:-03:00}"
 case "$KEEP" in '' | *[!0-9]* | 0) echo "BACKUP_KEEP must be a whole number of 1 or more" >&2; exit 2 ;; esac
+date -d "$AT" +%s >/dev/null 2>&1 || { echo "BACKUP_AT must be a time of day such as 03:00, not $AT" >&2; exit 2; }
+# one run at a time (the nightly one and a `now` before an update): a second waits for the first
+exec 9>/backups/.lock
 PARTS="citata objects ledger"
 stamp=
 
 dump() {
-  rm -f /backups/.citata-* /backups/.objects-* /backups/.ledger-*  # left by a run that was killed
+  flock 9
+  rm -f /backups/.citata-* /backups/.objects-* /backups/.ledger-*  # left by a run that was killed (we hold the lock)
   stamp=$(date +%Y-%m-%dT%H%M%S)
   # each to a hidden temporary name first; renamed only once every part has succeeded
   pg_dump -h db -U citata -Fc -f "/backups/.citata-$stamp.dump" citata || return 1
@@ -36,6 +41,7 @@ dump() {
   done
   echo "backup $stamp done"
   stamp=
+  flock -u 9
 }
 
 failed() {
@@ -44,20 +50,25 @@ failed() {
   [ -z "$stamp" ] || rm -f "/backups/citata-$stamp.dump" "/backups/objects-$stamp.tar" "/backups/ledger-$stamp.tar"
   stamp=
   echo "backup FAILED; nothing older removed" >&2
+  flock -u 9
 }
 
 restore_test() {
+  flock 9  # not while a backup is being written
   dump=$(ls -1t /backups/citata-*.dump 2>/dev/null | head -n 1)
   [ -n "$dump" ] || { echo "restore-test: no backup in /backups" >&2; return 1; }
   s=${dump#/backups/citata-}; s=${s%.dump}
   objects="/backups/objects-$s.tar"
-  [ -f "$objects" ] || { echo "restore-test: $objects is missing" >&2; return 1; }
+  ledger="/backups/ledger-$s.tar"
+  for f in "$objects" "$ledger"; do
+    [ -f "$f" ] || { echo "restore-test: $f is missing" >&2; return 1; }
+  done
   echo "restore-test: backup $s"
   scratch=citata_restore_test
-  work=$(mktemp -d)
+  work=$(mktemp -d) || return 1
   trap 'rm -rf "$work"; dropdb -h db -U citata --if-exists --force "$scratch" >/dev/null 2>&1 || true' EXIT
-  dropdb -h db -U citata --if-exists --force "$scratch" 2>/dev/null
-  createdb -h db -U citata "$scratch"
+  dropdb -h db -U citata --if-exists --force "$scratch" 2>/dev/null || return 1
+  createdb -h db -U citata "$scratch" || return 1
   # ParadeDB's own schema exists already in a new database: that one error is expected
   pg_restore -h db -U citata -d "$scratch" --no-owner "$dump" 2>"$work/restore.log" || true
   if grep -v 'schema "paradedb" already exists\|errors ignored on restore\|while PROCESSING TOC\|Error from TOC entry\|Command was: CREATE SCHEMA paradedb' \
@@ -66,12 +77,14 @@ restore_test() {
     echo "restore-test FAILED: pg_restore reported errors" >&2
     return 1
   fi
-  mkdir "$work/objects"
-  tar -C "$work/objects" -xf "$objects"
+  mkdir "$work/objects" "$work/ledger" || return 1
+  tar -C "$work/objects" -xf "$objects" || { echo "restore-test FAILED: $objects does not unpack" >&2; return 1; }
+  tar -C "$work/ledger" -xf "$ledger" || { echo "restore-test FAILED: $ledger does not unpack" >&2; return 1; }
   q() { psql -h db -U citata -d "$1" -AtX -v ON_ERROR_STOP=1 -c "$2"; }
   bad=0
   count=0
-  for h in $(q "$scratch" "SELECT DISTINCT source_hash FROM kb.version WHERE source_hash IS NOT NULL"); do
+  hashes=$(q "$scratch" "SELECT DISTINCT source_hash FROM kb.version WHERE source_hash IS NOT NULL") || return 1
+  for h in $hashes; do
     count=$((count + 1))
     f="$work/objects/$(echo "$h" | cut -c1-2)/$(echo "$h" | cut -c3-)"
     if [ ! -f "$f" ]; then
@@ -80,11 +93,21 @@ restore_test() {
       echo "  damaged in the store: $h" >&2; bad=1
     fi
   done
+  live_hashes=$(q citata "SELECT count(DISTINCT source_hash) FROM kb.version WHERE source_hash IS NOT NULL") || return 1
+  [ "$count" -gt 0 ] || [ "$live_hashes" -eq 0 ] || { echo "  no original files in the backup" >&2; bad=1; }
   echo "  $count original files checked against their hashes"
-  # the restored counts against the live database (equal unless a load ran after the backup: then live has more)
+  # the ingestion ledger: a file for every version it records (its full check is citata verify --ledger, after a
+  # real restore)
+  if [ "$(q "$scratch" "SELECT to_regclass('ledger.artifact_versions') IS NOT NULL")" = t ]; then
+    recorded=$(q "$scratch" "SELECT count(*) FROM ledger.artifact_versions") || return 1
+    files=$(find "$work/ledger" -type f | wc -l)
+    echo "  ledger: $recorded versions recorded, $files files"
+    [ "$files" -ge "$recorded" ] || { echo "  the ledger tar has fewer files than the ledger records" >&2; bad=1; }
+  fi
+  # the restored counts against the live database: equal, unless a load ran after the backup (then live has more)
   for t in kb.corpus kb.work kb.version kb.provision kb.relation kb.schema_upgrade; do
-    restored=$(q "$scratch" "SELECT count(*) FROM $t")
-    live=$(q citata "SELECT count(*) FROM $t")
+    restored=$(q "$scratch" "SELECT count(*) FROM $t") || return 1
+    live=$(q citata "SELECT count(*) FROM $t") || return 1
     echo "  $t: $restored restored, $live live"
     [ "$restored" -le "$live" ] || { echo "  $t has more rows in the backup than live" >&2; bad=1; }
     [ "$restored" -gt 0 ] || [ "$live" -eq 0 ] || { echo "  $t is empty in the backup" >&2; bad=1; }

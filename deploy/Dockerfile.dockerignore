@@ -5,7 +5,10 @@
 **/.ruff_cache
 **/.env
 tests
-trial
+# trial/ is a workspace member uv expects to find; its tests, deployment and exports are not needed
+trial/tests
+trial/deploy
+trial/export
 objects
 sources/out
 deploy/backups

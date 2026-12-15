@@ -96,3 +96,4 @@ jobs:
           CITATA_PROXY_SECRET: z
           CITATA_DOMAIN: kb.example.org
           AUTH_UPSTREAM: auth:9091
+          CITATA_DB_IMAGE: postgres:18

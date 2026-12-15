@@ -12,9 +12,9 @@ x-logging: &logging
 
 services:
   db:
-    # paradedb/paradedb carries pg_search (AGPL-3.0) for pdb:* corpora; postgres:18 serves pg:* and cjk_bigram
-    # corpora alone. Which one a deployment runs is the owner's decision.
-    image: ${CITATA_DB_IMAGE:-paradedb/paradedb:0.27.2-pg18}
+    # paradedb/paradedb:0.27.2-pg18 carries pg_search (AGPL-3.0) for pdb:* corpora; postgres:18 serves pg:* and
+    # cjk_bigram corpora alone. Which one a deployment runs is the owner's decision, so there is no default.
+    image: ${CITATA_DB_IMAGE:?set CITATA_DB_IMAGE in deploy/.env (paradedb/paradedb:0.27.2-pg18 or postgres:18)}
     restart: unless-stopped
     logging: *logging
     environment:
@@ -79,7 +79,7 @@ services:
   # nightly backups into ./backups (backup.sh); `docker compose run --rm backup now` makes one at once and
   # `docker compose run --rm backup restore-test` restores the newest into a scratch database and checks it
   backup:
-    image: ${CITATA_DB_IMAGE:-paradedb/paradedb:0.27.2-pg18}
+    image: ${CITATA_DB_IMAGE}
     restart: unless-stopped
     logging: *logging
     depends_on:
@@ -107,7 +107,7 @@ services:
       CITATA_DOMAIN: ${CITATA_DOMAIN}
       CITATA_PROXY_SECRET: ${CITATA_PROXY_SECRET}
       AUTH_UPSTREAM: "${AUTH_UPSTREAM:?set AUTH_UPSTREAM in deploy/.env, the sign-in service forward-auth address}"
-      AUTH_URI: ${AUTH_URI:-/api/verify}
+      AUTH_URI: ${AUTH_URI:-/api/authz/forward-auth}
       AUTH_USER_HEADER: ${AUTH_USER_HEADER:-Remote-User}
       AUTH_GROUPS_HEADER: ${AUTH_GROUPS_HEADER:-Remote-Groups}
     ports:
