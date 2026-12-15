@@ -36,9 +36,12 @@ from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 from fastapi.templating import Jinja2Templates
 from mcp.server.transport_security import TransportSecuritySettings
+from psycopg_pool import PoolTimeout
+from starlette.routing import Route
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from citata import browse, db, mcp_server, objstore, schemas
+from citata.mcp_server import BUSY
 from citata.service import InvalidArgument, NotFound, NotSignedIn, Service, Session
 
 log = logging.getLogger("citata.web")
@@ -292,6 +295,21 @@ def page_provision(svc: Service, ref: str) -> HTMLResponse:
     return _page(r["citation"], "".join(parts))
 
 
+class SignedIn:
+    """/mcp answers only a request the proxy named a person for (or CITATA_DEV_PERSON is set): 401 otherwise, so
+    that a proxy which stops sending the person shows as refused requests, not as tool errors inside 200s."""
+
+    def __init__(self, app: ASGIApp):
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http" and not dict(scope["headers"]).get(b"x-remote-user"):
+            if not os.environ.get("CITATA_DEV_PERSON"):
+                await JSONResponse({"detail": "not signed in"}, status_code=401)(scope, receive, send)
+                return
+        await self.app(scope, receive, send)
+
+
 class ProxySecret:
     """Refuses every request that does not carry the signing-in proxy's shared secret (CITATA_PROXY_SECRET) in
     `X-Citata-Proxy-Secret`, so that the identity headers are believed only from that proxy, even if the server is
@@ -316,8 +334,8 @@ def _mcp_security() -> TransportSecuritySettings:
     """The host names the MCP endpoint answers to (CITATA_ALLOWED_HOSTS, comma separated, such as kb.example.org or
     kb.example.org:443), against DNS rebinding; default the local machine only, as uvicorn's default address."""
     hosts = [h.strip() for h in os.environ.get("CITATA_ALLOWED_HOSTS", "").split(",") if h.strip()]
-    hosts = hosts or ["127.0.0.1:*", "localhost:*", "[::1]:*"]
-    hosts += [h + ":*" for h in hosts if ":" not in h.replace("[::1]", "")]
+    hosts = hosts or ["127.0.0.1", "localhost", "[::1]"]
+    hosts += [h + ":*" for h in hosts if ":" not in h.rpartition("]")[2]]  # any port as well, unless one is named
     origins = [f"{scheme}://{h}" for h in hosts for scheme in ("http", "https")]
     return TransportSecuritySettings(enable_dns_rebinding_protection=True, allowed_hosts=hosts, allowed_origins=origins)
 
@@ -350,7 +368,8 @@ def app() -> FastAPI:
     api.state.pool = pool
     if secret := os.environ.get("CITATA_PROXY_SECRET", ""):
         api.add_middleware(ProxySecret, secret=secret)
-    api.router.routes.extend(mcp_app.routes)  # /mcp itself, not a mount (which would redirect /mcp to /mcp/)
+    # /mcp itself, not a mount (which would redirect /mcp to /mcp/)
+    api.router.routes.extend(Route(r.path, SignedIn(r.endpoint)) if isinstance(r, Route) else r for r in mcp_app.routes)
 
     @api.get("/healthz", include_in_schema=False)
     def healthz():
@@ -358,6 +377,7 @@ def app() -> FastAPI:
         down): 200, else 503. For a container's health check or a load balancer."""
         try:
             with psycopg.connect(os.environ.get("CITATA_DSN", ""), connect_timeout=HEALTH_TIMEOUT) as conn:
+                conn.execute(f"SET statement_timeout = '{HEALTH_TIMEOUT}s'")  # a lock held by a load does not hang it
                 conn.execute("SELECT 1 FROM kb.corpus LIMIT 1")
         except psycopg.Error as e:
             log.warning("health check: the database does not answer: %s", type(e).__name__)
@@ -381,6 +401,12 @@ def app() -> FastAPI:
     @api.exception_handler(browse.BrowseRefused)
     def browse_refused(request: Request, exc: browse.BrowseRefused) -> Response:
         return _page("Forbidden", f"<p>{_e(exc)}</p>", 403)
+
+    @api.exception_handler(PoolTimeout)
+    @api.exception_handler(psycopg.errors.QueryCanceled)
+    def busy(request: Request, exc: Exception) -> JSONResponse:
+        log.warning("%s on %s", type(exc).__name__, request.url.path)
+        return JSONResponse({"detail": BUSY}, status_code=503, headers={"Retry-After": "5"})
 
     @api.exception_handler(objstore.ObjectError)
     def object_error(request: Request, exc: objstore.ObjectError) -> JSONResponse:

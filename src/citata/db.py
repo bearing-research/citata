@@ -45,18 +45,24 @@ def pool(dsn: str | None = None, max_size: int | None = None) -> ConnectionPool:
     process holds; each uvicorn worker has its own pool. A connection is checked before it is lent, so one the
     database dropped is replaced, not handed out."""
     dsn = dsn if dsn is not None else os.environ.get("CITATA_DSN", "")
-    size = max_size if max_size is not None else int(os.environ.get("CITATA_DB_POOL", "10"))
+    if max_size is None:
+        raw = os.environ.get("CITATA_DB_POOL", "10").strip()
+        if not raw.isdigit() or int(raw) < 1:
+            raise ValueError(f"CITATA_DB_POOL: not a whole number of at least 1: {raw!r}")
+        max_size = int(raw)
+    limit = statement_timeout()
+
+    def configure(conn: psycopg.Connection[Any]) -> None:
+        # SET, not the connection's `options`, which would replace any the DSN or PGOPTIONS give
+        conn.execute(f"SET statement_timeout = '{limit}'")  # ty: ignore[no-matching-overload]
+
     return ConnectionPool(
         dsn,
         min_size=1,
-        max_size=size,
+        max_size=max_size,
         timeout=POOL_TIMEOUT,
-        kwargs={
-            "row_factory": dict_row,
-            "autocommit": True,
-            "options": f"-c statement_timeout={statement_timeout()}",
-            "application_name": "citata",
-        },
+        kwargs={"row_factory": dict_row, "autocommit": True, "application_name": "citata"},
+        configure=configure,
         check=ConnectionPool.check_connection,
         open=False,
         name="citata",

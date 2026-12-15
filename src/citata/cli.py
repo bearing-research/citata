@@ -492,9 +492,30 @@ def serve(
     host: Annotated[str, typer.Option()] = "127.0.0.1",
     port: Annotated[int, typer.Option()] = 8000,
     workers: Annotated[int, typer.Option(min=1, help="Processes; each has its own pool of CITATA_DB_POOL.")] = 1,
+    without_proxy_secret: Annotated[
+        bool, typer.Option(help="Listen beyond this machine without CITATA_PROXY_SECRET (the network must ensure it).")
+    ] = False,
 ) -> None:
-    """Run the read API, the search page and the MCP endpoint (/mcp) for agents on other machines."""
+    """Run the read API, the search page and the MCP endpoint (/mcp) for agents on other machines.
+
+    Who is asking comes from the signing-in proxy's headers. On an address other than this machine's, the server
+    refuses to start unless CITATA_PROXY_SECRET is set (the proxy sends it with every request), so that no one who
+    reaches the port directly can name a person."""
+    import ipaddress
+
     import uvicorn
+
+    try:
+        local = host == "localhost" or ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        local = False
+    if not local and not os.environ.get("CITATA_PROXY_SECRET") and not without_proxy_secret:
+        typer.echo(
+            f"refused: {host} is reachable from other machines, and without CITATA_PROXY_SECRET anyone who reaches "
+            "it can name any person; set it (and have the proxy send it), or pass --without-proxy-secret",
+            err=True,
+        )
+        raise typer.Exit(2)
 
     uvicorn.run("citata.web:app", factory=True, host=host, port=port, workers=workers, timeout_graceful_shutdown=30)
 

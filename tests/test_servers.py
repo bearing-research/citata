@@ -218,8 +218,6 @@ def test_mcp_over_http(client):
 
 
 def test_mcp_over_http_refusals(client):
-    no_one = _tool(client, "kb_get", {"ref": "DAM#第四条"}, {})
-    assert no_one["isError"] and "not signed in" in no_one["content"][0]["text"]
     bad_date = _tool(client, "kb_get", {"ref": "DAM#第四条"}, {**H, "X-Citata-As-Of": "June"})
     assert bad_date["isError"] and "X-Citata-As-Of" in bad_date["content"][0]["text"]
     # another host name than the allowed ones (DNS rebinding)
@@ -259,3 +257,40 @@ def test_statement_timeout(kb, monkeypatch):
     monkeypatch.setenv("CITATA_STATEMENT_TIMEOUT", "1s; DROP TABLE x")
     with pytest.raises(ValueError, match="CITATA_STATEMENT_TIMEOUT"):
         pool(kb, 1)
+
+
+def test_mcp_needs_a_person(client):
+    assert _rpc(client, "tools/list", {}, {}).status_code == 401
+
+
+def test_busy_is_503(client, monkeypatch):
+    from psycopg_pool import PoolTimeout
+
+    from citata.service import Service
+
+    def stuck(*a, **k):
+        raise PoolTimeout("no connection")
+
+    monkeypatch.setattr(Service, "corpora", stuck)
+    r = client.get("/api/corpora", headers=H)
+    assert r.status_code == 503 and r.headers["retry-after"]
+    monkeypatch.setattr(Service, "kb_get", stuck)
+    res = _tool(client, "kb_get", {"ref": "DAM#第四条"}, H)
+    assert res["isError"] and "busy" in res["content"][0]["text"]
+
+
+def test_default_hosts_without_a_port(kb, monkeypatch, web_app):
+    monkeypatch.setenv("CITATA_DSN", kb)
+    monkeypatch.delenv("CITATA_ALLOWED_HOSTS", raising=False)
+    c = web_app()
+    for host in ("localhost", "127.0.0.1:8000", "[::1]"):
+        assert _rpc(c, "tools/list", {}, {**H, "Host": host}).status_code == 200, host
+
+
+def test_pool_size_setting(kb, monkeypatch):
+    from citata.db import pool
+
+    for bad in ("0", "ten"):
+        monkeypatch.setenv("CITATA_DB_POOL", bad)
+        with pytest.raises(ValueError, match="CITATA_DB_POOL"):
+            pool(kb)

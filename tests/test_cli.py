@@ -378,3 +378,9 @@ def test_init_makes_the_ledger_and_its_guards(dsn, tmp_path, monkeypatch):
 
 def test_trace_refuses_what_is_neither_version_nor_record(ledger):
     assert "neither a version" in run("trace", "DAM", code=2).output
+
+
+def test_serve_beyond_this_machine_needs_the_proxy_secret(monkeypatch):
+    monkeypatch.delenv("CITATA_PROXY_SECRET", raising=False)
+    r = runner.invoke(app, ["serve", "--host", "0.0.0.0"])
+    assert r.exit_code == 2 and "CITATA_PROXY_SECRET" in r.output

@@ -20,9 +20,10 @@ from collections.abc import Callable, Generator, Mapping
 from contextlib import AbstractContextManager, contextmanager
 from typing import Literal
 
+import psycopg
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
-from psycopg_pool import ConnectionPool
+from psycopg_pool import ConnectionPool, PoolTimeout
 
 from citata.db import connect
 from citata.service import InvalidArgument, NotFound, NotSignedIn, Service, Session
@@ -31,6 +32,8 @@ FORMS = (
     "Citations look like KEY@YYYY-MM-DD#PATH (one provision of one version), KEY#PATH (the version in force "
     "on the session date), 《title》第十条第二款, or KEY 5.3.2."
 )
+
+BUSY = "The knowledge base is busy or the request took too long; try again shortly, or narrow it."
 
 # Opens the Service a tool call runs on, for the call's context; closes what it opened when the call ends.
 Use = Callable[[Context | None], AbstractContextManager[Service]]
@@ -84,6 +87,8 @@ def _tools(server: MCPServer, listing: str, use: Use) -> None:
                 return getattr(svc, name)(*a)
         except (NotFound, InvalidArgument, NotSignedIn) as e:
             raise ToolError(str(e)) from e
+        except (PoolTimeout, psycopg.errors.QueryCanceled) as e:
+            raise ToolError(BUSY) from e
 
     @server.tool(
         description=(
