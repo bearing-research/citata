@@ -389,7 +389,8 @@ def search(
 def _tsquery(terms: list[list[str]], tokenizer: str, params: dict, match: str = "all") -> str | None:
     """The tsquery expression for the tsvector index, its values added to params; None if nothing can be searched.
     match="all": every word, each as a phrase; "any": any token of any word (cjk_bigram) or any word (pg:<config>,
-    whose words are already the tokens). bm25:<name> is matched as the tokenizer it is filtered with."""
+    whose words are already the tokens, except a word with Chinese, Japanese or Korean in it, which the
+    configuration may cut into several: any of those). bm25:<name> is matched as the tokenizer it is filtered with."""
     tokenizer = tsv_tokenizer(tokenizer)
     if tokenizer == tokenize.NAME:
         lit = tsquery_literal(terms, any_token=match == "any")
@@ -403,7 +404,12 @@ def _tsquery(terms: list[list[str]], tokenizer: str, params: dict, match: str = 
         ors = []
         for j, alt in enumerate(alts):
             params[f"t{i}_{j}"] = alt
-            ors.append(f"phraseto_tsquery(%(cfg)s::regconfig, %(t{i}_{j})s)")
+            if match == "any" and tokenize.RE_CJK.search(alt):
+                # a Chinese word splitter cuts a run with no spaces (a question typed as a sentence) into many
+                # words: any of them will do
+                ors.append(f"replace(plainto_tsquery(%(cfg)s::regconfig, %(t{i}_{j})s)::text, ' & ', ' | ')::tsquery")
+            else:
+                ors.append(f"phraseto_tsquery(%(cfg)s::regconfig, %(t{i}_{j})s)")
         if ors:
             ands.append("(" + " || ".join(ors) + ")")
     joiner = " || " if match == "any" else " && "
