@@ -85,10 +85,12 @@ docker compose run --rm loader citata verify --ledger
 
 `--no-acl` leaves out the grants to `trial_app`, which does not exist yet: step 5 makes it and grants again.
 
-Updating: `git pull`, `docker compose build app loader`, `docker compose run --rm backup now`,
+Updating: `git pull`, `docker compose build db app loader`, `docker compose run --rm backup now`,
 `docker compose run --rm loader citata upgrade` (citata's schema upgrades; `citata mcp`, which every answer runs,
 refuses a database without them), `docker compose run --rm loader citata-trial init` (the trial schema file is
-idempotent, and the new code may need what it adds), `roles.sql` again as in step 5, then `docker compose up -d app`.
+idempotent, and the new code may need what it adds), `roles.sql` again as in step 5, then `docker compose up -d`
+(the database too, where its image changed). A deployment still on ParadeDB's image (`pdb:*` corpora) moves
+instead, as below: the new image on its old data directory has no pg_search, so its searches would fail.
 The first `citata upgrade` on a database made before upgrades existed only records it as at the baseline.
 
 Search: the database image is citata's `deploy/postgres` (PostgreSQL 18 with pg_textsearch), so Chinese corpora
@@ -103,7 +105,8 @@ git pull
 docker compose stop app
 docker compose exec -T db pg_dump -U citata -Fc --exclude-extension=pg_search --exclude-extension=vector --exclude-table=kb.search_text citata > move-citata.dump
 docker compose exec -T db pg_dump -U citata -Fc --exclude-extension=pg_search --exclude-extension=vector trial > move-trial.dump
-echo TRIAL_PGDATA_VOLUME=citata-trial_pgdata_bm25 >> .env
+printf '\nTRIAL_PGDATA_VOLUME=citata-trial_pgdata_bm25\n' >> .env   # on a line of its own
+docker compose config | grep -q citata-trial_pgdata_bm25   # must succeed before going on
 docker compose build db app loader
 docker compose up -d db                              # the new image, on the new volume
 docker compose exec db createdb -U citata trial
@@ -111,15 +114,23 @@ docker compose exec -T db pg_restore -U citata -d citata --no-owner --no-acl < m
 docker compose exec -T db pg_restore -U citata -d trial --no-owner --no-acl < move-trial.dump
 docker compose run --rm loader citata upgrade
 docker compose run --rm loader citata add-search bm25
-docker compose exec db psql -U citata -d citata -c "UPDATE kb.corpus SET tokenizer = 'bm25:cjk_bigram' WHERE tokenizer LIKE 'pdb:%'"
+docker compose exec db psql -U citata -d citata -c "UPDATE kb.corpus SET tokenizer = 'bm25:cjk_bigram' WHERE tokenizer = 'pdb:jieba'"
+docker compose exec db psql -U citata -d citata -c "UPDATE kb.corpus SET tokenizer = 'bm25:english' WHERE tokenizer = 'pdb:english'"
+docker compose exec db psql -U citata -d citata -c "SELECT corpus_key, tokenizer FROM kb.corpus WHERE tokenizer LIKE 'pdb:%'"
 docker compose run --rm loader citata reindex
 docker compose run --rm loader citata verify --ledger
 docker compose run --rm loader citata-trial init
 ```
 
-then `roles.sql` as in step 5 and `docker compose up -d`. The dumps leave out the ParadeDB image's own extensions
-(pg_search, and pgvector, which citata does not use). Rehearsed once, on a library of 77 documents built on ParadeDB's image. The object store and the ledger's files stay in their
-volumes. To go back: remove the line from `.env`, check out the earlier commit, `docker compose up -d`.
+The `SELECT` must list no corpus: one left on `pdb:*` (such as `pdb:icu`, which has no `bm25:` counterpart
+shipped) needs a tokenizer chosen for its language before `citata reindex`. Then `roles.sql` as in step 5 and
+`docker compose up -d`. The dumps leave out the ParadeDB image's own extensions (pg_search, and pgvector, which
+citata does not use). Rehearsed once, on a library of 77 documents built on ParadeDB's image (the separate
+`pdb:jieba` and `pdb:english` lines came after it and were not rehearsed). The object store and the ledger's files
+stay in their volumes. To go back: remove the line from `.env`, check out the earlier commit, `docker compose up -d`.
+A citata backup made before the move (on ParadeDB's image) restores on this image with errors for pg_search and
+`kb.search_text` (not tried); after it, run the steps above from `citata upgrade` to `citata reindex`, or its
+`pdb:*` corpora find nothing.
 
 The image is built from uv's own image (Python 3.14 with uv). CI builds it and starts its commands; a deployment
 and the VM's size are not verified.
