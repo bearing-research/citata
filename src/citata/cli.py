@@ -76,7 +76,7 @@ def _refusals() -> Generator[None, None, None]:
     except UnknownProfile as e:
         typer.echo(f"refused: {e.args[0]}", err=True)
         raise typer.Exit(2) from None
-    except db.SchemaOutOfDate as e:
+    except (db.SchemaOutOfDate, db.SearchIndexExists) as e:
         typer.echo(f"refused: {e}", err=True)
         raise typer.Exit(2) from None
     except (provenance.LedgerError, provenance.FetchError) as e:
@@ -102,11 +102,14 @@ def _ledger(required: bool = False, create: bool = False) -> Generator[ArtifactS
 
 @app.command()
 def init(
+    bm25: Annotated[
+        bool, typer.Option(help="Also create the BM25 ranking for bm25:<name> corpora (needs pg_textsearch).")
+    ] = False,
     pg_search: Annotated[bool, typer.Option(help="Also create the ParadeDB BM25 index (needs pg_search).")] = False,
 ) -> None:
     """Create the kb schema, and, where CITATA_LEDGER is set, the ingestion ledger's schema with its guards."""
     with _refusals(), connect() as conn:
-        install_schema(conn, pg_search=pg_search)
+        install_schema(conn, pg_search=pg_search, bm25=bm25)
         with _ledger(create=True) as ledger:
             if ledger is not None:
                 provenance.install_guards(ledger)
@@ -129,12 +132,27 @@ def upgrade(
     typer.echo("applied: " + ", ".join(done) if done else "up to date")
 
 
+class SearchKind(enum.StrEnum):
+    bm25 = "bm25"
+    pg_search = "pg_search"
+
+
+@app.command("add-search")
+def add_search(kind: SearchKind) -> None:
+    """Add an optional search index to a database made without it: bm25 (pg_textsearch, for bm25:<name> corpora)
+    or pg_search (ParadeDB, for pdb:<name>). The server must have the extension. Then change a corpus's tokenizer
+    and run citata reindex."""
+    with _refusals(), connect() as conn:
+        db.add_search(conn, kind.value)
+    typer.echo(f"added {kind.value}")
+
+
 @corpus_app.command("add")
 def corpus_add(
     key: str,
     title: Annotated[str, typer.Option()],
     language: Annotated[str, typer.Option(help="Language code, such as zh or en.")],
-    tokenizer: Annotated[str, typer.Option(help="cjk_bigram, pg:<config> or pdb:<name>.")],
+    tokenizer: Annotated[str, typer.Option(help="cjk_bigram, pg:<config>, bm25:<name> or pdb:<name>.")],
     profile: Annotated[str, typer.Option(help="Splitter profile: legal_zh, decimal, headings or sections.")],
     read_rule: Annotated[str, typer.Option(help="Who may read it: 'all', or the key of one group.")] = "all",
     confirmation: Annotated[

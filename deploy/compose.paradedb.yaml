@@ -1,0 +1,11 @@
+# ParadeDB's PostgreSQL 18 (pg_search, AGPL-3.0, or its commercial licence) in place of the default database image,
+# for corpora with a pdb:<name> tokenizer: docker compose -f compose.yaml -f compose.paradedb.yaml ...
+# (or COMPOSE_FILE=compose.yaml:compose.paradedb.yaml in .env). It has no pg_textsearch, so no bm25:<name> corpora;
+# `citata init --pg-search` makes its index. Needs Docker Compose 2.24 or later (`!reset`).
+services:
+  db:
+    build: !reset null
+    command: !reset null
+    image: paradedb/paradedb:0.27.2-pg18
+  backup:
+    image: paradedb/paradedb:0.27.2-pg18

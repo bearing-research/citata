@@ -65,7 +65,7 @@ The service still calls no model when it is queried: the model sits in this app,
 | `src/citata_trial/auth.py` | Testers, invite links, sessions |
 | `src/citata_trial/export.py` | The six TSV files |
 | `src/citata_trial/schema.sql` | The `trial` schema, in its own database (never in citata's) |
-| `deploy/` | Docker Compose for one VM: ParadeDB PostgreSQL 18, the app, Caddy (HTTPS for the host in `TRIAL_DOMAIN`) |
+| `deploy/` | Docker Compose for one VM: PostgreSQL 18 with pg_textsearch (citata's `deploy/postgres`), the app, Caddy (HTTPS for the host in `TRIAL_DOMAIN`) |
 
 ## Development
 

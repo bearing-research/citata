@@ -20,7 +20,7 @@ nowhere. Each chosen word is searched alone, and the lists are interleaved, best
 gets a place in the result instead of the commonest word filling it.
 
 Tokens are the index's own (`citata.search.text_tokens`): bigrams for cjk_bigram, stemmed lexemes for pg:<config>,
-the field tokenizer's tokens for pdb:<name>. How well this works has been measured once, on Chinese laws and
+the same for bm25:<name> (bm25:cjk_bigram, bm25:<config>), the field tokenizer's tokens for pdb:<name>. How well this works has been measured once, on Chinese laws and
 auditing standards with questions written for the purpose (see AGENTS.md).
 """
 

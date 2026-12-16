@@ -8,7 +8,7 @@ Object store: every test runs with CITATA_OBJECTS set to one store for the sessi
 empty one.
 Databases: `empty_db` (a fresh database with the schema), `conn` (a connection to it), `law_conn` (the same with
 the corpus `law`: cjk_bigram, legal_zh, confirmation and dates on), `load_dam` (loads a test regulation into
-`law` as work DAM), `kb` and `kb_bm25` (loaded knowledge bases shared by read-only tests), `service` (a Service
+`law` as work DAM), `kb`, `kb_bm25` and `kb_pdb` (loaded knowledge bases shared by read-only tests), `service` (a Service
 for a database and a date), `web_app` (the read API and MCP endpoint as a started test client).
 Ingestion ledger: `ledger` (a vestigo ledger in `empty_db`'s database, schema `ledger`, guards installed, its bytes in
 the test's own directory; CITATA_LEDGER and CITATA_DSN point at them), `web_files` (a directory served over HTTP on
@@ -16,10 +16,14 @@ localhost: `web_files.put(name, bytes)` returns the URL).
 
 Where the PostgreSQL server comes from is set by CITATA_TEST_DB:
 
-- `container`: a throwaway server started with testcontainers from CITATA_TEST_IMAGE (default ParadeDB's PostgreSQL 18
-  image, so the pg_search tests run too), removed at the end of the session. Needs Docker.
+- `container`: a throwaway server started with testcontainers from CITATA_TEST_IMAGE, removed at the end of the
+  session. Needs Docker. By default the image is built from deploy/postgres (PostgreSQL 18 with pg_textsearch, so
+  the bm25 tests run too; the first build downloads and compiles the extension). With ParadeDB's image
+  (paradedb/paradedb:0.27.2-pg18) the pg_search tests run instead.
 - `server`: the server libpq finds (PGHOST, PGPORT, PGUSER, PGPASSWORD); CITATA_TEST_ADMIN_DSN names the database
   to connect to for CREATE DATABASE (default: dbname=postgres). Set CITATA_TEST_PG_SEARCH=1 if it has pg_search.
+
+The bm25 tests run wherever the server has pg_textsearch loaded (`bm25`); elsewhere they are skipped.
 - unset: `server` if PGHOST or CITATA_TEST_ADMIN_DSN is set, else `container` if Docker answers, else `server`.
 """
 
@@ -43,7 +47,8 @@ from citata.db import connect, install_schema
 from citata.service import Service, Session
 
 TEXTS = Path(__file__).parent / "texts"  # for the session fixtures below; tests use the `texts` fixture
-IMAGE = os.environ.get("CITATA_TEST_IMAGE", "paradedb/paradedb:0.27.2-pg18")
+DEPLOY_POSTGRES = Path(__file__).parent.parent / "deploy" / "postgres"
+IMAGE = os.environ.get("CITATA_TEST_IMAGE", "")  # empty: build deploy/postgres
 DAM_TITLE = "示例档案管理办法"
 
 
@@ -76,7 +81,7 @@ PG_SEARCH = os.environ.get("CITATA_TEST_PG_SEARCH", "").lower() in ("1", "true",
 
 
 def pytest_report_header(config) -> str:
-    where = f"container {IMAGE}" if MODE == "container" else "server found by libpq"
+    where = f"container {IMAGE or 'built from deploy/postgres'}" if MODE == "container" else "server found by libpq"
     return f"citata: PostgreSQL from {where}; pg_search tests {'on' if PG_SEARCH else 'off'}"
 
 
@@ -87,12 +92,20 @@ def pg_server():
     if MODE == "server":
         yield os.environ.get("CITATA_TEST_ADMIN_DSN", "dbname=postgres")
         return
-    from testcontainers.community.postgres import PostgresContainer
+    from contextlib import ExitStack
 
-    with (
-        PostgresContainer(IMAGE, username="postgres", password="citata", dbname="postgres", driver=None) as pg,
-        pytest.MonkeyPatch.context() as mp,
-    ):
+    from testcontainers.community.postgres import PostgresContainer
+    from testcontainers.core.image import DockerImage
+
+    with ExitStack() as stack:
+        image = IMAGE
+        if not image:
+            built = DockerImage(path=DEPLOY_POSTGRES, tag="citata-postgres:test", clean_up=False)
+            image = str(stack.enter_context(built))
+        pg = stack.enter_context(
+            PostgresContainer(image, username="postgres", password="citata", dbname="postgres", driver=None)
+        )
+        mp = stack.enter_context(pytest.MonkeyPatch.context())
         mp.setenv("PGHOST", pg.get_container_host_ip())
         mp.setenv("PGPORT", str(pg.get_exposed_port(5432)))
         mp.setenv("PGUSER", "postgres")
@@ -279,7 +292,48 @@ def kb(make_db) -> str:
 
 
 @pytest.fixture(scope="session")
-def kb_bm25(make_db) -> str:
+def bm25(pg_server) -> bool:
+    """Whether the server has pg_textsearch and loads it at start, so bm25:<name> corpora can be made."""
+    with psycopg.connect(pg_server, autocommit=True) as c:
+        row = c.execute(
+            """SELECT EXISTS (SELECT 1 FROM pg_available_extensions WHERE name = 'pg_textsearch')
+                      AND current_setting('shared_preload_libraries') LIKE '%pg_textsearch%'"""
+        ).fetchone()
+    return bool(row and row[0])
+
+
+@pytest.fixture(scope="session")
+def kb_bm25(make_db, bm25) -> str:
+    """A knowledge base ranked by pg_textsearch: the test regulation in two versions in a bm25:cjk_bigram corpus,
+    and the test paper in a bm25:english one. Only where the server has pg_textsearch (`bm25`)."""
+    if not bm25:
+        pytest.skip("needs pg_textsearch (the image in deploy/postgres)")
+    dsn = make_db()
+    with connect(dsn) as conn:
+        install_schema(conn, bm25=True)
+        load.add_corpus(conn, "law", "Test regulations", "zh", "bm25:cjk_bigram", "legal_zh")
+        load.add_corpus(
+            conn,
+            "paper",
+            "Test papers",
+            "en",
+            "bm25:english",
+            "headings",
+            needs_confirmation=False,
+            has_effective_dates=False,
+        )
+        paper = (TEXTS / "paper.md", dt.date(2025, 1, 1))
+        load.load_version(conn, "paper", "OB2025", "A short paper written for the tests", *paper)
+        _load_dam(conn, "law_v1.txt", dt.date(2024, 12, 1), effective_from=dt.date(2025, 1, 1), doc_type="办法")
+        load.confirm(conn, "DAM", dt.date(2024, 12, 1), "librarian")
+        _load_dam(conn, "law_v2.txt", dt.date(2026, 5, 1), doc_type="办法")
+        load.confirm(conn, "DAM", dt.date(2026, 5, 1), "librarian", effective_from=dt.date(2026, 7, 1))
+        load.add_synonym(conn, "law", "电子档案", "数字档案", "librarian")
+    return dsn
+
+
+@pytest.fixture(scope="session")
+def kb_pdb(make_db) -> str:
     """A knowledge base on the pg_search backend: the test regulation in two versions, in a corpus tokenised with
     jieba (pdb:jieba), and the test paper in corpora on the icu and english fields. Only where the server has
     pg_search (a ParadeDB container, or CITATA_TEST_PG_SEARCH=1)."""

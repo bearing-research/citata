@@ -98,12 +98,16 @@ def _chinese(language: str) -> bool:
 
 
 def for_language(language: str, tokenizer: str = ""):
-    """The normalising function for a corpus: for a language zh, zh-* or zh_* (in any case), `chinese_for_dictionary`
-    where the tokenizer is ParadeDB's (`pdb:<name>`, which cuts words by dictionary) and `chinese` otherwise; for any
-    other language, the identity."""
+    """The normalising function for a corpus: for a language zh, zh-* or zh_* (in any case), `chinese` where the text
+    is cut into bigrams (cjk_bigram, bm25:cjk_bigram, or no tokenizer named) and `chinese_for_dictionary` where a
+    word splitter cuts it (pdb:<name>, and pg:<config> or bm25:<config> with a configuration such as zhparser or
+    jieba); for any other language, the identity."""
     if not _chinese(language):
         return _identity
-    return chinese_for_dictionary if tokenizer.startswith("pdb:") else chinese
+    return chinese if tokenizer in BIGRAM_TOKENIZERS else chinese_for_dictionary
+
+
+BIGRAM_TOKENIZERS = ("", "cjk_bigram", "bm25:cjk_bigram")
 
 
 def _identity(text: str) -> str:

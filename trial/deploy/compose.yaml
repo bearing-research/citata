@@ -1,4 +1,4 @@
-# One VM: PostgreSQL 18 with ParadeDB (the citata database and the trial database), the app, and Caddy for HTTPS.
+# One VM: PostgreSQL 18 with pg_textsearch (the citata database and the trial database), the app, and Caddy for HTTPS.
 # Secrets come from deploy/.env (copy .env.example; git ignores .env).
 name: citata-trial
 
@@ -11,7 +11,12 @@ x-logging: &logging
 
 services:
   db:
-    image: paradedb/paradedb:0.27.2-pg18
+    # PostgreSQL 18 with pg_textsearch (BM25 for bm25:* corpora), built from citata's deploy/postgres
+    build:
+      context: ../../deploy/postgres
+    image: citata-postgres:${CITATA_DB_TAG:-18}
+    # loaded at start; on the command line, so a data directory made by another image loads it too
+    command: ["postgres", "-c", "shared_preload_libraries=pg_textsearch"]
     restart: unless-stopped
     logging: *logging
     environment:
@@ -86,7 +91,7 @@ services:
   # nightly dumps of both databases and the object store into ./backups on the VM (backup.sh); copy that directory
   # off the VM yourself
   backup:
-    image: paradedb/paradedb:0.27.2-pg18
+    image: citata-postgres:${CITATA_DB_TAG:-18}  # the database's own image, for pg_dump of the same version
     restart: unless-stopped
     logging: *logging
     depends_on:
@@ -122,7 +127,9 @@ services:
       - caddy_config:/config
 
 volumes:
+  # TRIAL_PGDATA_VOLUME names another volume, for moving to a new database server while keeping the old data
   pgdata:
+    name: ${TRIAL_PGDATA_VOLUME:-citata-trial_pgdata}
   objects:
   ledger:
   caddy_data:

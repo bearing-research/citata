@@ -55,6 +55,7 @@ def add_corpus(
     if tokenizer not in known:
         raise LoadRefused(
             f"tokenizer {tokenizer!r} is not available in this database (known: {', '.join(known)}; "
+            "bm25:* needs src/citata/schema/bm25.sql and the pg_textsearch extension, "
             "pdb:* needs src/citata/schema/pg_search.sql and the pg_search extension)"
         )
     conn.execute(

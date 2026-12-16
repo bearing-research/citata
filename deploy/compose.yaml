@@ -1,4 +1,4 @@
-# The citata service on one host: PostgreSQL 18 (ParadeDB's or plain), the service, oauth2-proxy signing people in
+# The citata service on one host: PostgreSQL 18 (with pg_textsearch, or ParadeDB's), the service, oauth2-proxy signing people in
 # through the organisation's OpenID Connect provider, and Caddy for HTTPS. Hosting-neutral: any Linux host with Docker
 # Compose. compose.casdoor.yaml adds a self-hosted provider (Casdoor) where the organisation has none.
 # Secrets come from deploy/.env (copy .env.example; git ignores .env). The runbook is README.md here.
@@ -13,9 +13,13 @@ x-logging: &logging
 
 services:
   db:
-    # paradedb/paradedb:0.27.2-pg18 carries pg_search (AGPL-3.0) for pdb:* corpora; postgres:18 serves pg:* and
-    # cjk_bigram corpora alone. Which one a deployment runs is the owner's decision, so there is no default.
-    image: ${CITATA_DB_IMAGE:?set CITATA_DB_IMAGE in deploy/.env (paradedb/paradedb:0.27.2-pg18 or postgres:18)}
+    # PostgreSQL 18 with pg_textsearch (postgres/Dockerfile; every licence permissive): bm25:<name> corpora, and
+    # pg:* and cjk_bigram ones. compose.paradedb.yaml puts ParadeDB (pg_search, AGPL-3.0) here instead, for pdb:*.
+    build:
+      context: postgres
+    image: citata-postgres:${CITATA_DB_TAG:-18}
+    # loaded at start; on the command line, so a data directory made by another image loads it too
+    command: ["postgres", "-c", "shared_preload_libraries=pg_textsearch"]
     restart: unless-stopped
     logging: *logging
     environment:
@@ -87,7 +91,7 @@ services:
   # nightly backups into ./backups (backup.sh); `docker compose run --rm backup now` makes one at once and
   # `docker compose run --rm backup restore-test` restores the newest into a scratch database and checks it
   backup:
-    image: ${CITATA_DB_IMAGE}
+    image: citata-postgres:${CITATA_DB_TAG:-18}  # the database's own image, for pg_dump of the same version
     restart: unless-stopped
     logging: *logging
     depends_on:
