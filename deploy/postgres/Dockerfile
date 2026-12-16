@@ -26,12 +26,12 @@ RUN curl -fsSL -o src.tar.gz \
 # SCWS (the word splitter zhparser calls), its release archive as zhparser's own instructions give it, checked
 # against its SHA-256; zhparser at a pinned commit (git checks the commit's hash)
 ARG SCWS_VERSION=1.2.3
-ARG SCWS_SHA256=PIN_ME
-ARG ZHPARSER_COMMIT=HEAD
+ARG SCWS_SHA256=60d50ac3dc42cff3c0b16cb1cfee47d8cb8c8baa142a58bc62854477b81f1af5
+ARG ZHPARSER_COMMIT=21ee29212e9f3b3c34bafb096e184f26c84111b5
 WORKDIR /src
 RUN curl -fsSL -o scws.tar.bz2 "http://www.xunsearch.com/scws/down/scws-${SCWS_VERSION}.tar.bz2" \
  && sha256sum scws.tar.bz2 \
- && (echo "${SCWS_SHA256}  scws.tar.bz2" | sha256sum -c - || [ "${SCWS_SHA256}" = PIN_ME ]) \
+ && echo "${SCWS_SHA256}  scws.tar.bz2" | sha256sum -c - \
  && mkdir scws && tar -xjf scws.tar.bz2 -C scws --strip-components=1 && cd scws \
  && ./configure --prefix=/usr/local \
  && make -j"$(nproc)" && make install && make install DESTDIR=/out
@@ -40,7 +40,7 @@ RUN git clone -q https://github.com/amutu/zhparser.git zhparser && cd zhparser &
  && make SCWS_HOME=/usr/local -j"$(nproc)" && make SCWS_HOME=/usr/local install DESTDIR=/out
 
 # pg_jieba with its cppjieba and limonp submodules, at a pinned commit
-ARG PG_JIEBA_COMMIT=HEAD
+ARG PG_JIEBA_COMMIT=d0ffac8028328b2566a889ff4db3d74ba63d1b42
 RUN git clone -q https://github.com/jaiminpan/pg_jieba.git pg_jieba && cd pg_jieba \
  && git checkout -q "${PG_JIEBA_COMMIT}" && git submodule update -q --init --recursive \
  && git rev-parse HEAD && git submodule status --recursive \

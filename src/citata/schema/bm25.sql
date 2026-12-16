@@ -26,7 +26,8 @@ CREATE INDEX search_bm25_corpus ON kb.search_bm25 (corpus_key);
 -- To add a language, add an index here for a text search configuration the server has (for example
 -- `search_bm25_french ... WITH (text_config = 'french') WHERE tokenizer = 'bm25:french'`); `bm25:french` is then
 -- accepted with no code change. The name must be the configuration's, which also makes the tsvector that finds
--- the provisions.
+-- the provisions. A configuration outside pg_catalog is named with its schema in text_config ('public.jieba'),
+-- since PostgreSQL builds an index with a search path of pg_catalog alone.
 CREATE INDEX search_bm25_cjk_bigram ON kb.search_bm25 USING bm25 (body)
     WITH (text_config = 'simple') WHERE tokenizer = 'bm25:cjk_bigram';
 CREATE INDEX search_bm25_english ON kb.search_bm25 USING bm25 (body)
@@ -41,21 +42,21 @@ DO $$
 BEGIN
     IF EXISTS (SELECT 1 FROM pg_available_extensions WHERE name = 'zhparser') THEN
         CREATE EXTENSION IF NOT EXISTS zhparser;
-        IF NOT EXISTS (SELECT 1 FROM pg_ts_config WHERE cfgname = 'zhparser') THEN
+        IF NOT EXISTS (SELECT 1 FROM pg_ts_config WHERE cfgname = 'zhparser' AND cfgnamespace = 'public'::regnamespace) THEN
             CREATE TEXT SEARCH CONFIGURATION public.zhparser (PARSER = zhparser);
             ALTER TEXT SEARCH CONFIGURATION public.zhparser
                 ADD MAPPING FOR a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p, q, r, s, t, u, v, x, y, z WITH simple;
         END IF;
         CREATE INDEX search_bm25_zhparser ON kb.search_bm25 USING bm25 (body)
-            WITH (text_config = 'zhparser') WHERE tokenizer = 'bm25:zhparser';
+            WITH (text_config = 'public.zhparser') WHERE tokenizer = 'bm25:zhparser';
     END IF;
     IF EXISTS (SELECT 1 FROM pg_available_extensions WHERE name = 'pg_jieba') THEN
         CREATE EXTENSION IF NOT EXISTS pg_jieba;
-        IF NOT EXISTS (SELECT 1 FROM pg_ts_config WHERE cfgname = 'jieba') THEN
+        IF NOT EXISTS (SELECT 1 FROM pg_ts_config WHERE cfgname = 'jieba' AND cfgnamespace = 'public'::regnamespace) THEN
             CREATE TEXT SEARCH CONFIGURATION public.jieba (COPY = jiebacfg);
         END IF;
         CREATE INDEX search_bm25_jieba ON kb.search_bm25 USING bm25 (body)
-            WITH (text_config = 'jieba') WHERE tokenizer = 'bm25:jieba';
+            WITH (text_config = 'public.jieba') WHERE tokenizer = 'bm25:jieba';
     END IF;
 END
 $$;
