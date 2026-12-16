@@ -6,7 +6,7 @@ ARG PG_MAJOR=18
 FROM postgres:${PG_MAJOR} AS build
 ARG PG_MAJOR
 RUN apt-get update \
- && apt-get install -y --no-install-recommends autoconf automake build-essential ca-certificates cmake curl git libtool \
+ && apt-get install -y --no-install-recommends build-essential bzip2 ca-certificates cmake curl git \
       postgresql-server-dev-${PG_MAJOR} \
  && rm -rf /var/lib/apt/lists/*
 ENV PG_CONFIG=/usr/lib/postgresql/${PG_MAJOR}/bin/pg_config
@@ -23,13 +23,17 @@ RUN curl -fsSL -o src.tar.gz \
  && make -j"$(nproc)" \
  && make install DESTDIR=/out
 
-# SCWS (the word splitter zhparser calls) and zhparser, each at a pinned commit (git checks the commit's hash)
-ARG SCWS_COMMIT=69a4546db3ff04d98bb339159661b3f46b265a58
+# SCWS (the word splitter zhparser calls), its release archive as zhparser's own instructions give it, checked
+# against its SHA-256; zhparser at a pinned commit (git checks the commit's hash)
+ARG SCWS_VERSION=1.2.3
+ARG SCWS_SHA256=PIN_ME
 ARG ZHPARSER_COMMIT=HEAD
 WORKDIR /src
-RUN git clone -q https://github.com/hightman/scws.git scws && cd scws && git checkout -q "${SCWS_COMMIT}" \
- && git rev-parse HEAD \
- && ./acprep && ./configure --prefix=/usr/local \
+RUN curl -fsSL -o scws.tar.bz2 "http://www.xunsearch.com/scws/down/scws-${SCWS_VERSION}.tar.bz2" \
+ && sha256sum scws.tar.bz2 \
+ && (echo "${SCWS_SHA256}  scws.tar.bz2" | sha256sum -c - || [ "${SCWS_SHA256}" = PIN_ME ]) \
+ && mkdir scws && tar -xjf scws.tar.bz2 -C scws --strip-components=1 && cd scws \
+ && ./configure --prefix=/usr/local \
  && make -j"$(nproc)" && make install && make install DESTDIR=/out
 RUN git clone -q https://github.com/amutu/zhparser.git zhparser && cd zhparser && git checkout -q "${ZHPARSER_COMMIT}" \
  && git rev-parse HEAD \
