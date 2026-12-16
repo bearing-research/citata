@@ -131,7 +131,7 @@ Then, in Casdoor's console at `https://<CASDOOR_DOMAIN>` (user `admin`, `CASDOOR
    so a person you disable loses agents' access within the hour. Turn **sign-up off** on it (Casdoor allows it by default; anyone could then make an account
    and sign in). Put its client ID and secret in `.env` (`OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET`). Tokens name the
    person by `name`, the account name (`compose.casdoor.yaml` sets that).
-3. Add the people, or a sign-in provider (WeCom, DingTalk, Lark, LDAP) that brings them in, and put each in their
+3. Add the people (below), or copy them from WeCom (below), and put each in their
    groups. Casdoor takes users only into an organisation that already has an application, hence this order.
 4. `docker compose up -d`, and sign in at `https://<CITATA_DOMAIN>`.
 
@@ -171,6 +171,64 @@ app); neither has been tried with this kit.
 
 Tried on 15 December 2026 with the kit in compose: a person turned to Is forbidden kept the site until the next
 renewal and was then sent to a sign-in that refused them, and their agent's refresh token was refused.
+
+### People from WeCom
+
+Where the organisation's staff list is in WeCom (企业微信), Casdoor can copy it and let people sign in with WeCom,
+so that no one is added by hand. Written from Casdoor's code (v4.37.0) and its documentation and WeCom's API
+documentation; not tried with a real WeCom organisation. What WeCom asks of the deployment:
+
+- **A domain of the organisation's own.** WeCom accepts sign-in only on a trusted domain owned by the same entity
+  as the WeCom organisation, verified in WeCom. `CASDOOR_DOMAIN` must be such a domain.
+- **A fixed outgoing address.** Casdoor calls WeCom's API from this host; WeCom answers only addresses listed as
+  trusted IPs (企业可信IP), and one address serves one WeCom organisation.
+
+In WeCom's admin console (管理后台), a WeCom admin:
+
+- **A.** Creates a self-built app (应用管理, 自建) and notes its AgentId and Secret, and the organisation's Corp ID
+  (我的企业).
+- **B.** Sets the app's **visible scope** (可见范围) to the people who may use the knowledge base. Casdoor copies only
+  them and refuses a WeCom account it has not copied (provider, below), so the visible scope is who may use the
+  service.
+- **C.** Adds the host's outgoing address as a trusted IP, `CASDOOR_DOMAIN` as the trusted domain for web sign-in
+  (网页授权及JS-SDK, with WeCom's verification file), and the same domain as the callback domain of WeCom sign-in
+  (企业微信授权登录, Web网页).
+
+In Casdoor, in the organisation made above, after its application (step 2 of the setup):
+
+- **The provider.** Providers, Add: category OAuth, type WeCom, sub type Internal, method Normal (WeCom's sign-in
+  page, where a person scans a QR code with WeCom); client ID the Corp ID, client secret the app's Secret, agent ID
+  the AgentId. Add it to the application's providers with sign-up off on that row too, and leave its binding rule
+  as it is (adding Name would let a WeCom account that was not copied take over an account of the same name).
+- **The copy.** Syncers, Add: type WeCom, the organisation, Corp ID and a secret; Test Connection (it only fetches
+  a token: it does not show that people can be listed); turn it on with a sync interval (in seconds: 3600 for
+  hourly), and check after the first copy that people arrived. WeCom documents its list of member IDs as callable
+  only with the contact-sync secret (通讯录同步, under 管理工具), which Casdoor falls back on when the app may not
+  list departments' members: if the app's Secret copies no one, use that secret instead (not tried). A new
+  self-built app is not given people's e-mail or mobile number, which citata does not need.
+
+What a copy does, as Casdoor's code reads:
+
+- A new person gets the account name and ID of their WeCom userid, their name as display name, whatever else
+  WeCom gives (e-mail, phone, title, picture), the link to their WeCom account, and the groups of their
+  departments.
+- **Is forbidden** follows WeCom: on for anyone WeCom marks disabled, not yet activated or quit, and for anyone
+  the copy no longer finds (gone, or out of the visible scope), unless they are a Casdoor admin or were not added
+  by this syncer; off again when they return. A copy that finds no one at all forbids no one. A forbidden person's
+  sessions and tokens are ended at once.
+- **So manage copied people in WeCom, not in Casdoor.** A leaver is removed in WeCom or from the app's visible
+  scope; a hand setting of Is forbidden in Casdoor, or a hand change to a copied field (display name, e-mail,
+  phone, title, picture), is undone by the copies (within two). Accounts made by hand are not touched.
+- **Groups.** Departments become groups named by their WeCom department number (names are not unique), with the
+  department's name as display name. A person's groups are set only when they are first copied: later copies keep
+  them as they are, so a move between departments is not copied, and groups an admin gives by hand stay (as long
+  as the syncer's table columns stay at their defaults, which do not include groups). Tokens list the department
+  numbers among the groups. So use the visible scope for who may sign in, corpora read by `all` for what everyone
+  signed in may read, and groups given by hand for anything narrower; no read rule needs a department number. A
+  person who should no longer read a narrower corpus is taken out of its group by hand.
+
+Account names are WeCom userids, so the access log names people by them. Copied people have no Casdoor password
+unless an admin gives one.
 
 ## Updating
 
