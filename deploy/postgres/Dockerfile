@@ -5,7 +5,7 @@ ARG PG_MAJOR=18
 FROM postgres:${PG_MAJOR} AS build
 ARG PG_MAJOR
 ARG PG_TEXTSEARCH_VERSION=1.6.1
-ARG PG_TEXTSEARCH_SHA256=PIN_ME
+ARG PG_TEXTSEARCH_SHA256=ab8d12cf67ae5b838deed415b2e3a1fd2fae8e627d2ef4dcdf43d6be3f5445b3
 RUN apt-get update \
  && apt-get install -y --no-install-recommends build-essential ca-certificates curl \
       postgresql-server-dev-${PG_MAJOR} \
