@@ -124,11 +124,22 @@ class Browser:
     def _indexed(self, tokenizer: str) -> str:
         """SQL: is provision `p` in the index its corpus searches? `tokenizer` is an SQL expression for the
         corpus's tokenizer. A row left in the other index, or made for an earlier tokenizer, does not count."""
-        has = self.conn.execute("SELECT to_regclass('kb.search_text') IS NOT NULL AS h").fetchone()["h"]
-        bm25 = "EXISTS (SELECT 1 FROM kb.search_text s WHERE s.provision_id = p.provision_id)" if has else "false"
-        return f"""(CASE WHEN starts_with({tokenizer}, 'pdb:') THEN {bm25}
-                         ELSE EXISTS (SELECT 1 FROM kb.search_doc d
-                                       WHERE d.provision_id = p.provision_id AND d.tokenizer = {tokenizer}) END)"""
+        has = self.conn.execute(
+            "SELECT to_regclass('kb.search_text') IS NOT NULL AS pdb, to_regclass('kb.search_bm25') IS NOT NULL AS bm25"
+        ).fetchone()
+        pdb = "EXISTS (SELECT 1 FROM kb.search_text s WHERE s.provision_id = p.provision_id)" if has["pdb"] else "false"
+        # bm25:<name> finds a provision in kb.search_doc and ranks its copy in kb.search_bm25: it needs both
+        bm25 = (
+            f"""EXISTS (SELECT 1 FROM kb.search_bm25 b
+                          WHERE b.provision_id = p.provision_id AND b.tokenizer = {tokenizer})"""
+            if has["bm25"]
+            else "false"
+        )
+        doc = f"""EXISTS (SELECT 1 FROM kb.search_doc d
+                           WHERE d.provision_id = p.provision_id AND d.tokenizer = {tokenizer})"""
+        return f"""(CASE WHEN starts_with({tokenizer}, 'pdb:') THEN {pdb}
+                         WHEN starts_with({tokenizer}, 'bm25:') THEN {doc} AND {bm25}
+                         ELSE {doc} END)"""
 
     def _index_problem(self, tokenizer: str) -> str | None:
         """Why this database cannot search a corpus with this tokenizer, or None if it can."""

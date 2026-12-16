@@ -11,13 +11,13 @@ from citata.db import connect, install_schema
 
 
 @pytest.fixture
-def svc(kb_bm25, service):
+def svc(kb_pdb, service):
     """A Service on the pg_search knowledge base: `svc(as_of)`."""
-    return lambda as_of=dt.date(2025, 6, 30): service(kb_bm25, as_of)
+    return lambda as_of=dt.date(2025, 6, 30): service(kb_pdb, as_of)
 
 
-def test_rows_go_to_the_bm25_table(kb_bm25):
-    with connect(kb_bm25) as conn:
+def test_rows_go_to_the_bm25_table(kb_pdb):
+    with connect(kb_pdb) as conn:
         assert conn.execute("SELECT count(*) AS n FROM kb.search_text").fetchone() == {"n": 26}
         assert conn.execute("SELECT count(*) AS n FROM kb.search_doc").fetchone() == {"n": 0}
 
@@ -47,9 +47,9 @@ def test_any_word_when_every_word_finds_nothing(svc):
 
 
 @pytest.fixture
-def three_corpora(kb_bm25, make_db, texts) -> str:
+def three_corpora(kb_pdb, make_db, texts) -> str:
     """The same test regulation in three pdb:jieba corpora: `law` and `other`, open to all, and `restricted`,
-    which only the group 'legal' may read. (`kb_bm25` is asked for so this is skipped without pg_search.)"""
+    which only the group 'legal' may read. (`kb_pdb` is asked for so this is skipped without pg_search.)"""
     dsn = make_db()
     day = dt.date(2024, 12, 1)
     with connect(dsn) as conn:
@@ -110,10 +110,10 @@ def test_citation_still_found_first(svc):
     assert hits[0]["citation"] == "DAM@2024-12-01#第三条" and hits[0]["match"] == "citation"
 
 
-def test_tokenizers_offered(kb_bm25):
+def test_tokenizers_offered(kb_pdb):
     from citata.search import known_tokenizers
 
-    with connect(kb_bm25) as conn:
+    with connect(kb_pdb) as conn:
         known = known_tokenizers(conn.cursor())
     assert {"pdb:jieba", "pdb:icu", "pdb:english", "pg:english", "cjk_bigram"} <= set(known)
 
@@ -182,8 +182,8 @@ def test_expansion_on_an_aliased_field(svc):
     assert all(t["term"] != "spread" for t in r["terms"])
 
 
-def test_a_token_is_searched_as_it_was_counted(kb_bm25):
-    with connect(kb_bm25) as conn:
+def test_a_token_is_searched_as_it_was_counted(kb_pdb):
+    with connect(kb_pdb) as conn:
         cur = conn.cursor()
         on = dt.date(2025, 6, 30)
         tokens = sorted({t for s in fts.text_tokens(cur, "pdb:jieba", "zh", ["电子档案应当以开放格式保存"]) for t in s})
@@ -193,9 +193,9 @@ def test_a_token_is_searched_as_it_was_counted(kb_bm25):
             assert len(fts.token_search(cur, "law", "pdb:jieba", t, on, 100)) == df[t], t
 
 
-def test_a_stem_is_matched_as_the_index_holds_it(kb_bm25):
+def test_a_stem_is_matched_as_the_index_holds_it(kb_pdb):
     """Stemming a stem can change it (agreed: agre, then agr); a token is counted and searched as it is held."""
-    with connect(kb_bm25) as conn:
+    with connect(kb_pdb) as conn:
         cur = conn.cursor()
         on = dt.date(2025, 6, 30)
         tokens = sorted(

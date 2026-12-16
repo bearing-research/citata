@@ -1,5 +1,6 @@
--- Built-in full-text search: one row per provision of a corpus whose tokenizer is `pg:<config>` or `cjk_bigram`,
--- its text and heading path as a tsvector. For `pg:<config>` PostgreSQL makes the tsvector with that text search
+-- Built-in full-text search: one row per provision of a corpus whose tokenizer is `pg:<config>`, `cjk_bigram` or
+-- `bm25:<name>`, its text and heading path as a tsvector (for bm25:<name>, made as cjk_bigram or pg:<name> makes it;
+-- the optional bm25.sql ranks those by BM25). For `pg:<config>` PostgreSQL makes the tsvector with that text search
 -- configuration (to_tsvector); for `cjk_bigram` the application cuts the text (src/citata/tokenize.py), the same
 -- code for the index and the query, so no text search extension is needed. Corpora whose tokenizer is
 -- `pdb:<name>` are indexed by ParadeDB pg_search instead, in the optional pg_search.sql, which runs after this

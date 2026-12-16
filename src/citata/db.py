@@ -14,8 +14,11 @@ from psycopg_pool import ConnectionPool
 
 # The SQL ships inside the package, so `citata init` works from an installed wheel as well as from a checkout.
 SCHEMA_DIR = Path(__file__).resolve().parent / "schema"
-# Run in this order; pg_search.sql is optional and comes last. selftest.sql only runs in tests.
+# Run in this order; the optional search indexes come last. selftest.sql only runs in tests.
 SCHEMA_FILES = ("kb.sql", "upgrades.sql", "search.sql")
+# Optional search indexes, each needing an extension on the server: bm25.sql (pg_textsearch, for bm25:<name>
+# corpora) and pg_search.sql (ParadeDB, for pdb:<name>).
+OPTIONAL_FILES = {"bm25": "bm25.sql", "pg_search": "pg_search.sql"}
 # The schema the upgrades start from: what `citata init` made at the first release with upgrades (December 2026).
 # A database made earlier must be rebuilt by loading its files again; one made at the baseline but before the
 # upgrades table is recognised by the newest column the baseline added (BASELINE_MARK).
@@ -81,15 +84,32 @@ def pool(dsn: str | None = None, max_size: int | None = None) -> ConnectionPool:
     )
 
 
-def install_schema(conn: psycopg.Connection[Any], schema_dir: Path = SCHEMA_DIR, pg_search: bool = False) -> None:
+def install_schema(
+    conn: psycopg.Connection[Any], schema_dir: Path = SCHEMA_DIR, pg_search: bool = False, bm25: bool = False
+) -> None:
     """Create the kb schema in an empty database (the same files `psql -f` would run), and record it as having the
-    baseline and every upgrade, since the schema files already hold them. With pg_search, also the optional
-    ParadeDB index (needs the extension on the server)."""
+    baseline and every upgrade, since the schema files already hold them. With bm25 or pg_search, also that optional
+    index (`add_search`; needs the extension on the server)."""
+    optional = [k for k, on in (("bm25", bm25), ("pg_search", pg_search)) if on]
     with conn.transaction():
-        for name in SCHEMA_FILES + (("pg_search.sql",) if pg_search else ()):
+        for name in SCHEMA_FILES + tuple(OPTIONAL_FILES[k] for k in optional):
             conn.execute((schema_dir / name).read_text())  # ty: ignore[no-matching-overload]
         for name in (BASELINE, *UPGRADES):
             conn.execute("INSERT INTO kb.schema_upgrade (name) VALUES (%s)", (name,))
+
+
+class SearchIndexExists(Exception):
+    """The optional search index asked for is already in the database."""
+
+
+def add_search(conn: psycopg.Connection[Any], kind: str, schema_dir: Path = SCHEMA_DIR) -> None:
+    """Add an optional search index (`bm25` or `pg_search`, see OPTIONAL_FILES) to a database that has the kb
+    schema. Its corpora are then switched to it by changing their tokenizer and running `citata reindex`."""
+    table = {"bm25": "kb.search_bm25", "pg_search": "kb.search_text"}[kind]
+    if conn.execute("SELECT to_regclass(%s) IS NOT NULL AS h", (table,)).fetchone()["h"]:  # ty: ignore[not-subscriptable]
+        raise SearchIndexExists(f"the database already has {table}")
+    with conn.transaction():
+        conn.execute((schema_dir / OPTIONAL_FILES[kind]).read_text())  # ty: ignore[no-matching-overload]
 
 
 def applied(conn: psycopg.Connection[Any]) -> list[str] | None:

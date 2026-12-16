@@ -11,6 +11,7 @@ repos:
       - id: mixed-line-ending
         args: [--fix=lf]
       - id: check-yaml
+        exclude: ^deploy/compose\.paradedb\.yaml$  # Compose's own !reset tag; CI checks it with `docker compose config`
       - id: check-toml
       - id: check-merge-conflict
       - id: check-added-large-files

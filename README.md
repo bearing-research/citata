@@ -12,7 +12,7 @@ Each document is a work with versions. Every version is split into addressable p
 
 ## Try it
 
-Needs [uv](https://docs.astral.sh/uv/) and PostgreSQL 18 (CI runs on 18; 16 also works). Optional: ParadeDB pg_search for BM25 search (`citata init --pg-search`; corpora with tokenizer `pdb:jieba`, `pdb:icu`, `pdb:english`). Without it, corpora use PostgreSQL's own text search (`pg:english`, `pg:french`, ...) or, for Chinese, Japanese and Korean, `cjk_bigram`.
+Needs [uv](https://docs.astral.sh/uv/) and PostgreSQL 18 (CI runs on 18; 16 also works). Without an extension, corpora use PostgreSQL's own text search (`pg:english`, `pg:french`, ...) or, for Chinese, Japanese and Korean, `cjk_bigram`. Recommended: [pg_textsearch](https://github.com/timescale/pg_textsearch) (PostgreSQL licence; the image in [`deploy/postgres`](deploy/postgres/Dockerfile) has it) for BM25 ranking (`citata init --bm25`; corpora with tokenizer `bm25:cjk_bigram`, `bm25:english`), which ranks questions typed as sentences much better. Also possible: ParadeDB pg_search (AGPL-3.0; `citata init --pg-search`; `pdb:jieba`, `pdb:icu`, `pdb:english`).
 
 ```
 uv sync
@@ -95,8 +95,9 @@ The load converts the original again and records the result; where the text load
 ```
 uv run pre-commit install           # lint (ruff, ty, file hygiene) on every commit
 uv run pre-commit run --all-files   # checks tracked files only: git add new files first
-uv run pytest                       # with Docker: starts a ParadeDB PostgreSQL 18 container and runs everything
+uv run pytest                       # with Docker: builds deploy/postgres (PostgreSQL 18 with pg_textsearch), runs it
 CITATA_TEST_DB=server uv run pytest # or use your own server (libpq PG* settings); pg_search tests need ParadeDB
+CITATA_TEST_IMAGE=paradedb/paradedb:0.27.2-pg18 uv run pytest  # the pg_search tests instead of the bm25 ones
 ```
 
 `trial/` holds a small web app for testers to try a knowledge base, with a model answering through the MCP tools

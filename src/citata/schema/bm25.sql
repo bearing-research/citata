@@ -1,0 +1,33 @@
+-- Optional: BM25 ranking with pg_textsearch (Tiger Data, PostgreSQL licence) for corpora whose tokenizer is
+-- `bm25:<name>`. Run it only on a server that has the extension and loads it at start
+-- (shared_preload_libraries = 'pg_textsearch'): the image in deploy/postgres. Written for pg_textsearch 1.6.
+--
+-- A bm25:<name> corpus is found as cjk_bigram (name cjk_bigram) or pg:<name> finds it, through kb.search_doc in
+-- search.sql; this table holds a copy of each provision's text that pg_textsearch ranks: for cjk_bigram the bigrams
+-- (and words) joined by spaces, indexed with the `simple` configuration so each is one token; for a configuration,
+-- the heading path and body indexed with that configuration. Like kb.search_doc it is derived data, rebuilt by
+-- `citata reindex`. Only src/citata/search.py reads or writes it.
+
+CREATE EXTENSION IF NOT EXISTS pg_textsearch;
+
+CREATE TABLE kb.search_bm25 (
+    provision_id bigint PRIMARY KEY REFERENCES kb.search_doc ON DELETE CASCADE,
+    corpus_key   text NOT NULL REFERENCES kb.corpus,
+    tokenizer    text NOT NULL,
+    body         text NOT NULL,
+    indexed_at   timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX search_bm25_corpus ON kb.search_bm25 (corpus_key);
+
+-- One partial index per tokenizer a corpus may name, called search_bm25_<name>, holding only that tokenizer's rows
+-- (so each has its own statistics):
+--   bm25:cjk_bigram   Chinese, Japanese and Korean, from citata's own bigrams; needs no dictionary or parser.
+--   bm25:english      English, stemmed, without stop words.
+-- To add a language, add an index here for a text search configuration the server has (for example
+-- `search_bm25_french ... WITH (text_config = 'french') WHERE tokenizer = 'bm25:french'`); `bm25:french` is then
+-- accepted with no code change. The name must be the configuration's, which also makes the tsvector that finds
+-- the provisions.
+CREATE INDEX search_bm25_cjk_bigram ON kb.search_bm25 USING bm25 (body)
+    WITH (text_config = 'simple') WHERE tokenizer = 'bm25:cjk_bigram';
+CREATE INDEX search_bm25_english ON kb.search_bm25 USING bm25 (body)
+    WITH (text_config = 'english') WHERE tokenizer = 'bm25:english';

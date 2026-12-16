@@ -1,7 +1,7 @@
 # Running citata in production
 
-This directory runs the citata service on one Linux host with Docker Compose: PostgreSQL 18 (ParadeDB's image by
-or plain), `citata serve` (the read API, the search page and the MCP endpoint `/mcp` for agents), oauth2-proxy
+This directory runs the citata service on one Linux host with Docker Compose: PostgreSQL 18 (with pg_textsearch, or
+ParadeDB's image), `citata serve` (the read API, the search page and the MCP endpoint `/mcp` for agents), oauth2-proxy
 signing people in through your organisation's OpenID Connect provider, Caddy for HTTPS, a loader for the commands
 that change the database, and nightly backups with a restore test. `compose.casdoor.yaml` adds a provider of its
 own, Casdoor, for an organisation without one. It uses nothing a particular cloud provides; any host with Docker
@@ -17,8 +17,13 @@ The trial app (`trial/deploy/`) is a different thing: a testing tool that calls 
   Authentik, Authelia, Entra ID, ...) or Casdoor run here (below). It must put the person's groups in a claim
   (`groups` by default), since corpora are read by group. People sign in in the browser; agents bring a token from
   the same provider ("Signing in", below).
-- **Which database image** (`CITATA_DB_IMAGE`, no default). `paradedb/paradedb` carries pg_search (AGPL-3.0) for
-  corpora with a `pdb:*` tokenizer; plain `postgres:18` serves `pg:*` and `cjk_bigram` corpora only.
+- **Which search, so which database image.** By default the database is PostgreSQL 18 with
+  [pg_textsearch](https://github.com/timescale/pg_textsearch) (Tiger Data, PostgreSQL licence), built here from
+  `postgres/Dockerfile`: every licence in it is permissive. It ranks `bm25:cjk_bigram` corpora (Chinese, Japanese,
+  Korean) and `bm25:english` ones by BM25, and serves `pg:*` and `cjk_bigram` corpora too. `compose.paradedb.yaml`
+  puts ParadeDB's image there instead, for `pdb:*` corpora (pg_search, AGPL-3.0: unmodified, it asks little of a
+  deployment that does not hand the image to others, but have your counsel confirm; high availability needs its
+  commercial edition). Use one or the other: ParadeDB's image has no pg_textsearch.
 - **Who confirms versions** (the librarian) and **which date agents answer for** (`X-Citata-As-Of`, below).
 
 ## How a request is trusted
@@ -50,7 +55,7 @@ cp .env.example .env            # fill it in: passwords, CITATA_PROXY_SECRET (op
                                 # CITATA_DOMAIN, the provider (OIDC_*), OAUTH2_PROXY_COOKIE_SECRET
 docker compose build
 docker compose up -d db
-docker compose run --rm loader citata init --pg-search     # without --pg-search on postgres:18
+docker compose run --rm loader citata init --bm25          # --pg-search instead with compose.paradedb.yaml
 set -a; . ./.env; set +a                                   # roles.sql reads the password from the environment
 docker compose exec -T -e CITATA_APP_PASSWORD db \
   sh -c 'psql -v ON_ERROR_STOP=1 -U citata -d citata -v app_password="$CITATA_APP_PASSWORD"' < roles.sql
@@ -303,6 +308,10 @@ lists, each simulated user sending its next request as soon as the last returned
 | | 20 | 97 | 216 ms | 423 ms | 0 |
 | | 40 | 61 to 100 | 386 to 669 ms | 763 to 823 ms | 0 |
 | | 80 | 68 | 309 ms | 10 s | 51 (503, busy) |
+
+This was measured on ParadeDB, before the default became pg_textsearch (`bm25:cjk_bigram`), and has not been
+repeated on it. One process without load, on the 225 queries over 6,108 articles, `bm25:cjk_bigram` answered in
+10 ms at the median and 160 ms at the 95th percentile.
 
 About 100 requests a second filled the 4 cores (the service's processes, the database and the load generator
 shared them). An agent answering a question makes 10 to 20 tool calls over half a minute or more, and a person

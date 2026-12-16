@@ -8,8 +8,14 @@
     pg:<config>    PostgreSQL's own text search (`src/citata/schema/search.sql`), with any installed configuration:
                    `pg:english`, `pg:french`, `pg:simple`, ... (stemming and stop words per language). Every word
                    must match as a phrase; ranked with ts_rank_cd, headings weighted up.
-    cjk_bigram     The fallback for Chinese, Japanese and Korean without ParadeDB: tokens made in Python by
-                   `citata.tokenize`, stored in the same tsvector index, ranked the same way.
+    cjk_bigram     Chinese, Japanese and Korean on plain PostgreSQL: tokens made in Python by `citata.tokenize`,
+                   stored in the same tsvector index, ranked the same way.
+    bm25:<name>    The same tsvector index finds the provisions (`bm25:cjk_bigram` as cjk_bigram does, `bm25:<config>`
+                   as pg:<config> does) and ranks them when every word is required; when any word will do,
+                   pg_textsearch (Tiger Data, PostgreSQL licence; `src/citata/schema/bm25.sql`, optional) ranks them
+                   by BM25 (`_rank`), from a copy of the text in `kb.search_bm25`: the bigrams joined by spaces under
+                   the `simple` configuration, or the text under <config>. Each name is a partial index there,
+                   `search_bm25_<name>`; a new language is a new index, no code change.
 
 All three apply the same filters (corpus, as_of, issuer, doc_type, work), widen each word with the corpus's synonyms,
 and return (provision_id, rank). Before either the text is indexed or a query word is looked up, both pass through
@@ -18,15 +24,18 @@ characters and numbers written in Chinese numerals), and so do the synonyms.
 
 A search matches every word (`match="all"`, the default) or any word (`match="any"`). Any-word search is for text
 typed as a sentence or a question, where requiring every word finds nothing: ParadeDB matches any token of any
-word (`|||`) and BM25 ranks provisions that share the rarer words first; the tsvector index matches any token and
-ranks with ts_rank_cd, which has no idea which tokens are rare, so on cjk_bigram it is much weaker. Only the version of each work in force on as_of is searched (`kb.versions_on`).
+word (`|||`) and BM25 ranks provisions that share the rarer words first, and so does bm25:<name>; the tsvector
+index alone matches any token and ranks with ts_rank_cd, which has no idea which tokens are rare, so on cjk_bigram
+it is much weaker. Only the version of each work in force on as_of is searched (`kb.versions_on`).
 The tsvector index inherits PostgreSQL's limits (positions up to 16383, 256 per lexeme): in a provision past them
-phrases are missed, and a load warns about every such provision (`phrase_limit`). ParadeDB has no such limits. BM25 and ts_rank_cd are on different scales; a search over corpora served by
-different indexes interleaves them by rank anyway, which is a known weakness.
+phrases are missed, and a load warns about every such provision (`phrase_limit`); bm25:<name> finds provisions
+through it, so it has them too. ParadeDB has no such limits. BM25 and ts_rank_cd are on different scales; a search
+over corpora served by different indexes interleaves them by rank anyway, which is a known weakness.
 
-This module and the two schema files are the only places that know how search is stored. The pdb:jieba path is
-tested in CI on ParadeDB 0.27.2 (PostgreSQL 18). cjk_bigram and pdb:jieba have been measured once on Chinese laws and
-auditing standards (AGENTS.md); pg:<config> and the other pdb: tokenizers have not been measured.
+This module and the schema files are the only places that know how search is stored. The pdb:jieba path is
+tested in CI on ParadeDB 0.27.2 (PostgreSQL 18), bm25:<name> on PostgreSQL 18 with pg_textsearch (deploy/postgres).
+cjk_bigram, pdb:jieba and bm25:cjk_bigram have been measured on Chinese laws and auditing standards (AGENTS.md);
+pg:<config>, bm25:<config> and the other pdb: tokenizers have not been measured.
 """
 
 from __future__ import annotations
@@ -67,14 +76,70 @@ def backend(tokenizer: str) -> str:
         return "pg"
     if tokenizer.startswith("pdb:"):
         return "pdb"
+    if tokenizer.startswith("bm25:"):
+        return "bm25"
     raise UnknownTokenizer(f"unknown tokenizer {tokenizer!r}")
+
+
+def _bm25_name(tokenizer: str) -> str:
+    name = tokenizer[5:]
+    if not re.fullmatch(r"[A-Za-z0-9_]+", name):
+        raise UnknownTokenizer(f"bad tokenizer name {tokenizer!r}")
+    return name
+
+
+def tsv_tokenizer(tokenizer: str) -> str:
+    """The tokenizer whose tsvector finds a corpus's provisions: itself for cjk_bigram and pg:<config>; for
+    bm25:<name>, cjk_bigram or pg:<name>, since BM25 only ranks what the tsvector index finds."""
+    if backend(tokenizer) != "bm25":
+        return tokenizer
+    name = _bm25_name(tokenizer)
+    return tokenize.NAME if name == tokenize.NAME else f"pg:{name}"
+
+
+def bm25_index(tokenizer: str) -> str:
+    """The pg_textsearch index that ranks a bm25:<name> corpus (`src/citata/schema/bm25.sql`)."""
+    return f"kb.search_bm25_{_bm25_name(tokenizer)}"
+
+
+def _bm25_text(tokenizer: str, heading: str, body: str) -> str:
+    """The copy of a provision's text that pg_textsearch ranks: for bm25:cjk_bigram its bigrams (and words)
+    joined by spaces, so the `simple` configuration takes each as one token; for bm25:<config>, the text itself."""
+    if tsv_tokenizer(tokenizer) == tokenize.NAME:
+        return " ".join(t for text in (heading, body) for run in tokenize.runs(text) for t in run)
+    return f"{heading}\n{body}"
+
+
+def _bm25_query(tokenizer: str, terms: list[list[str]]) -> str:
+    """The text pg_textsearch ranks with: every form of every word (synonyms and variants included), cut as
+    `_bm25_text` cuts the indexed text, each token once."""
+    if tsv_tokenizer(tokenizer) == tokenize.NAME:
+        toks = (t for alts in terms for a in alts for run in tokenize.runs(a) for t in run)
+    else:
+        toks = (a for alts in terms for a in alts)
+    return " ".join(dict.fromkeys(toks))
+
+
+def _has_bm25_table(cur) -> bool:
+    cur.execute("SELECT to_regclass('kb.search_bm25') IS NOT NULL AS h")
+    return cur.fetchone()["h"]
 
 
 def known_tokenizers(cur) -> tuple[str, ...]:
     """Tokenizers a corpus may name in this database: cjk_bigram, pg:<each installed text search configuration>,
-    and, where the ParadeDB index exists, pdb:<each field pair it has>."""
+    where the ParadeDB index exists, pdb:<each field pair it has>, and where pg_textsearch's table exists,
+    bm25:<name> for each of its indexes search_bm25_<name> (cjk_bigram, or an installed configuration)."""
     cur.execute("SELECT cfgname FROM pg_ts_config ORDER BY cfgname")
-    out = [tokenize.NAME, *(f"pg:{r['cfgname']}" for r in cur.fetchall())]
+    configs = [r["cfgname"] for r in cur.fetchall()]
+    out = [tokenize.NAME, *(f"pg:{c}" for c in configs)]
+    cur.execute(
+        """SELECT indexname FROM pg_indexes WHERE schemaname = 'kb' AND tablename = 'search_bm25'
+             AND indexname LIKE 'search\\_bm25\\_%%' AND indexdef ILIKE '%%using bm25%%' ORDER BY indexname"""
+    )
+    for r in cur.fetchall():
+        name = r["indexname"][len("search_bm25_") :]
+        if name == tokenize.NAME or name in configs:
+            out.append(f"bm25:{name}")
     cur.execute(
         """SELECT indexdef FROM pg_indexes WHERE schemaname = 'kb' AND tablename = 'search_text'
              AND indexdef ILIKE '%%using paradedb%%'"""
@@ -97,6 +162,7 @@ def index_version(cur, version_id: int) -> int:
         (version_id,),
     )
     rows = cur.fetchall()
+    bm25_table = _has_bm25_table(cur) if rows else False
     for r in rows:
         kind = backend(r["tokenizer"])
         norm = for_language(r["language"], r["tokenizer"])
@@ -115,13 +181,16 @@ def index_version(cur, version_id: int) -> int:
                        indexed_at = now()""",
                 (r["provision_id"], r["corpus_key"], r["heading_path"], r["body"], r["norm"]),
             )
+            if bm25_table:  # the corpus left bm25:<name>: its copy would weigh on that index's statistics
+                cur.execute("DELETE FROM kb.search_bm25 WHERE provision_id = %s", (r["provision_id"],))
             continue
-        if kind == "pg":
+        base = tsv_tokenizer(r["tokenizer"])
+        if base != tokenize.NAME:
             tsv_sql = (
                 "setweight(to_tsvector(%(cfg)s::regconfig, %(h)s), 'A') || "
                 "setweight(to_tsvector(%(cfg)s::regconfig, %(b)s), 'D')"
             )
-            params = {"cfg": r["tokenizer"][3:], "h": r["heading_path"], "b": r["body"]}
+            params = {"cfg": base[3:], "h": r["heading_path"], "b": r["body"]}
         else:
             tsv_sql = "%(tsv)s::tsvector"
             params = {"tsv": tsvector_literal([("A", r["heading_path"]), ("D", r["body"])])}
@@ -133,6 +202,23 @@ def index_version(cur, version_id: int) -> int:
                     normalized = EXCLUDED.normalized, indexed_at = now()""",
             {"p": r["provision_id"], "c": r["corpus_key"], "t": r["tokenizer"], "nz": r["norm"], **params},
         )
+        if kind == "bm25":
+            if not bm25_table:
+                raise UnknownTokenizer(f"{r['tokenizer']} needs src/citata/schema/bm25.sql (pg_textsearch)")
+            cur.execute(
+                """INSERT INTO kb.search_bm25 (provision_id, corpus_key, tokenizer, body)
+                   VALUES (%s, %s, %s, %s)
+                   ON CONFLICT (provision_id) DO UPDATE SET corpus_key = EXCLUDED.corpus_key,
+                       tokenizer = EXCLUDED.tokenizer, body = EXCLUDED.body, indexed_at = now()""",
+                (
+                    r["provision_id"],
+                    r["corpus_key"],
+                    r["tokenizer"],
+                    _bm25_text(r["tokenizer"], r["heading_path"], r["body"]),
+                ),
+            )
+        elif bm25_table:  # as above
+            cur.execute("DELETE FROM kb.search_bm25 WHERE provision_id = %s", (r["provision_id"],))
     return len(rows)
 
 
@@ -142,7 +228,7 @@ def phrase_limit(tokenizer: str, heading: str, body: str, language: str = "") ->
     The text is normalised for the corpus's language first, as it is indexed."""
     norm = for_language(language, tokenizer)
     heading, body = norm(heading), norm(body)
-    kind = backend(tokenizer)
+    kind = backend(tsv_tokenizer(tokenizer))
     if kind == "pdb":
         return None
     if kind == "bigram":
@@ -301,7 +387,8 @@ def search(
 def _tsquery(terms: list[list[str]], tokenizer: str, params: dict, match: str = "all") -> str | None:
     """The tsquery expression for the tsvector index, its values added to params; None if nothing can be searched.
     match="all": every word, each as a phrase; "any": any token of any word (cjk_bigram) or any word (pg:<config>,
-    whose words are already the tokens)."""
+    whose words are already the tokens). bm25:<name> is matched as the tokenizer it is filtered with."""
+    tokenizer = tsv_tokenizer(tokenizer)
     if tokenizer == tokenize.NAME:
         lit = tsquery_literal(terms, any_token=match == "any")
         if lit is None:
@@ -324,23 +411,41 @@ def _tsquery(terms: list[list[str]], tokenizer: str, params: dict, match: str = 
 def tsvector_sql(
     terms: list[list[str]], corpus_key: str, tokenizer: str, as_of, filters: dict, limit: int, match: str = "all"
 ):
-    """SQL for the tsvector index (cjk_bigram and pg:<config>); a row indexed for another tokenizer (the corpus's
-    tokenizer changed and it was not reindexed) is not searched. Returns (None, None) for an empty query."""
+    """SQL for the tsvector index (cjk_bigram, pg:<config>, and bm25:<name>, ranked by BM25); a row indexed for
+    another tokenizer (the corpus's tokenizer changed and it was not reindexed) is not searched. Returns (None, None)
+    for an empty query."""
     params: dict = {"c": corpus_key, "tok": tokenizer, "d": as_of, "n": limit}
     q = _tsquery(terms, tokenizer, params, match)
     if q is None:
         return None, None
     extra = _filters(filters, params)
-    sql = f"""SELECT p.provision_id, ts_rank_cd('{WEIGHTS}', d.tsv, q.q, 1) AS rank
-                FROM kb.search_doc d
+    rank, bm25 = _rank(tokenizer, "q.q", _bm25_query(tokenizer, terms), params, match)
+    sql = f"""SELECT p.provision_id, {rank} AS rank
+                FROM kb.search_doc d{bm25}
                 CROSS JOIN (SELECT {q} AS q) q
-                JOIN kb.provision p USING (provision_id)
+                JOIN kb.provision p ON p.provision_id = d.provision_id
                 JOIN kb.versions_on(%(d)s) v USING (version_id)
                 JOIN kb.work w ON w.work_id = v.work_id
                WHERE d.corpus_key = %(c)s AND d.tokenizer = %(tok)s AND d.tsv @@ q.q{extra}
                ORDER BY rank DESC, p.provision_id
                LIMIT %(n)s"""
     return sql, params
+
+
+def _rank(tokenizer: str, tsquery: str, bm25_query: str, params: dict, match: str = "all") -> tuple[str, str]:
+    """The rank expression for a provision found in kb.search_doc `d`, and the join it needs: ts_rank_cd, or for
+    bm25:<name> with match="any" the BM25 score of its copy in kb.search_bm25 `b` (pg_textsearch's `<@>` is the
+    score negated). Every word required, ts_rank_cd ranks bm25:<name> too: each hit has every word, and how close
+    they stand and whether the heading has them separate hits better than how rare the words are. On the 75 Chinese
+    questions (AGENTS.md) BM25 for every word put an answer first for 35 first queries, ts_rank_cd for 43; for any
+    word, BM25 is what finds the answer to a question typed as a sentence."""
+    if backend(tokenizer) != "bm25" or match != "any":
+        return f"ts_rank_cd('{WEIGHTS}', d.tsv, {tsquery}, 1)", ""
+    params["bq"], params["bx"] = bm25_query, bm25_index(tokenizer)
+    return (
+        "-(b.body <@> to_bm25query(%(bq)s, %(bx)s))",
+        "\n                JOIN kb.search_bm25 b ON b.provision_id = d.provision_id AND b.tokenizer = d.tokenizer",
+    )
 
 
 def _pdb_name(tokenizer: str) -> str:
@@ -436,11 +541,11 @@ def _pdb_field(cur, name: str, column: str) -> str:
 
 def query_tokens(cur, tokenizer: str, text: str) -> dict:
     """How one query word (or synonym) is cut: `tokens`, and `query`, the expression the index is asked with."""
-    kind = backend(tokenizer)
+    kind = backend(tsv_tokenizer(tokenizer))
     if kind == "bigram":
         return {"tokens": [t for run in tokenize.runs(text) for t in run], "query": tsquery_literal([[text]]) or ""}
     if kind == "pg":
-        cur.execute("SELECT phraseto_tsquery(%s::regconfig, %s)::text AS q", (tokenizer[3:], text))
+        cur.execute("SELECT phraseto_tsquery(%s::regconfig, %s)::text AS q", (tsv_tokenizer(tokenizer)[3:], text))
         q = cur.fetchone()["q"]
         return {"tokens": re.findall(r"'((?:[^']|'')*)'", q), "query": q}
     name = _pdb_name(tokenizer)
@@ -451,7 +556,8 @@ def query_tokens(cur, tokenizer: str, text: str) -> dict:
 
 def indexed(cur, tokenizer: str, provision_id: int) -> dict | None:
     """What the index holds for one provision, None if it is not indexed for this tokenizer: `tsvector` (lexemes with positions;
-    weight A is the heading path) for the tsvector index, `heading` and `body` tokens for ParadeDB."""
+    weight A is the heading path) for the tsvector index, with `bm25_text` (the copy BM25 ranks) for bm25:<name>,
+    `heading` and `body` tokens for ParadeDB."""
     if backend(tokenizer) != "pdb":
         cur.execute(
             """SELECT tokenizer, tsv::text AS tsv, indexed_at FROM kb.search_doc
@@ -459,7 +565,20 @@ def indexed(cur, tokenizer: str, provision_id: int) -> dict | None:
             (provision_id, tokenizer),
         )
         r = cur.fetchone()
-        return None if r is None else {"tokenizer": r["tokenizer"], "tsvector": r["tsv"], "indexed_at": r["indexed_at"]}
+        if r is None:
+            return None
+        out = {"tokenizer": r["tokenizer"], "tsvector": r["tsv"], "indexed_at": r["indexed_at"]}
+        if backend(tokenizer) == "bm25":  # found through the tsvector, ranked from its copy: needs both
+            if not _has_bm25_table(cur):
+                return None
+            cur.execute(
+                "SELECT body FROM kb.search_bm25 WHERE provision_id = %s AND tokenizer = %s", (provision_id, tokenizer)
+            )
+            b = cur.fetchone()
+            if b is None:
+                return None
+            out["bm25_text"] = b["body"]
+        return out
     name = _pdb_name(tokenizer)
     cur.execute("SELECT heading_path, body, indexed_at FROM kb.search_text WHERE provision_id = %s", (provision_id,))
     r = cur.fetchone()
@@ -511,7 +630,7 @@ def text_tokens(cur, tokenizer: str, language: str, texts: list[str]) -> list[li
     texts = [norm(t) for t in texts]
     if not texts:
         return []
-    kind = backend(tokenizer)
+    kind = backend(tsv_tokenizer(tokenizer))
     if kind == "bigram":
         return [[t for run in tokenize.runs(text) for t in run] for text in texts]
     if kind == "pg":
@@ -519,7 +638,7 @@ def text_tokens(cur, tokenizer: str, language: str, texts: list[str]) -> list[li
             """SELECT ARRAY(SELECT u.lexeme FROM unnest(to_tsvector(%(cfg)s::regconfig, x.t)) u
                               CROSS JOIN LATERAL unnest(u.positions) AS p(pos) ORDER BY p.pos) AS toks
                  FROM unnest(%(texts)s::text[]) WITH ORDINALITY AS x(t, o) ORDER BY x.o""",
-            {"cfg": tokenizer[3:], "texts": texts},
+            {"cfg": tsv_tokenizer(tokenizer)[3:], "texts": texts},
         )
         return [list(r["toks"] or []) for r in cur.fetchall()]
     expr = _pdb_field(cur, _pdb_name(tokenizer), "body")
@@ -580,8 +699,9 @@ def token_search(cur, corpus_key: str, tokenizer: str, token: str, as_of, limit:
                    ORDER BY rank DESC, s.provision_id LIMIT %(n)s"""
     else:
         params |= {"q": tokenize.quote(token), "tok": tokenizer}
-        sql = f"""SELECT d.provision_id, ts_rank_cd('{WEIGHTS}', d.tsv, %(q)s::tsquery, 1) AS rank
-                    FROM kb.search_doc d JOIN kb.provision p USING (provision_id)
+        rank, bm25 = _rank(tokenizer, "%(q)s::tsquery", token, params)  # one token: ts_rank_cd, as measured
+        sql = f"""SELECT d.provision_id, {rank} AS rank
+                    FROM kb.search_doc d{bm25} JOIN kb.provision p ON p.provision_id = d.provision_id
                     JOIN kb.versions_on(%(d)s) v USING (version_id)
                    WHERE d.corpus_key = %(c)s AND d.tokenizer = %(tok)s AND d.tsv @@ %(q)s::tsquery
                    ORDER BY rank DESC, d.provision_id LIMIT %(n)s"""
