@@ -8,7 +8,7 @@ from typer.testing import CliRunner
 
 from citata import browse, cli, load
 from citata import search as fts
-from citata.db import SearchIndexExists, add_search, connect, install_schema
+from citata.db import SearchIndexExists, add_search, applied, connect, install_schema, upgrade
 
 
 @pytest.fixture
@@ -208,3 +208,21 @@ def test_chinese_word_splitters(make_db, bm25, texts, service, name):
         assert "DAM@2024-12-01#第四条" in [h["citation"] for h in svc.kb_search(q)["hits"]], q
     r = svc.kb_search("电子档案应该用什么格式保存？")
     assert r["hits"] and r["hits"][0]["citation"] == "DAM@2024-12-01#第六条", r
+
+
+def test_upgrade_adds_the_word_splitters(make_db, bm25):
+    """A database whose kb.search_bm25 predates the Chinese word splitters gets their indexes from `citata upgrade`,
+    as many as a new database has on this server."""
+    if not bm25:
+        pytest.skip("needs pg_textsearch (the image in deploy/postgres)")
+    with connect(make_db()) as conn:
+        install_schema(conn, bm25=True)
+        fresh = fts.known_tokenizers(conn.cursor())
+        conn.execute("DROP INDEX IF EXISTS kb.search_bm25_zhparser")
+        conn.execute("DROP INDEX IF EXISTS kb.search_bm25_jieba")
+        conn.execute("ALTER TABLE kb.schema_upgrade DISABLE TRIGGER USER")
+        conn.execute("DELETE FROM kb.schema_upgrade WHERE name = 'chinese_word_splitters'")
+        conn.execute("ALTER TABLE kb.schema_upgrade ENABLE TRIGGER USER")
+        assert upgrade(conn) == ["chinese_word_splitters"]
+        assert fts.known_tokenizers(conn.cursor()) == fresh
+        assert applied(conn) == ["baseline", "chinese_word_splitters"]

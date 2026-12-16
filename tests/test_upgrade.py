@@ -58,22 +58,22 @@ def test_an_empty_database_is_refused(make_db):
 def test_upgrades_run_in_order_once(conn, schema_dir):
     (schema_dir / "upgrades" / "add_note.sql").write_text("ALTER TABLE kb.corpus ADD COLUMN note text;")
     (schema_dir / "upgrades" / "fill_note.sql").write_text("UPDATE kb.corpus SET note = 'x';")
-    both = ("add_note", "fill_note")
+    both = (*db.UPGRADES, "add_note", "fill_note")
     assert pending(conn, both) == ["add_note", "fill_note"]
     assert upgrade(conn, schema_dir, both) == ["add_note", "fill_note"]
     assert upgrade(conn, schema_dir, both) == []
-    assert applied(conn) == ["baseline", "add_note", "fill_note"]
+    assert applied(conn) == ["baseline", *db.UPGRADES, "add_note", "fill_note"]
     # older code on a newer database: refused, not silently served
     with pytest.raises(SchemaOutOfDate, match="newer code"):
-        pending(conn, ())
+        pending(conn, db.UPGRADES)
 
 
 def test_a_failed_upgrade_leaves_nothing(conn, schema_dir):
     (schema_dir / "upgrades" / "good.sql").write_text("ALTER TABLE kb.corpus ADD COLUMN note text;")
     (schema_dir / "upgrades" / "bad.sql").write_text("ALTER TABLE kb.corpus ADD COLUMN other text; SELECT 1/0;")
     with pytest.raises(psycopg.errors.DivisionByZero):
-        upgrade(conn, schema_dir, ("good", "bad"))
-    assert applied(conn) == ["baseline", "good"]  # the first is kept, the failed one left no trace
+        upgrade(conn, schema_dir, (*db.UPGRADES, "good", "bad"))
+    assert applied(conn) == ["baseline", *db.UPGRADES, "good"]  # the first is kept, the failed one left no trace
     cols = conn.execute(
         "SELECT column_name FROM information_schema.columns WHERE table_name = 'corpus' AND column_name = 'other'"
     ).fetchall()
@@ -112,8 +112,8 @@ def test_the_record_keeps_the_order_applied(conn, schema_dir, monkeypatch):
     names = ("zz_first", "aa_second")
     for n in names:
         (schema_dir / "upgrades" / f"{n}.sql").write_text("SELECT 1;")
-    upgrade(conn, schema_dir, names)
-    assert applied(conn) == ["baseline", *names]
+    upgrade(conn, schema_dir, (*db.UPGRADES, *names))
+    assert applied(conn) == ["baseline", *db.UPGRADES, *names]
 
 
 def test_upgrade_needs_autocommit(empty_db):

@@ -25,7 +25,7 @@ OPTIONAL_FILES = {"bm25": "bm25.sql", "pg_search": "pg_search.sql"}
 BASELINE = "baseline"
 BASELINE_MARK = ("version", "ledger_ref")
 # Schema upgrades after the baseline, in the order they run: schema/upgrades/<name>.sql (see the README there).
-UPGRADES: tuple[str, ...] = ()
+UPGRADES: tuple[str, ...] = ("chinese_word_splitters",)
 UPGRADE_LOCK = 0x6369_7461_7461  # advisory lock key: one `citata upgrade` at a time
 
 

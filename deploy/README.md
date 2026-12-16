@@ -20,7 +20,10 @@ The trial app (`trial/deploy/`) is a different thing: a testing tool that calls 
 - **Which search, so which database image.** By default the database is PostgreSQL 18 with
   [pg_textsearch](https://github.com/timescale/pg_textsearch) (Tiger Data, PostgreSQL licence), built here from
   `postgres/Dockerfile`: every licence in it is permissive. It ranks `bm25:cjk_bigram` corpora (Chinese, Japanese,
-  Korean) and `bm25:english` ones by BM25, and serves `pg:*` and `cjk_bigram` corpora too. `compose.paradedb.yaml`
+  Korean) and `bm25:english` ones by BM25, and serves `pg:*` and `cjk_bigram` corpora too. It also has two Chinese
+  word splitters, zhparser (SCWS, PostgreSQL licence) and pg_jieba (BSD), for `bm25:zhparser` and `bm25:jieba`
+  corpora; on the developers' 75 Chinese questions a jieba-style splitter did no better than the bigrams, so
+  `bm25:cjk_bigram` stays the suggestion for Chinese. `compose.paradedb.yaml`
   puts ParadeDB's image there instead, for `pdb:*` corpora (pg_search, AGPL-3.0: unmodified, it asks little of a
   deployment that does not hand the image to others, but have your counsel confirm; high availability needs its
   commercial edition). Use one or the other: ParadeDB's image has no pg_textsearch.

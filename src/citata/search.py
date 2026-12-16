@@ -128,8 +128,10 @@ def _has_bm25_table(cur) -> bool:
 def known_tokenizers(cur) -> tuple[str, ...]:
     """Tokenizers a corpus may name in this database: cjk_bigram, pg:<each installed text search configuration>,
     where the ParadeDB index exists, pdb:<each field pair it has>, and where pg_textsearch's table exists,
-    bm25:<name> for each of its indexes search_bm25_<name> (cjk_bigram, or an installed configuration)."""
-    cur.execute("SELECT cfgname FROM pg_ts_config ORDER BY cfgname")
+    bm25:<name> for each of its indexes search_bm25_<name> (cjk_bigram, or an installed configuration). A
+    configuration counts only where the session's search path finds it by its bare name, as indexing and queries
+    name it."""
+    cur.execute("SELECT cfgname FROM pg_ts_config WHERE pg_ts_config_is_visible(oid) ORDER BY cfgname")
     configs = [r["cfgname"] for r in cur.fetchall()]
     out = [tokenize.NAME, *(f"pg:{c}" for c in configs)]
     cur.execute(
