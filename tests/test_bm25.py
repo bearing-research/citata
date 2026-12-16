@@ -197,7 +197,14 @@ def test_chinese_word_splitters(make_db, bm25, texts, service, name):
             pytest.skip(f"the server has no {name}")
         load.add_corpus(conn, "law", "Test regulations", "zh", tok, "legal_zh")
         load.load_version(
-            conn, "law", "DAM", "示例档案管理办法", texts / "law_v1.txt", dt.date(2024, 12, 1), doc_type="办法"
+            conn,
+            "law",
+            "DAM",
+            "示例档案管理办法",
+            texts / "law_v1.txt",
+            dt.date(2024, 12, 1),
+            doc_type="办法",
+            effective_from=dt.date(2025, 1, 1),
         )
         load.confirm(conn, "DAM", dt.date(2024, 12, 1), "librarian")
         assert _count(conn, "kb.search_bm25") == _count(conn, "kb.search_doc") > 0
