@@ -5,7 +5,7 @@ ARG PG_MAJOR=18
 FROM postgres:${PG_MAJOR} AS build
 ARG PG_MAJOR
 ARG PG_TEXTSEARCH_VERSION=1.6.1
-ARG PG_TEXTSEARCH_SHA256=
+ARG PG_TEXTSEARCH_SHA256=PIN_ME
 RUN apt-get update \
  && apt-get install -y --no-install-recommends build-essential ca-certificates curl \
       postgresql-server-dev-${PG_MAJOR} \
@@ -14,7 +14,7 @@ WORKDIR /src
 RUN curl -fsSL -o pg_textsearch.tar.gz \
       "https://github.com/timescale/pg_textsearch/archive/refs/tags/v${PG_TEXTSEARCH_VERSION}.tar.gz" \
  && sha256sum pg_textsearch.tar.gz \
- && if [ -n "${PG_TEXTSEARCH_SHA256}" ]; then echo "${PG_TEXTSEARCH_SHA256}  pg_textsearch.tar.gz" | sha256sum -c -; fi \
+ && echo "${PG_TEXTSEARCH_SHA256}  pg_textsearch.tar.gz" | sha256sum -c - \
  && tar -xzf pg_textsearch.tar.gz --strip-components=1 \
  && make -j"$(nproc)" PG_CONFIG=/usr/lib/postgresql/${PG_MAJOR}/bin/pg_config \
  && make install DESTDIR=/out PG_CONFIG=/usr/lib/postgresql/${PG_MAJOR}/bin/pg_config
@@ -22,5 +22,5 @@ RUN curl -fsSL -o pg_textsearch.tar.gz \
 FROM postgres:${PG_MAJOR}
 COPY --from=build /out/ /
 # The extension must be loaded at start. The line goes into the sample that initdb copies, so a new data directory
-# has it; a data directory made by another image needs the same line in its postgresql.conf.
+# has it; deploy/compose.yaml also passes it on the command line, for a data directory made by another image.
 RUN echo "shared_preload_libraries = 'pg_textsearch'" >> /usr/share/postgresql/postgresql.conf.sample

@@ -5,6 +5,7 @@
 services:
   db:
     build: !reset null
+    command: !reset null
     image: paradedb/paradedb:0.27.2-pg18
   backup:
     image: paradedb/paradedb:0.27.2-pg18

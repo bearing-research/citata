@@ -18,6 +18,8 @@ services:
     build:
       context: postgres
     image: citata-postgres:${CITATA_DB_TAG:-18}
+    # loaded at start; on the command line, so a data directory made by another image loads it too
+    command: ["postgres", "-c", "shared_preload_libraries=pg_textsearch"]
     restart: unless-stopped
     logging: *logging
     environment:

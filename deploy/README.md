@@ -248,6 +248,15 @@ docker compose exec -T -e CITATA_APP_PASSWORD db \
 docker compose up -d
 ```
 
+**From a kit before 16 December 2026**, which chose the database image with `CITATA_DB_IMAGE`: that setting is gone
+and the database is now built from `postgres/` with pg_textsearch. A deployment on ParadeDB keeps it by setting
+`COMPOSE_FILE=compose.yaml:compose.paradedb.yaml` in `.env` (with `compose.casdoor.yaml` between them where it is
+used) before `docker compose build`; otherwise its database would start on the new image, without pg_search. One
+on plain `postgres:18` moves to the new image as it is, then adds BM25 with
+`docker compose run --rm loader citata add-search bm25`, changes a corpus's tokenizer
+(`UPDATE kb.corpus SET tokenizer = 'bm25:cjk_bigram' WHERE corpus_key = ...` as the owner) and runs
+`citata reindex`.
+
 `citata upgrade --check` lists what an upgrade would apply. The service refuses to start on a database whose
 upgrades are not its own (it says which and what to run), so a forgotten upgrade shows at once instead of as failing
 pages. Rolling back the code past an upgrade means restoring the backup taken before it.
