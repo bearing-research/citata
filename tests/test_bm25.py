@@ -164,6 +164,33 @@ def test_leaving_bm25_drops_the_copy(make_db, bm25, texts):
         assert _count(conn, "kb.search_bm25") == 0
 
 
+def test_any_word_without_its_bm25_index(make_db, bm25, texts):
+    """A corpus whose tokenizer names a BM25 index the database lacks (set by hand) is found every word as its
+    tsvector finds it; any word raises UnknownTokenizer, which kb_search skips, instead of failing in SQL."""
+    if not bm25:
+        pytest.skip("needs pg_textsearch (the image in deploy/postgres)")
+    dsn = make_db()
+    on = dt.date(2025, 6, 30)
+    with connect(dsn) as conn:
+        install_schema(conn, bm25=True)
+        load.add_corpus(conn, "law", "Test regulations", "zh", "bm25:cjk_bigram", "legal_zh")
+        load.load_version(
+            conn,
+            "law",
+            "DAM",
+            "示例档案管理办法",
+            texts / "law_v1.txt",
+            dt.date(2024, 12, 1),
+            effective_from=dt.date(2025, 1, 1),
+        )
+        load.confirm(conn, "DAM", dt.date(2024, 12, 1), "librarian")
+        conn.execute("DROP INDEX kb.search_bm25_cjk_bigram")
+        cur = conn.cursor()
+        assert fts.search(cur, "law", "bm25:cjk_bigram", "移交 清单", on, {}, 10)
+        with pytest.raises(fts.UnknownTokenizer, match="search_bm25_cjk_bigram"):
+            fts.search(cur, "law", "bm25:cjk_bigram", "移交 清单", on, {}, 10, "any")
+
+
 def test_add_search_to_an_existing_database(make_db, bm25, texts, monkeypatch):
     """A database made without the BM25 table gets it later (`citata add-search bm25`), once."""
     if not bm25:

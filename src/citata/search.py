@@ -120,6 +120,14 @@ def _bm25_query(tokenizer: str, terms: list[list[str]]) -> str:
     return " ".join(dict.fromkeys(toks))
 
 
+def _require_bm25_index(cur, tokenizer: str) -> None:
+    """Raise UnknownTokenizer unless the pg_textsearch index that ranks this bm25:<name> corpus exists (a corpus
+    whose tokenizer was set by hand may name one that does not), as a missing ParadeDB field does."""
+    cur.execute("SELECT to_regclass(%s) IS NOT NULL AS h", (bm25_index(tokenizer),))
+    if not cur.fetchone()["h"]:
+        raise UnknownTokenizer(f"{tokenizer} has no index {bm25_index(tokenizer)} (src/citata/schema/bm25.sql)")
+
+
 def _has_bm25_table(cur) -> bool:
     cur.execute("SELECT to_regclass('kb.search_bm25') IS NOT NULL AS h")
     return cur.fetchone()["h"]
@@ -362,6 +370,8 @@ def plan(
         raise UnknownMatch(f"match must be one of {MATCHES}, not {match!r}")
     t = terms(cur, corpus_key, query, tokenizer, compounds)
     kind = backend(tokenizer)
+    if kind == "bm25" and match == "any":
+        _require_bm25_index(cur, tokenizer)
     sql, params = (pdb_sql if kind == "pdb" else tsvector_sql)(t, corpus_key, tokenizer, as_of, filters, limit, match)
     return t, sql, params
 
