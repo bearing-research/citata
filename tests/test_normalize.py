@@ -56,5 +56,8 @@ def test_only_chinese_is_normalised():
     assert {for_language(x)("十年") for x in zh} == {"10年"}
     assert {label(x) for x in zh} == {label(x, "cjk_bigram") for x in zh} == {"zh/1"}
     assert label("zh", "pdb:jieba") == "zh/1/split" and for_language("zh", "pdb:jieba") is chinese_for_dictionary
+    assert for_language("zh", "bm25:cjk_bigram") is chinese and label("zh", "bm25:cjk_bigram") == "zh/1"
+    assert for_language("zh", "bm25:jieba") is chinese_for_dictionary
+    assert for_language("zh", "pg:zhparser") is chinese_for_dictionary
     assert for_language("en")("ＡＢ 十年") == "ＡＢ 十年" and label("en") == ""
     assert for_language("ja")("十年") == "十年"

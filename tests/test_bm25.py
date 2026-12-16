@@ -181,3 +181,30 @@ def test_add_search_to_an_existing_database(make_db, bm25, texts, monkeypatch):
         assert "bm25:cjk_bigram" in fts.known_tokenizers(conn.cursor())
         with pytest.raises(SearchIndexExists):
             add_search(conn, "bm25")
+
+
+@pytest.mark.parametrize("name", ["zhparser", "jieba"])
+def test_chinese_word_splitters(make_db, bm25, texts, service, name):
+    """Where the server has a Chinese word splitter (the image in deploy/postgres has zhparser and pg_jieba),
+    bm25.sql makes its configuration and index, and a corpus on it searches like one on bigrams."""
+    if not bm25:
+        pytest.skip("needs pg_textsearch (the image in deploy/postgres)")
+    tok = f"bm25:{name}"
+    dsn = make_db()
+    with connect(dsn) as conn:
+        install_schema(conn, bm25=True)
+        if tok not in fts.known_tokenizers(conn.cursor()):
+            pytest.skip(f"the server has no {name}")
+        load.add_corpus(conn, "law", "Test regulations", "zh", tok, "legal_zh")
+        load.load_version(
+            conn, "law", "DAM", "示例档案管理办法", texts / "law_v1.txt", dt.date(2024, 12, 1), doc_type="办法"
+        )
+        load.confirm(conn, "DAM", dt.date(2024, 12, 1), "librarian")
+        assert _count(conn, "kb.search_bm25") == _count(conn, "kb.search_doc") > 0
+        assert "开放" in fts.query_tokens(conn.cursor(), tok, "开放格式")["tokens"]
+    svc = service(dsn, dt.date(2025, 6, 30))
+    assert [h["citation"] for h in svc.kb_search("开放 格式")["hits"]] == ["DAM@2024-12-01#第六条"]
+    for q in ("三十日 移交", "30日 移交"):
+        assert "DAM@2024-12-01#第四条" in [h["citation"] for h in svc.kb_search(q)["hits"]], q
+    r = svc.kb_search("电子档案应该用什么格式保存？")
+    assert r["hits"] and r["hits"][0]["citation"] == "DAM@2024-12-01#第六条", r

@@ -63,8 +63,8 @@ jobs:
       - run: uv run pytest -ra
 
   postgres-image:
-    # The database image (deploy/postgres) builds, loads pg_textsearch at start and makes a BM25 index. The build log
-    # prints the source archive's SHA-256, which the Dockerfile pins.
+    # The database image (deploy/postgres) builds, loads pg_textsearch at start, makes a BM25 index and has both
+    # Chinese word splitters. The build log prints each source's hash or commit, which the Dockerfile pins.
     name: build (database image)
     runs-on: ubuntu-latest
     steps:
@@ -76,7 +76,16 @@ jobs:
           sleep 2
           docker exec pg psql -U postgres -v ON_ERROR_STOP=1 -c "SHOW shared_preload_libraries" \
             -c "CREATE EXTENSION pg_textsearch" -c "CREATE TABLE t (b text)" \
-            -c "CREATE INDEX ON t USING bm25 (b) WITH (text_config = 'simple')" -c "SELECT extversion FROM pg_extension WHERE extname = 'pg_textsearch'"
+            -c "CREATE INDEX ON t USING bm25 (b) WITH (text_config = 'simple')" -c "SELECT extversion FROM pg_extension WHERE extname = 'pg_textsearch'" \
+            -c "CREATE EXTENSION zhparser" -c "CREATE EXTENSION pg_jieba" \
+            -c "SELECT * FROM ts_debug('jiebacfg', '电子档案应当以开放格式保存')"
+      # the image as built, for a day: to measure search on it elsewhere without building it again
+      - run: docker save citata-postgres:18 | gzip > citata-postgres-18.tar.gz
+      - uses: actions/upload-artifact@v7
+        with:
+          name: citata-postgres-18
+          path: citata-postgres-18.tar.gz
+          retention-days: 1
 
   trial:
     # The trial app (trial/): its own tests, with testcontainers' PostgreSQL 18 and a scripted model (no network).
