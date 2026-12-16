@@ -6,7 +6,7 @@ ARG PG_MAJOR=18
 FROM postgres:${PG_MAJOR} AS build
 ARG PG_MAJOR
 RUN apt-get update \
- && apt-get install -y --no-install-recommends build-essential ca-certificates cmake curl git \
+ && apt-get install -y --no-install-recommends autoconf automake build-essential ca-certificates cmake curl git libtool \
       postgresql-server-dev-${PG_MAJOR} \
  && rm -rf /var/lib/apt/lists/*
 ENV PG_CONFIG=/usr/lib/postgresql/${PG_MAJOR}/bin/pg_config
@@ -24,7 +24,7 @@ RUN curl -fsSL -o src.tar.gz \
  && make install DESTDIR=/out
 
 # SCWS (the word splitter zhparser calls) and zhparser, each at a pinned commit (git checks the commit's hash)
-ARG SCWS_COMMIT=HEAD
+ARG SCWS_COMMIT=69a4546db3ff04d98bb339159661b3f46b265a58
 ARG ZHPARSER_COMMIT=HEAD
 WORKDIR /src
 RUN git clone -q https://github.com/hightman/scws.git scws && cd scws && git checkout -q "${SCWS_COMMIT}" \
