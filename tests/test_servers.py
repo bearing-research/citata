@@ -67,7 +67,7 @@ def test_optional_parts_are_left_out(client):
     r = client.get("/api/provision", params={"ref": "DAM#第一条", "as_of": "2027-01-01"}, headers=H).json()
     assert "pinpoint" not in r and "context" not in r and r["version"]["effective_to"] is None
     r = client.get("/api/check", params={"ref": "DAM#第一条"}, headers=H).json()
-    assert r == {"resolves": True, "citation": "DAM@2026-05-01#第一条"}
+    assert set(r) == {"resolves", "citation", "cite_as", "text_hash"} and r["citation"] == "DAM@2026-05-01#第一条"
 
 
 def test_openapi(client):
@@ -115,13 +115,16 @@ def test_page_escapes_the_query(client):
 
 def test_mcp_tools(kb):
     with connect(kb) as conn:
-        _mcp_tools(build(Session(person="agent-user", as_of=dt.date(2025, 6, 30), session_id="sess"), conn))
+        _mcp_tools(build(Session(person="agent-user", as_of=dt.date(2025, 6, 30), session_id="sess"), conn, True))
 
 
 def _mcp_tools(server):
     async def go():
         tools = {t.name: t for t in await server.list_tools()}
-        assert set(tools) == {"kb_search", "kb_expand", "kb_get", "kb_versions", "kb_related"}
+        assert set(tools) == {
+            *{"kb_search", "kb_get", "kb_versions", "kb_related", "kb_check", "kb_contents"},
+            "kb_expand",
+        }
         assert "as_of" not in json.dumps(tools["kb_expand"].input_schema)
         description = tools["kb_search"].description or ""
         assert "law (Test regulations, zh)" in description
@@ -201,7 +204,7 @@ def test_mcp_over_http(client):
     who = {**H, "X-Citata-As-Of": "2025-06-30", "X-Citata-Session": "http-sess"}
     r = _rpc(client, "tools/list", {}, who)
     tools = {t["name"]: t for t in r.json()["result"]["tools"]}
-    assert set(tools) == {"kb_search", "kb_expand", "kb_get", "kb_versions", "kb_related"}
+    assert set(tools) == {"kb_search", "kb_get", "kb_versions", "kb_related", "kb_check", "kb_contents"}
     assert "ctx" not in json.dumps(tools["kb_get"]["inputSchema"])
     assert "restricted" not in json.dumps(tools)
     res = _tool(client, "kb_get", {"ref": "DAM#第四条"}, who)
@@ -294,3 +297,30 @@ def test_pool_size_setting(kb, monkeypatch):
         monkeypatch.setenv("CITATA_DB_POOL", bad)
         with pytest.raises(ValueError, match="CITATA_DB_POOL"):
             pool(kb)
+
+
+def test_mcp_without_expand(kb):
+    """kb_expand is a prototype: offered only when asked for."""
+    with connect(kb) as conn:
+        server = build(Session(person="agent-user", as_of=dt.date(2025, 6, 30)), conn)
+
+        async def go():
+            return {t.name for t in await server.list_tools()}
+
+        assert "kb_expand" not in asyncio.run(go())
+
+
+def test_check_and_contents_over_mcp_and_api(client):
+    who = {**H, "X-Citata-As-Of": "2025-06-30"}
+    quotes = [{"ref": "DAM#第三条第二款", "quote": "遵守 保密纪律"}, {"ref": "DAM#第四条", "quote": "不存在"}]
+    res = _tool(client, "kb_check", {"quotes": quotes}, who)
+    assert not res.get("isError")
+    assert res["data"]["all_pass"] is False
+    assert [c["quote_found"] for c in res["data"]["checks"]] == [True, False]
+    api = client.post("/api/check", json={"quotes": quotes}, params={"as_of": "2025-06-30"}, headers=H)
+    assert api.status_code == 200 and api.json() == res["data"]
+    assert client.post("/api/check", json={"quotes": []}, headers=H).status_code == 422
+    contents = _tool(client, "kb_contents", {}, who)["data"]
+    works = {w["cite_key"] for c in contents["corpora"] for w in c["works"]}
+    assert "DAM" in works and "SECRET" not in works
+    assert client.get("/api/contents", params={"as_of": "2025-06-30"}, headers=H).json() == contents

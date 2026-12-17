@@ -1,4 +1,4 @@
-"""The five tools, as plain functions over one database connection. The MCP server, the read API and the search
+"""The tools, as plain functions over one database connection. The MCP server, the read API and the search
 page all call these, so people and agents see the same results.
 
 A Session carries who is asking, for which agent session, and the date (`as_of`) every answer is given for. The
@@ -31,6 +31,8 @@ MAX_LIMIT = 50
 RE_DOC_NUMBER = re.compile(r"第\d+号")
 MAX_CONTEXT = 5
 SNIPPET = 120
+WHOLE = 400  # a hit carries its provision's whole text (`text`) when the text is at most this many characters
+MAX_CHECKS = 50  # quotations kb_check takes in one call
 MAX_MATCHINGS = 64
 MAX_SEEDS = 10
 MAX_TERMS = 40
@@ -156,7 +158,7 @@ class Service:
 
     def _work(self, c: Citation) -> dict:
         readable = self._readable()
-        cols = "w.*, c.splitter_profile, c.has_effective_dates"
+        cols = "w.*, c.splitter_profile, c.has_effective_dates, c.language"
         base = f"SELECT {cols} FROM kb.work w JOIN kb.corpus c USING (corpus_key) WHERE w.corpus_key = ANY(%(r)s)"
         rows = []
         if c.work:
@@ -794,7 +796,7 @@ class Service:
     def _hit(self, provision_id: int, words: list[str] | None, match: str, rank: float | None = None) -> dict:
         r = self.conn.execute(
             """SELECT p.*, v.version_date, v.effective_from, v.effective_to, v.end_reason, v.work_id,
-                      w.cite_key, v.title, w.corpus_key,
+                      w.cite_key, v.title, w.corpus_key, c.language,
                       EXISTS (SELECT 1 FROM kb.v_version_live n WHERE n.work_id = v.work_id
                                  AND n.version_date > v.version_date) AS newer_version,
                       (SELECT coalesce(n.effective_from, n.version_date) FROM kb.v_version_live n
@@ -807,10 +809,14 @@ class Service:
         ).fetchone()
         return {
             "citation": _citation(r),
+            "cite_as": _cite_as(r["language"], r["title"], r["version_date"], r["path"]),
             "corpus": r["corpus_key"],
             "title": r["title"],
             "heading_path": r["heading_path"],
             "snippet": _snippet(r["body"], words),
+            # a short provision whole, so that it can be quoted without a kb_get; a snippet cannot be
+            **({"text": r["body"]} if len(r["body"]) <= WHOLE else {}),
+            "text_hash": r["body_hash"],
             "effective_from": _d(r["effective_from"]),
             "effective_to": _d(r["effective_to"]),
             "newer_version_exists": r["newer_version"],
@@ -833,6 +839,7 @@ class Service:
             "notice": NOTICE,
             "as_of": _d(self.s.as_of),
             "citation": _citation({**work, **v, "path": p["path"]}),
+            "cite_as": _cite_as(work["language"], v["title"], v["version_date"], p["path"], pin),
             # named as the version read names itself
             "work": {
                 **{k: work[k] for k in ("cite_key", "issuer", "doc_type", "corpus_key")},
@@ -841,6 +848,7 @@ class Service:
             "version": self._version_info(work, v),
             "heading_path": p["heading_path"],
             "text": p["body"],
+            "text_hash": p["body_hash"],
             "names": self.conn.execute(
                 """SELECT name, source FROM kb.provision_name WHERE work_id = %s AND path = %s ORDER BY name""",
                 (work["work_id"], p["path"]),
@@ -859,7 +867,7 @@ class Service:
             }
         if context:
             rows = self.conn.execute(
-                """SELECT path, heading_path, body FROM kb.provision WHERE version_id = %s
+                """SELECT path, heading_path, body, body_hash FROM kb.provision WHERE version_id = %s
                      AND ordinal BETWEEN %s AND %s AND ordinal <> %s ORDER BY ordinal""",
                 (v["version_id"], p["ordinal"] - context, p["ordinal"] + context, p["ordinal"]),
             ).fetchall()
@@ -868,6 +876,7 @@ class Service:
                     "citation": _citation({**work, **v, "path": r["path"]}),
                     "heading_path": r["heading_path"],
                     "text": r["body"],
+                    "text_hash": r["body_hash"],
                 }
                 for r in rows
             ]
@@ -1118,20 +1127,52 @@ class Service:
             problem = f"{work['cite_key']}@{v['version_date']} names a work or version, not a provision"
             self.log("check", {"ref": ref, "resolves": False})
             return {"resolves": False, "problem": problem}
-        out: dict = {"resolves": True, "citation": _citation({**work, **v, "path": p["path"]})}
+        out: dict = {
+            "resolves": True,
+            "citation": _citation({**work, **v, "path": p["path"]}),
+            "cite_as": _cite_as(work["language"], v["title"], v["version_date"], p["path"], pin),
+            "text_hash": p["body_hash"],
+        }
         if text is not None and quote:
             folded = _quote_form(quote)
             out["quote_found"] = bool(folded) and folded in _quote_form(text)  # white space alone quotes nothing
         if on:
             out["in_force_on"] = self._in_force(v, on)
-        self.log("check", {"ref": ref, **{k: out[k] for k in out if k != "citation"}})
+        self.log("check", {"ref": ref, **{k: out[k] for k in out if k not in ("citation", "cite_as")}})
         return out
+
+    def kb_check(self, quotes: list[tuple[str, str | None]]) -> dict:
+        """Check an answer's citations before it is given: for each (reference, quotation), whether the reference
+        resolves, whether the quotation occurs in the provision (or the paragraph or item it names), as
+        `check_quote` compares them, and whether the version is in force on the session date. A reference without
+        a version date is the version in force that day. `all_pass` is true only when every reference resolves to
+        a version in force and every quotation given is found."""
+        if not quotes:
+            raise InvalidArgument("give at least one reference to check")
+        if len(quotes) > MAX_CHECKS:
+            raise InvalidArgument(f"at most {MAX_CHECKS} references in one call, not {len(quotes)}")
+        checks = [{"ref": ref, **self.check_quote(ref, quote, self.s.as_of)} for ref, quote in quotes]
+        return {
+            "as_of": _d(self.s.as_of),
+            "all_pass": all(c["resolves"] and c.get("in_force_on") and c.get("quote_found", True) for c in checks),
+            "checks": checks,
+        }
 
 
 def _starts(work: dict, v: dict) -> dt.date | None:
     """The day a version starts, as `kb.versions_on` counts it: its start date, else its version date; None in a corpus
     without effective dates."""
     return (v["effective_from"] or v["version_date"]) if work["has_effective_dates"] else None
+
+
+def _cite_as(language: str, title: str, version_date: dt.date, path: str, pin: list[str] | None = None) -> str:
+    """A provision as a reader writes its citation, with the version's date so that the edition is unambiguous:
+    《中华人民共和国会计法》（2024-06-28）第十条第二款 in Chinese, Japanese and Korean; else Title (2024-06-28), 5.3.2.
+    A path of headings is written with › between them."""
+    where = " › ".join(path.split("/"))  # more than one part only where the path is a chain of headings
+    if language.split("-")[0] in ("zh", "ja", "ko"):
+        return f"《{title}》（{version_date.isoformat()}）{where}{''.join(pin or [])}"
+    return f"{title} ({version_date.isoformat()}), {' '.join([where, *(pin or [])])}"
 
 
 def _pinpoint(work: dict, p: dict, pin: list[str]) -> str | None:

@@ -27,6 +27,7 @@ from citata_trial.config import ConfigError, Site, load_site
 DAM4 = "DAM@2024-01-01#第四条"
 AS_OF = dt.date(2024, 6, 1)
 QUOTE = "经办人员应当将档案移交档案管理人员"
+LONG = "DAM@2024-01-01#第六条之二"  # longer than a search hit carries whole
 
 
 def returns(messages: list[ModelMessage]) -> list[ToolReturnPart]:
@@ -519,17 +520,21 @@ def test_a_forced_tool_choice_can_be_turned_off(monkeypatch, value, forced):
 
 
 def snippet_citer(read_on_retry: bool) -> FunctionModel:
-    """Search, then cite the first hit from its snippet without reading it; when sent back, read it or not."""
+    """Search, then cite the first hit from its snippet without reading it (第六条之二 of the test text is longer
+    than a hit carries whole); when sent back, read it or not."""
 
     def fn(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
         done = returns(messages)
         answered = info.output_tools[0].name
         sent_back = any(p.tool_name == answered for p in done)  # an answer came back, refused
         if not done:
-            return ModelResponse(parts=[ToolCallPart("kb_search", {"query": "档案 移交"})])
+            return ModelResponse(parts=[ToolCallPart("kb_search", {"query": "备份 介质"})])
         if sent_back and read_on_retry and done[-1].tool_name != "kb_get":
-            return ModelResponse(parts=[ToolCallPart("kb_get", {"ref": DAM4})])
-        out = {"text": "业务结束后三十日内移交。[1]", "citations": [{"ref": DAM4, "quote": QUOTE}]}
+            return ModelResponse(parts=[ToolCallPart("kb_get", {"ref": LONG})])
+        out = {
+            "text": "电子档案应当定期备份。[1]",
+            "citations": [{"ref": LONG, "quote": "电子档案应当定期备份到离线介质"}],
+        }
         return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, out)])
 
     return FunctionModel(fn, model_name="scripted")
@@ -664,3 +669,14 @@ def test_stopping_the_app_lets_running_answers_finish(settings, signed_in, trial
     assert rows[0]["status"] == ("done" if finished else "failed")
     # the waiting one never starts: it is refused as soon as the app starts stopping, not when a slot frees
     assert rows[1]["status"] == "failed" and rows[1]["error"] == "app restarted"
+
+
+def test_a_hit_with_its_whole_text_counts_as_read():
+    hits = {
+        "hits": [
+            {"citation": "A@2024-01-01#第四条", "snippet": "…", "text": "第四条 全文"},
+            {"citation": "A@2024-01-01#第五条", "snippet": "…"},  # a snippet alone is not read
+        ]
+    }
+    ret = ToolReturnPart("kb_search", hits, tool_call_id="1")
+    assert agent.read_citations([ModelRequest(parts=[ret])]) == {"A@2024-01-01#第四条"}

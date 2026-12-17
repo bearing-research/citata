@@ -138,7 +138,7 @@ def test_mcp_over_stdio(env):
             return tools, search, get, missing
 
     tools, search, get, missing = asyncio.run(go())
-    assert tools == {"kb_search", "kb_expand", "kb_get", "kb_versions", "kb_related"}
+    assert tools == {"kb_search", "kb_get", "kb_versions", "kb_related", "kb_check", "kb_contents"}
     assert not search.is_error and not get.is_error
     assert _data(search)["hits"][0]["citation"].startswith("DAM@2024-12-01#")
     assert _data(get)["citation"] == "DAM@2024-12-01#第四条"
@@ -166,7 +166,7 @@ def test_mcp_over_http(server, env):
             return tools, get
 
     tools, get = asyncio.run(go())
-    assert tools == {"kb_search", "kb_expand", "kb_get", "kb_versions", "kb_related"}
+    assert tools == {"kb_search", "kb_get", "kb_versions", "kb_related", "kb_check", "kb_contents"}
     assert not get.is_error and _data(get)["citation"] == "DAM@2024-12-01#第四条"
     with connect(env["CITATA_DSN"]) as conn:
         log = conn.execute("SELECT person FROM kb.access_log WHERE session_id = 'e2e-http'").fetchall()

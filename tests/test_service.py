@@ -1,6 +1,8 @@
 """The five tools, the quote check and loading, against the shared knowledge base (`svc`) or a fresh database."""
 
 import datetime as dt
+import hashlib
+import re
 import shutil
 import subprocess
 
@@ -10,7 +12,7 @@ import pytest
 from citata import load
 from citata import search as fts
 from citata.db import SCHEMA_DIR, connect
-from citata.service import NotFound, Service, Session
+from citata.service import MAX_CHECKS, InvalidArgument, NotFound, Service, Session, _cite_as
 
 
 @pytest.fixture
@@ -223,7 +225,15 @@ def test_related(svc):
 def test_check_quote(svc):
     s = svc()
     r = s.check_quote("DAM#第三条第二款", "遵守 保密纪律", dt.date(2025, 3, 1))
-    assert r == {"resolves": True, "citation": "DAM@2024-12-01#第三条", "quote_found": True, "in_force_on": True}
+    assert r == {
+        "resolves": True,
+        "citation": "DAM@2024-12-01#第三条",
+        "cite_as": "《示例档案管理办法》（2024-12-01）第三条第二款",
+        "text_hash": r["text_hash"],
+        "quote_found": True,
+        "in_force_on": True,
+    }
+    assert re.fullmatch(r"[0-9a-f]{64}", r["text_hash"])
     assert s.check_quote("DAM@2024-12-01#第四条", "三十日", dt.date(2026, 8, 1))["in_force_on"] is False
     assert s.check_quote("DAM#第三条", "不存在", None)["quote_found"] is False
     # A half-width form of the text's full-width one (，：；) is the same quotation; other words are not.
@@ -743,3 +753,56 @@ def test_compound_variants_stop_at_the_cap():
     # whole-word synonyms beyond the cap are all kept, with no variants added
     many = [word, *(f"同义{i}" for i in range(20))]
     assert fts._variants(many, sorted(syn, key=len, reverse=True), syn) == many
+
+
+# ----------------------------------------------------------------------------------------------- evidence for agents
+
+
+def test_provisions_come_ready_to_cite(svc):
+    """kb_get, its neighbours and search hits carry the citation as a reader writes it and the text's hash, so an
+    answer can cite exactly what was read."""
+    s = svc()
+    r = s.kb_get("DAM#第三条第二款", context=1)
+    assert r["cite_as"] == "《示例档案管理办法》（2024-12-01）第三条第二款"
+    assert r["text_hash"] == hashlib.sha256(r["text"].encode()).hexdigest()
+    assert all(n["text_hash"] == hashlib.sha256(n["text"].encode()).hexdigest() for n in r["context"])
+    hit = s.kb_search("移交 档案管理人员")["hits"][0]
+    assert hit["cite_as"].startswith("《示例档案管理办法》（2024-12-01）第")
+    got = s.kb_get(hit["citation"])
+    assert hit["text_hash"] == got["text_hash"]
+    # a short provision comes whole, so it can be quoted; the snippet is never more than a part
+    assert hit["text"] == got["text"]
+
+
+def test_a_long_provision_hit_has_no_text(svc, monkeypatch):
+    monkeypatch.setattr("citata.service.WHOLE", 10)
+    hit = svc().kb_search("移交 档案管理人员")["hits"][0]
+    assert "text" not in hit and hit["snippet"] and hit["text_hash"]
+
+
+def test_cite_as_outside_chinese():
+    assert _cite_as("en", "Code", dt.date(2025, 1, 1), "16.04.010") == "Code (2025-01-01), 16.04.010"
+    assert _cite_as("en", "Paper", dt.date(2025, 1, 1), "Method/Data") == "Paper (2025-01-01), Method › Data"
+    assert _cite_as("zh", "法", dt.date(2025, 1, 1), "第十条", ["第二款"]) == "《法》（2025-01-01）第十条第二款"
+
+
+def test_kb_check_checks_an_answer_at_once(svc):
+    s = svc(dt.date(2025, 6, 30))
+    r = s.kb_check([("DAM#第三条第二款", "遵守 保密纪律"), ("DAM#第四条", None)])
+    assert r["all_pass"] is True and r["as_of"] == "2025-06-30"
+    assert [c["ref"] for c in r["checks"]] == ["DAM#第三条第二款", "DAM#第四条"]
+    assert r["checks"][0]["citation"] == "DAM@2024-12-01#第三条" and r["checks"][0]["in_force_on"] is True
+    # one quotation not found, one reference that does not resolve, one version no longer in force: not all pass
+    assert s.kb_check([("DAM#第三条", "不存在")])["all_pass"] is False
+    bad = s.kb_check([("DAM#第九十条", "档案")])
+    assert bad["all_pass"] is False and bad["checks"][0]["resolves"] is False
+    later = svc(dt.date(2026, 8, 1)).kb_check([("DAM@2024-12-01#第四条", "三十日")])
+    assert later["checks"][0]["quote_found"] is True and later["checks"][0]["in_force_on"] is False
+    assert later["all_pass"] is False
+
+
+def test_kb_check_limits(svc):
+    with pytest.raises(InvalidArgument):
+        svc().kb_check([])
+    with pytest.raises(InvalidArgument):
+        svc().kb_check([("DAM#第一条", None)] * (MAX_CHECKS + 1))

@@ -380,7 +380,8 @@ async def _schema_check(pool) -> None:
 def app() -> FastAPI:
     pool = db.pool()
     sign_in = oidc.settings()
-    mcp = mcp_server.build_http(pool, session_from, sign_in)
+    # CITATA_MCP_EXPAND=1 offers the kb_expand prototype on /mcp too (off by default)
+    mcp = mcp_server.build_http(pool, session_from, sign_in, expand=os.environ.get("CITATA_MCP_EXPAND") == "1")
     # stateless: each MCP request stands alone, so any worker can answer it and a restart loses no session
     mcp_app = mcp.streamable_http_app(
         streamable_http_path="/mcp", stateless_http=True, json_response=True, transport_security=_mcp_security()
@@ -560,6 +561,30 @@ def app() -> FastAPI:
         """For another system checking a citation: does the reference resolve, does the quote occur in the
         provision (white space ignored), and was that version in force on a given day. A lookup, no model."""
         return svc.check_quote(ref, quote, on)
+
+    @api.post(
+        "/api/check",
+        response_model=schemas.Checks,
+        response_model_exclude_unset=True,
+        responses={401: ERRORS[401], 400: {"model": schemas.Error}},
+        tags=["check"],
+    )
+    def check_many(svc: Svc, body: schemas.QuotesToCheck):
+        """Check an answer's citations at once (kb_check): for each reference and quotation, whether the reference
+        resolves, the quotation occurs in it, and its version is in force on `as_of`."""
+        return svc.kb_check([(q.ref, q.quote) for q in body.quotes])
+
+    @api.get(
+        "/api/contents",
+        response_model=schemas.Contents,
+        response_model_exclude_unset=True,
+        responses={401: ERRORS[401]},
+        tags=["read"],
+    )
+    def contents(svc: Svc):
+        """Each corpus the caller may read with the works in force on `as_of` and their provision counts
+        (kb_contents)."""
+        return svc.contents()
 
     @api.get(
         "/api/source",

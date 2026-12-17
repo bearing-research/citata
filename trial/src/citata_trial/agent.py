@@ -102,23 +102,30 @@ def usage_dict(u: RunUsage, price: tuple[Decimal, Decimal] | None) -> dict:
 def toolset(s: Settings, person: str, as_of: dt.date) -> MCPToolset:
     """citata's MCP server for one answer, started as the tester for the question's date."""
     env = {k: os.environ[k] for k in ENV_PASSED if k in os.environ} | {"CITATA_DSN": s.kb_dsn}
-    args = ["mcp", "--person", person, "--as-of", as_of.isoformat()]
+    args = ["mcp", "--person", person, "--as-of", as_of.isoformat(), "--expand"]  # the trial tries kb_expand too
     # keep_alive=False: the subprocess ends with the answer, not whenever the transport is garbage collected
     transport = StdioTransport(s.citata_cmd, args, env=env, keep_alive=False)
     return MCPToolset(Client(transport), max_retries=2)
 
 
 def read_citations(messages: list[ModelMessage]) -> set[str]:
-    """The provisions whose whole text a kb_get call returned to the model, its context included."""
+    """The provisions whose whole text a tool returned to the model: kb_get's, its context included, and the search
+    and expansion hits that carry `text` (a short provision comes whole; a snippet alone is not read)."""
     out: set[str] = set()
     for m in messages:
         if not isinstance(m, ModelRequest):
             continue
         for part in m.parts:
-            if not isinstance(part, ToolReturnPart) or part.tool_name != "kb_get" or part.outcome in ERROR_OUTCOMES:
+            if not isinstance(part, ToolReturnPart) or part.outcome in ERROR_OUTCOMES:
                 continue
             got = _result_dict(part.content) or {}
-            for p in [got, *got.get("context", [])]:
+            if part.tool_name == "kb_get":
+                whole = [got, *got.get("context", [])]
+            elif part.tool_name in ("kb_search", "kb_expand"):
+                whole = [h for h in got.get("hits", []) if isinstance(h, dict) and isinstance(h.get("text"), str)]
+            else:
+                continue
+            for p in whole:
                 if isinstance(p, dict) and isinstance(p.get("citation"), str):
                     out.add(p["citation"])
     return out

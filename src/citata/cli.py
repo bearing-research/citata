@@ -517,6 +517,7 @@ def mcp(
     as_of: DateOpt,
     groups: Annotated[str, typer.Option(help="Comma-separated groups.")] = "",
     session: Annotated[str | None, typer.Option(help="Session id for the access log.")] = None,
+    expand: Annotated[bool, typer.Option(help="Offer the kb_expand prototype too.")] = False,
 ) -> None:
     """Run the MCP tool server on stdio."""
     from citata.mcp_server import run
@@ -524,7 +525,7 @@ def mcp(
 
     with _refusals(), connect() as conn:
         db.check_current(conn)
-    run(Session(person=person, as_of=as_of, groups=split_groups(groups), session_id=session))
+    run(Session(person=person, as_of=as_of, groups=split_groups(groups), session_id=session), expand=expand)
 
 
 @app.command()
