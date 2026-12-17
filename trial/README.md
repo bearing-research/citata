@@ -7,7 +7,7 @@ The pages are in Chinese when every corpus testers can read is Chinese, and in E
 = `auto`, the default; `zh` or `en` fixes it). Their wording is in `src/citata_trial/i18n.py`.
 
 - **问答**: the tester asks in a sentence. A model answers with citations, using citata's MCP tools
-  (`kb_search`, `kb_get`, ...). The agent loop is [Pydantic AI](https://ai.pydantic.dev)'s; the model is any
+  (`search_provisions`, `read_provision`, ...). The agent loop is [Pydantic AI](https://ai.pydantic.dev)'s; the model is any
   OpenAI-compatible endpoint. Every quotation is checked against the article by citata's quote check before it is
   shown. The tester marks each citation 引用正确 / 引用有误 and can see and open the searches the model ran. Each
   answer shows its time, model calls, tokens and cost, live while it runs (the cost from `TRIAL_MODEL_PRICE` when

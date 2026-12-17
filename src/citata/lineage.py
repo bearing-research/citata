@@ -6,7 +6,7 @@ the old 第十条 is now 第十一条, and the new 第十条 is another article.
 
 1. Same path, same wording: unchanged.
 2. Same wording under another path, where that wording occurs once in each version: moved, wording unchanged.
-   Only these and (1) are the same article for links (`kb_related`); the database query there applies the same
+   Only these and (1) are the same article for links (`list_related`); the database query there applies the same
    two rules (`TWINS_SQL`).
 3. What is left, by similar but not equal text (the share of character pairs two wordings have in common, at
    least `SIMILAR`), most similar first, the same path winning a tie: changed in place where the path is the
@@ -65,7 +65,7 @@ class Matching:
         return next((p for p in self.pairs if p.old == old_path), None)
 
     def changes(self) -> dict:
-        """The change list kb_versions reports."""
+        """The change list list_versions reports."""
         return {
             "added": self.added,
             "removed": self.removed,

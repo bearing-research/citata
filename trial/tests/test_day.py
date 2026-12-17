@@ -61,9 +61,9 @@ def answering(seen: list) -> FunctionModel:
 
     def fn(messages, info):
         seen.append(info.instructions)
-        read = [p for m in messages[-1:] for p in m.parts if getattr(p, "tool_name", "") == "kb_get"]
+        read = [p for m in messages[-1:] for p in m.parts if getattr(p, "tool_name", "") == "read_provision"]
         if not read:
-            return ModelResponse(parts=[ToolCallPart("kb_get", {"ref": "DAM#第四条"})])
+            return ModelResponse(parts=[ToolCallPart("read_provision", {"ref": "DAM#第四条"})])
         days = "十五日" if "十五日" in str(read[0].content) else "三十日"
         cited = re.search(r"DAM@[\d-]+#第四条", str(read[0].content))
         assert cited
@@ -136,8 +136,8 @@ def test_the_next_question_keeps_the_day(signed_in):
 
 def test_a_citation_of_another_days_version_is_marked(signed_in, trial_conn, grab, wait):
     def fn(messages, info):
-        if not any(getattr(p, "tool_name", "") == "kb_get" for m in messages for p in m.parts):
-            return ModelResponse(parts=[ToolCallPart("kb_get", {"ref": "DAM@2024-01-01#第四条"})])
+        if not any(getattr(p, "tool_name", "") == "read_provision" for m in messages for p in m.parts):
+            return ModelResponse(parts=[ToolCallPart("read_provision", {"ref": "DAM@2024-01-01#第四条"})])
         cite = {"ref": "DAM@2024-01-01#第四条", "quote": "业务活动结束后三十日内，经办人员应当将档案移交"}
         return ModelResponse(
             parts=[ToolCallPart(info.output_tools[0].name, {"text": "三十日 [1]", "citations": [cite]})]

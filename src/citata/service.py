@@ -2,7 +2,8 @@
 page all call these, so people and agents see the same results.
 
 A Session carries who is asking, for which agent session, and the date (`as_of`) every answer is given for. The
-caller fixes it; no tool takes a date from the agent. Each corpus has one read rule: 'all' (everyone signed in) or
+caller fixes who and which session; the MCP tools may answer one call for another day (`as_of`), as the read API
+does. Each corpus has one read rule: 'all' (everyone signed in) or
 the key of a group, and a session sees only the corpora its groups allow. Every search and every provision opened
 is written to kb.access_log.
 
@@ -32,7 +33,7 @@ RE_DOC_NUMBER = re.compile(r"第\d+号")
 MAX_CONTEXT = 5
 SNIPPET = 120
 WHOLE = 400  # a hit carries its provision's whole text (`text`) when the text is at most this many characters
-MAX_CHECKS = 50  # quotations kb_check takes in one call
+MAX_CHECKS = 50  # quotations check_quotes takes in one call
 MAX_MATCHINGS = 64
 MAX_SEEDS = 10
 MAX_TERMS = 40
@@ -55,7 +56,7 @@ SELECT w.work_id, w.cite_key, w.corpus_key, w.attrs->>'short_title' AS short, l.
   LEFT JOIN kb.versions_on(%(on)s) o ON o.work_id = w.work_id
   LEFT JOIN (SELECT DISTINCT ON (work_id) work_id, version_id, title, doc_number
                FROM kb.v_version_live ORDER BY work_id, version_date DESC) l ON l.work_id = w.work_id"""
-CHANGING = ("amends", "repeals")  # the relation kinds kb_get lists as changed_by
+CHANGING = ("amends", "repeals")  # the relation kinds read_provision lists as changed_by
 _MATCHINGS: dict[tuple, lineage.Matching] = {}  # see Service._matching
 _MATCHINGS_LOCK = threading.Lock()
 _MATCHING_NOW: dict[tuple, threading.Lock] = {}  # one lock per pairing being worked out
@@ -298,7 +299,7 @@ class Service:
         }
 
     # ----------------------------------------------------------------------------------------------- tools
-    def kb_search(
+    def search_provisions(
         self, query: str, corpus: str | None = None, filters: dict | None = None, limit: int = 10, match: str = "auto"
     ) -> dict:
         """Provisions in force on the session date. match="all": every word (or a synonym of it) must match; "any":
@@ -441,7 +442,7 @@ class Service:
             ]
         return out
 
-    def kb_expand(
+    def expand_question(
         self, seeds: list[str], question: str, limit: int = 10, terms: int = 20, exclude: list[str] | None = None
     ) -> dict:
         """From provisions the caller has judged to answer part of a question (`seeds`, citations), the words most
@@ -450,9 +451,9 @@ class Service:
         best word first. The seeds and the provisions in `exclude` (citations the caller has already seen) are left
         out. No model is involved: the caller judges, citata ranks words and searches."""
         if not seeds:
-            raise InvalidArgument("kb_expand needs at least one seed citation")
+            raise InvalidArgument("expand_question needs at least one seed citation")
         if len(seeds) > MAX_SEEDS:
-            raise InvalidArgument(f"kb_expand takes at most {MAX_SEEDS} seeds, not {len(seeds)}")
+            raise InvalidArgument(f"expand_question takes at most {MAX_SEEDS} seeds, not {len(seeds)}")
         limit = max(1, min(int(limit), MAX_LIMIT))
         terms = max(1, min(int(terms), MAX_TERMS))
         found = []  # (citation, corpus_key, provision)
@@ -513,7 +514,7 @@ class Service:
                 chosen += self._terms(cur, ck, c, found, live, question, terms * CANDIDATES)
                 searched.append(ck)
             except fts.UnknownTokenizer:
-                continue  # a tokenizer this database has no index for: nothing to expand there, as in kb_search
+                continue  # a tokenizer this database has no index for: nothing to expand there, as in search_provisions
         chosen.sort(key=lambda x: (-x[0].priority, x[0].token))
         # A term that finds nothing new (only the seed, or what the caller has seen) gives its place to the next.
         kept, lists = [], []
@@ -581,7 +582,7 @@ class Service:
         vocab |= set(q_tokens) & held_any
         n, df = fts.doc_freq(cur, ck, c["tokenizer"], self.s.as_of, sorted(vocab))
         # A token held by no provision in force but the seeds can find nothing new.
-        held = Counter(  # seeds are distinct provisions (kb_expand drops a seed given twice)
+        held = Counter(  # seeds are distinct provisions (expand_question drops a seed given twice)
             t
             for (_, p), sents in zip(mine, per_seed, strict=True)
             if p["provision_id"] in live
@@ -814,24 +815,24 @@ class Service:
             "title": r["title"],
             "heading_path": r["heading_path"],
             "snippet": _snippet(r["body"], words),
-            # a short provision whole, so that it can be quoted without a kb_get; a snippet cannot be
+            # a short provision whole, so that it can be quoted without a read_provision; a snippet cannot be
             **({"text": r["body"]} if len(r["body"]) <= WHOLE else {}),
             "text_hash": r["body_hash"],
             "effective_from": _d(r["effective_from"]),
             "effective_to": _d(r["effective_to"]),
             "newer_version_exists": r["newer_version"],
-            # when the latest version starts (as kb_get's superseded_by gives it): a hit in force on as_of can have a
+            # when the latest version starts (as read_provision's superseded_by gives it): a hit in force on as_of can have a
             # newer version that has not started yet
             "newer_version_from": _d(r["newer_from"]),
             "match": match,
             **({"rank": round(rank, 4)} if rank is not None else {}),
         }
 
-    def kb_get(self, ref: str, context: int = 0) -> dict:
+    def read_provision(self, ref: str, context: int = 0) -> dict:
         context = max(0, min(int(context), MAX_CONTEXT))
         work, v, p, pin = self.resolve(ref)
         if p is None:
-            raise NotFound(f"{ref!r} names a work or version, not a provision; use kb_versions or add a provision")
+            raise NotFound(f"{ref!r} names a work or version, not a provision; use list_versions or add a provision")
         self.log(
             "get", {"ref": ref, "citation": _citation({**work, **v, "path": p["path"]}), "as_of": _d(self.s.as_of)}
         )
@@ -909,7 +910,7 @@ class Service:
             }
         return out
 
-    def contents(self) -> dict:
+    def list_contents(self) -> dict:
         """What this session may read: each readable corpus with the works that have a version in force on `as_of`
         (for a corpus without dates, the latest published version), and how many provisions that version has."""
         self.log("contents", {})
@@ -934,7 +935,7 @@ class Service:
             )
         return {"notice": NOTICE, "as_of": _d(self.s.as_of), "corpora": corpora}
 
-    def kb_versions(self, work: str) -> dict:
+    def list_versions(self, work: str) -> dict:
         c = parse(work) or Citation(work=work.strip())
         w = self._work(Citation(work=c.work, title=c.title, strict=c.strict))
         self.log("versions", {"work": w["cite_key"]})
@@ -963,7 +964,7 @@ class Service:
             "versions": out,
         }
 
-    def kb_related(self, ref: str) -> dict:
+    def list_related(self, ref: str) -> dict:
         """Relations to and from a provision or work, and outside objects that rest on it. A link made on an
         article carries over to the same article of the work's other versions where its wording is unchanged,
         under the same path or, if the article was renumbered, under its new one (`lineage`); such an entry names,
@@ -982,7 +983,7 @@ class Service:
 
     def _changed_by(self, work: dict, v: dict, p: dict) -> list[dict]:
         """The amends and repeals relations made on this provision (or an unchanged twin of it in another version, as
-        kb_related carries them) or on its work, from another work, whose source came after this version and is in
+        list_related carries them) or on its work, from another work, whose source came after this version and is in
         force on `as_of`: a source provision's version has started by then, a source work has a version in force."""
         twins = [r["provision_id"] for r in self.conn.execute(lineage.TWINS_SQL, self._twin_args(work, v, p))]
         rows = self.conn.execute(
@@ -1015,7 +1016,7 @@ class Service:
         return out
 
     def _relations(self, work: dict, v: dict, p: dict | None) -> tuple[list[dict], list[dict]]:
-        """kb_related's relations and external links of a resolved work, version and provision (see kb_related)."""
+        """list_related's relations and external links of a resolved work, version and provision (see list_related)."""
         readable = self._readable()
         same: list[int] = []  # this provision and its unchanged twins in the work's other versions
         made_on: dict[int, str] = {}
@@ -1091,7 +1092,7 @@ class Service:
 
     def source(self, ref: str) -> dict:
         """The original file of the version a reference resolves to, checked against its hash. Not an MCP tool:
-        agents get the text through kb_get; this is for people and systems that want the file itself."""
+        agents get the text through read_provision; this is for people and systems that want the file itself."""
         work, v, _, _ = self.resolve(ref)
         citation = f"{work['cite_key']}@{v['version_date']}"
         data = objstore.get(v["source_hash"])
@@ -1141,7 +1142,7 @@ class Service:
         self.log("check", {"ref": ref, **{k: out[k] for k in out if k not in ("citation", "cite_as")}})
         return out
 
-    def kb_check(self, quotes: list[tuple[str, str | None]]) -> dict:
+    def check_quotes(self, quotes: list[tuple[str, str | None]]) -> dict:
         """Check an answer's citations before it is given: for each (reference, quotation), whether the reference
         resolves, whether the quotation occurs in the provision (or the paragraph or item it names), as
         `check_quote` compares them, and whether the version is in force on the session date. A reference without

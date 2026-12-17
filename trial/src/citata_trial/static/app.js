@@ -59,11 +59,12 @@ if (poll) {
     const a = await r.json();
     base = a.elapsed; since = Date.now(); usage = a.usage; waiting = a.queued; show();
     poll.querySelector(".state").textContent = a.queued ? M.queued : M.running;
+    // answers stored before 17 December 2026 name the tools kb_search and kb_expand
     list.replaceChildren(...a.steps.map((s) => {
       const li = document.createElement("li");
       const n = (s.hits || []).length;
-      li.textContent = s.tool === "kb_search" ? fill(M.step_search, { q: s.query, n })
-        : s.tool === "kb_expand" ? fill(s.error ? M.step_expand_failed : M.step_expand, { r: (s.seeds || []).join(M.sep), n })
+      li.textContent = ["search_provisions", "kb_search"].includes(s.tool) ? fill(M.step_search, { q: s.query, n })
+        : ["expand_question", "kb_expand"].includes(s.tool) ? fill(s.error ? M.step_expand_failed : M.step_expand, { r: (s.seeds || []).join(M.sep), n })
         : fill(M.step_read, { r: s.ref || s.tool }) + (s.error ? M.step_none : "");
       return li;
     }));

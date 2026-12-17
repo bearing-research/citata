@@ -46,7 +46,7 @@ class Hit(BaseModel):
     )
     match: str = Field(
         description="'citation' when the query named this provision, 'name' when it held a name the provision is "
-        "known by, 'title' when it named this provision's work, 'full_text' when the index found it, 'expansion' or 'reference' when kb_expand found it"
+        "known by, 'title' when it named this provision's work, 'full_text' when the index found it, 'expansion' or 'reference' when expand_question found it"
     )
     rank: float | None = None
     names: list[str] | None = Field(None, description="With match 'name': the names the query matched")
@@ -264,7 +264,7 @@ class Check(BaseModel):
 
 
 class QuoteToCheck(BaseModel):
-    ref: str = Field(min_length=1, description="A citation, in any form kb_get takes")
+    ref: str = Field(min_length=1, description="A citation, in any form read_provision takes")
     quote: str | None = Field(None, description="Words quoted from it, if any")
 
 

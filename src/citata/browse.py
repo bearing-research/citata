@@ -466,7 +466,7 @@ class Browser:
                 out.append(entry)
                 continue
             try:
-                # The full-text step of kb_search, as it runs by default: every word, then every word with synonyms
+                # The full-text step of search_provisions, as it runs by default: every word, then every word with synonyms
                 # inside compound words, then any word, each only if the one before finds nothing. The provisions
                 # it puts before these (cited, or found by a name or a title) are not explained.
                 for mode, compounds in (("all", False), ("all", True), ("any", False)):

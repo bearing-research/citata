@@ -237,7 +237,7 @@ def page_search(svc: Service, query: str, corpus: str) -> HTMLResponse:
     )
     out = [form]
     if query:
-        res = svc.kb_search(query, corpus or None, None, 20)
+        res = svc.search_provisions(query, corpus or None, None, 20)
         if not res["hits"]:
             out.append(f"<p>{_t('none')}</p>")
         elif res["match_mode"] == "any":
@@ -257,7 +257,7 @@ def page_search(svc: Service, query: str, corpus: str) -> HTMLResponse:
 
 
 def page_provision(svc: Service, ref: str) -> HTMLResponse:
-    r = svc.kb_get(ref, 1)
+    r = svc.read_provision(ref, 1)
     v = r["version"]
     back = "/?" + urlencode({"as_of": svc.s.as_of.isoformat()})
     original = "/api/source?" + urlencode({"ref": r["citation"].split("#", 1)[0], "as_of": svc.s.as_of.isoformat()})
@@ -289,7 +289,7 @@ def page_provision(svc: Service, ref: str) -> HTMLResponse:
         for c in r["context"]:
             link = "/p?" + urlencode({"ref": c["citation"], "as_of": svc.s.as_of.isoformat()})
             parts.append(f"<p><a href='{_e(link)}' class=cite>{_e(c['citation'])}</a></p>")
-    versions = svc.kb_versions(r["work"]["cite_key"])["versions"]
+    versions = svc.list_versions(r["work"]["cite_key"])["versions"]
     parts.append(f"<h3>{_t('versions')}</h3><ul>")
     path = r["citation"].split("#", 1)[1]
     for ver in versions:
@@ -301,7 +301,7 @@ def page_provision(svc: Service, ref: str) -> HTMLResponse:
             f"{_e(ver['effective_from'])} – {_e(ver['effective_to'])}</li>"
         )
     parts.append("</ul>")
-    rel = svc.kb_related(r["citation"])
+    rel = svc.list_related(r["citation"])
     if rel["relations"] or rel["external_links"]:
         parts.append(f"<h3>{_t('related')}</h3><ul>")
         for x in rel["relations"]:
@@ -380,7 +380,7 @@ async def _schema_check(pool) -> None:
 def app() -> FastAPI:
     pool = db.pool()
     sign_in = oidc.settings()
-    # CITATA_MCP_EXPAND=1 offers the kb_expand prototype on /mcp too (off by default)
+    # CITATA_MCP_EXPAND=1 offers the expand_question prototype on /mcp too (off by default)
     mcp = mcp_server.build_http(pool, session_from, sign_in, expand=os.environ.get("CITATA_MCP_EXPAND") == "1")
     # stateless: each MCP request stands alone, so any worker can answer it and a restart loses no session
     mcp_app = mcp.streamable_http_app(
@@ -490,9 +490,9 @@ def app() -> FastAPI:
         work: Annotated[str | None, Query(description="Citation key of one work")] = None,
         limit: Annotated[int, Query(ge=1, le=50)] = 10,
     ):
-        """Full-text search over provisions in force on `as_of` (kb_search)."""
+        """Full-text search over provisions in force on `as_of` (search_provisions)."""
         filters = {k: v for k, v in (("issuer", issuer), ("doc_type", doc_type), ("work", work)) if v}
-        return svc.kb_search(q, corpus, filters, limit, match)
+        return svc.search_provisions(q, corpus, filters, limit, match)
 
     @api.get(
         "/api/expand",
@@ -509,8 +509,8 @@ def app() -> FastAPI:
         limit: Annotated[int, Query(ge=1, le=50)] = 10,
         terms: Annotated[int, Query(ge=1, le=40)] = 20,
     ):
-        """Terms from the seeds tied to the question, and the provisions in force they find (kb_expand)."""
-        return svc.kb_expand(seed, q, limit, terms, exclude)
+        """Terms from the seeds tied to the question, and the provisions in force they find (expand_question)."""
+        return svc.expand_question(seed, q, limit, terms, exclude)
 
     @api.get(
         "/api/provision",
@@ -520,8 +520,8 @@ def app() -> FastAPI:
         tags=["read"],
     )
     def provision(svc: Svc, ref: Ref, context: Annotated[int, Query(ge=0, le=5)] = 0):
-        """One provision by citation, with its version, assets, pinpoint and newer version (kb_get)."""
-        return svc.kb_get(ref, context)
+        """One provision by citation, with its version, assets, pinpoint and newer version (read_provision)."""
+        return svc.read_provision(ref, context)
 
     @api.get(
         "/api/versions",
@@ -531,8 +531,8 @@ def app() -> FastAPI:
         tags=["read"],
     )
     def versions(svc: Svc, work: Annotated[str, Query(min_length=1, description="Citation key or title")]):
-        """Every published version of a work and what changed between them (kb_versions)."""
-        return svc.kb_versions(work)
+        """Every published version of a work and what changed between them (list_versions)."""
+        return svc.list_versions(work)
 
     @api.get(
         "/api/related",
@@ -542,8 +542,8 @@ def app() -> FastAPI:
         tags=["read"],
     )
     def related(svc: Svc, ref: Ref):
-        """Relations to and from a provision or work, and outside objects that rest on it (kb_related)."""
-        return svc.kb_related(ref)
+        """Relations to and from a provision or work, and outside objects that rest on it (list_related)."""
+        return svc.list_related(ref)
 
     @api.get(
         "/api/check",
@@ -570,9 +570,9 @@ def app() -> FastAPI:
         tags=["check"],
     )
     def check_many(svc: Svc, body: schemas.QuotesToCheck):
-        """Check an answer's citations at once (kb_check): for each reference and quotation, whether the reference
+        """Check an answer's citations at once (check_quotes): for each reference and quotation, whether the reference
         resolves, the quotation occurs in it, and its version is in force on `as_of`."""
-        return svc.kb_check([(q.ref, q.quote) for q in body.quotes])
+        return svc.check_quotes([(q.ref, q.quote) for q in body.quotes])
 
     @api.get(
         "/api/contents",
@@ -583,8 +583,8 @@ def app() -> FastAPI:
     )
     def contents(svc: Svc):
         """Each corpus the caller may read with the works in force on `as_of` and their provision counts
-        (kb_contents)."""
-        return svc.contents()
+        (list_contents)."""
+        return svc.list_contents()
 
     @api.get(
         "/api/source",

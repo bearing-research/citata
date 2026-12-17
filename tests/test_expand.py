@@ -1,4 +1,4 @@
-"""kb_expand: words from provisions the caller has judged useful, and the provisions those words find."""
+"""expand_question: words from provisions the caller has judged useful, and the provisions those words find."""
 
 import datetime as dt
 
@@ -50,8 +50,8 @@ def test_interleave_takes_each_list_in_turn():
 def test_expansion_finds_the_next_article(svc):
     q = "经办人员多久内要交档案"
     # Keywords from the question find the deadline (第四条), not the list that goes with the handover (第五条).
-    assert [h["citation"] for h in svc.kb_search("经办人员 档案")["hits"]] == ["DAM@2024-12-01#第四条"]
-    r = svc.kb_expand(["DAM#第四条"], q)
+    assert [h["citation"] for h in svc.search_provisions("经办人员 档案")["hits"]] == ["DAM@2024-12-01#第四条"]
+    r = svc.expand_question(["DAM#第四条"], q)
     assert r["seeds"] == ["DAM@2024-12-01#第四条"]
     cites = [h["citation"] for h in r["hits"]]
     assert "DAM@2024-12-01#第五条" in cites and "DAM@2024-12-01#第四条" not in cites
@@ -65,40 +65,40 @@ def test_expansion_finds_the_next_article(svc):
 
 
 def test_expansion_leaves_out_what_was_seen(svc):
-    r = svc.kb_expand(["DAM#第四条"], "经办人员多久内要交档案", exclude=["DAM#第五条", "DAM#第九十条"])
+    r = svc.expand_question(["DAM#第四条"], "经办人员多久内要交档案", exclude=["DAM#第五条", "DAM#第九十条"])
     assert "DAM@2024-12-01#第五条" not in [h["citation"] for h in r["hits"]]
 
 
 def test_expansion_answers_for_the_session_date(kb, service):
-    r = service(kb, dt.date(2026, 8, 1)).kb_expand(["DAM@2024-12-01#第四条"], "经办人员多久内要交档案")
+    r = service(kb, dt.date(2026, 8, 1)).expand_question(["DAM@2024-12-01#第四条"], "经办人员多久内要交档案")
     assert "DAM@2026-05-01#第五条" in [h["citation"] for h in r["hits"]]
     assert all("@2026-05-01#" in h["citation"] for h in r["hits"])
 
 
 def test_expansion_limits(svc):
-    r = svc.kb_expand(["DAM#第四条"], "经办人员多久内要交档案", limit=1, terms=2)
+    r = svc.expand_question(["DAM#第四条"], "经办人员多久内要交档案", limit=1, terms=2)
     assert len(r["hits"]) == 1 and len(r["terms"]) <= 2
 
 
 def test_expansion_on_a_stemming_configuration(svc):
-    r = svc.kb_expand(["OB2025#Methods/Sample"], "how many days")
+    r = svc.expand_question(["OB2025#Methods/Sample"], "how many days")
     assert r["seeds"] and all(t["term"] != "day" for t in r["terms"])  # "days" is stemmed to the question's "day"
 
 
 def test_expansion_errors(svc, kb, service):
     with pytest.raises(InvalidArgument):
-        svc.kb_expand([], "q")
+        svc.expand_question([], "q")
     with pytest.raises(NotFound):
-        svc.kb_expand(["DAM"], "q")  # a work, not a provision
+        svc.expand_question(["DAM"], "q")  # a work, not a provision
     with pytest.raises(InvalidArgument):
-        svc.kb_expand(["DAM#第一条"] * 11, "q")
+        svc.expand_question(["DAM#第一条"] * 11, "q")
     with pytest.raises(NotFound):
-        svc.kb_expand(["SECRET#第四条"], "q")  # a corpus this session may not read
+        svc.expand_question(["SECRET#第四条"], "q")  # a corpus this session may not read
 
 
 def test_expansion_is_logged(kb, service):
     s = service(kb, dt.date(2025, 6, 30), session_id="exp1")
-    s.kb_expand(["DAM#第四条"], "经办人员多久内要交档案")
+    s.expand_question(["DAM#第四条"], "经办人员多久内要交档案")
     row = s.conn.execute("SELECT detail FROM kb.access_log WHERE session_id = 'exp1' AND action = 'expand'").fetchone()
     assert row["detail"]["seeds"] == ["DAM@2024-12-01#第四条"]
 
@@ -144,22 +144,22 @@ def refs(law_conn, load_dam, tmp_path, service):
 
 
 def test_references_in_both_directions(refs):
-    r = refs.kb_expand(["REF#第一条"], "移交")
+    r = refs.expand_question(["REF#第一条"], "移交")
     got = {h["citation"]: h["via"]["reference"] for h in r["references"]}
     assert got == {"REF@2025-01-01#第三条": "cites", "REF@2025-01-01#第二条": "cited_by"}
     assert all(h["match"] == "reference" for h in r["references"])
 
 
 def test_references_across_works_by_title(refs):
-    r = refs.kb_expand(["REF#第四条"], "电子档案")
+    r = refs.expand_question(["REF#第四条"], "电子档案")
     assert [(h["citation"], h["via"]["reference"]) for h in r["references"]] == [("DAM@2024-12-01#第六条", "cites")]
     # and back: DAM's 第六条 is cited by REF's 第四条, which names DAM by its title
-    r = refs.kb_expand(["DAM#第六条"], "电子档案")
+    r = refs.expand_question(["DAM#第六条"], "电子档案")
     assert ("REF@2025-01-01#第四条", "cited_by") in [(h["citation"], h["via"]["reference"]) for h in r["references"]]
 
 
 def test_excluded_references_are_left_out(refs):
-    r = refs.kb_expand(["REF#第一条"], "移交", exclude=["REF#第三条"])
+    r = refs.expand_question(["REF#第一条"], "移交", exclude=["REF#第三条"])
     assert [h["citation"] for h in r["references"]] == ["REF@2025-01-01#第二条"]
 
 
@@ -175,7 +175,7 @@ def test_numbers_written_in_digits_are_followed(law_conn, load_dam, tmp_path, se
         law_conn, "law", "DIG", "示例数字办法", f, dt.date(2025, 1, 1), effective_from=dt.date(2025, 1, 1)
     )
     load.confirm(law_conn, "DIG", dt.date(2025, 1, 1), "librarian")
-    r = service(law_conn, dt.date(2025, 6, 30)).kb_expand(["DIG#第一条"], "移交")
+    r = service(law_conn, dt.date(2025, 6, 30)).expand_question(["DIG#第一条"], "移交")
     got = {h["citation"]: h["via"]["reference"] for h in r["references"]}
     assert got == {"DIG@2025-01-01#第三条": "cites", "DIG@2025-01-01#第二条": "cited_by"}
 
@@ -189,12 +189,12 @@ def test_digit_forms_and_lone_integers():
 
 def test_a_seed_with_a_pinpoint_it_lacks_is_refused(svc):
     with pytest.raises(NotFound):
-        svc.kb_expand(["DAM#第四条第九款"], "q")
-    assert svc.kb_expand(["DAM#第三条第二款"], "档案")["seeds"] == ["DAM@2024-12-01#第三条"]
+        svc.expand_question(["DAM#第四条第九款"], "q")
+    assert svc.expand_question(["DAM#第三条第二款"], "档案")["seeds"] == ["DAM@2024-12-01#第三条"]
 
 
 def test_references_are_not_repeated_among_the_hits(refs):
-    r = refs.kb_expand(["REF#第一条"], "档案")
+    r = refs.expand_question(["REF#第一条"], "档案")
     refs_ = {h["citation"] for h in r["references"]}
     assert refs_ and not refs_ & {h["citation"] for h in r["hits"]}
 
@@ -226,8 +226,8 @@ def test_a_list_of_numbers_after_a_title_names_that_work():
 
 
 def test_a_seed_given_twice_counts_once(svc):
-    once = svc.kb_expand(["DAM#第四条"], "经办人员多久内要交档案")
-    twice = svc.kb_expand(["DAM#第四条", "DAM@2024-12-01#第四条"], "经办人员多久内要交档案")
+    once = svc.expand_question(["DAM#第四条"], "经办人员多久内要交档案")
+    twice = svc.expand_question(["DAM#第四条", "DAM@2024-12-01#第四条"], "经办人员多久内要交档案")
     assert twice["seeds"] == once["seeds"] and twice["terms"] == once["terms"]
 
 
@@ -238,7 +238,7 @@ def test_a_number_after_a_title_not_held_is_not_followed(law_conn, load_dam, tmp
         law_conn, "law", "OTH", "示例他法办法", f, dt.date(2025, 1, 1), effective_from=dt.date(2025, 1, 1)
     )
     load.confirm(law_conn, "OTH", dt.date(2025, 1, 1), "librarian")
-    assert service(law_conn, dt.date(2025, 6, 30)).kb_expand(["OTH#第一条"], "甲")["references"] == []
+    assert service(law_conn, dt.date(2025, 6, 30)).expand_question(["OTH#第一条"], "甲")["references"] == []
 
 
 def test_a_title_inside_a_longer_title_is_not_taken_for_it():
@@ -272,10 +272,10 @@ def test_full_width_digits_are_followed(law_conn, load_dam, tmp_path, service):
         law_conn, "law", "WID", "示例全角办法", f, dt.date(2025, 1, 1), effective_from=dt.date(2025, 1, 1)
     )
     load.confirm(law_conn, "WID", dt.date(2025, 1, 1), "librarian")
-    r = service(law_conn, dt.date(2025, 6, 30)).kb_expand(["WID#第一条"], "清单")
+    r = service(law_conn, dt.date(2025, 6, 30)).expand_question(["WID#第一条"], "清单")
     assert [(h["citation"], h["via"]["reference"]) for h in r["references"]] == [("WID@2025-01-01#第二条", "cited_by")]
 
 
 def test_a_long_question_leaves_the_seed_terms(svc):
     q = "经办人员多久内要交档案" + "".join(chr(0x4E00 + i) for i in range(0, 6000, 2))
-    assert "移交" in [t["term"] for t in svc.kb_expand(["DAM#第四条"], q)["terms"]]
+    assert "移交" in [t["term"] for t in svc.expand_question(["DAM#第四条"], q)["terms"]]

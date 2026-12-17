@@ -132,13 +132,20 @@ def test_mcp_over_stdio(env):
         async with stdio_client(params) as (read, write), ClientSession(read, write) as session:
             await session.initialize()
             tools = {t.name for t in (await session.list_tools()).tools}
-            search = await session.call_tool("kb_search", {"query": "移交档案管理人员"})
-            get = await session.call_tool("kb_get", {"ref": "DAM#第四条"})
-            missing = await session.call_tool("kb_get", {"ref": "DAM#第九十条"})
+            search = await session.call_tool("search_provisions", {"query": "移交档案管理人员"})
+            get = await session.call_tool("read_provision", {"ref": "DAM#第四条"})
+            missing = await session.call_tool("read_provision", {"ref": "DAM#第九十条"})
             return tools, search, get, missing
 
     tools, search, get, missing = asyncio.run(go())
-    assert tools == {"kb_search", "kb_get", "kb_versions", "kb_related", "kb_check", "kb_contents"}
+    assert tools == {
+        "search_provisions",
+        "read_provision",
+        "list_versions",
+        "list_related",
+        "check_quotes",
+        "list_contents",
+    }
     assert not search.is_error and not get.is_error
     assert _data(search)["hits"][0]["citation"].startswith("DAM@2024-12-01#")
     assert _data(get)["citation"] == "DAM@2024-12-01#第四条"
@@ -162,11 +169,18 @@ def test_mcp_over_http(server, env):
         ):
             await session.initialize()
             tools = {t.name for t in (await session.list_tools()).tools}
-            get = await session.call_tool("kb_get", {"ref": "DAM#第四条"})
+            get = await session.call_tool("read_provision", {"ref": "DAM#第四条"})
             return tools, get
 
     tools, get = asyncio.run(go())
-    assert tools == {"kb_search", "kb_get", "kb_versions", "kb_related", "kb_check", "kb_contents"}
+    assert tools == {
+        "search_provisions",
+        "read_provision",
+        "list_versions",
+        "list_related",
+        "check_quotes",
+        "list_contents",
+    }
     assert not get.is_error and _data(get)["citation"] == "DAM@2024-12-01#第四条"
     with connect(env["CITATA_DSN"]) as conn:
         log = conn.execute("SELECT person FROM kb.access_log WHERE session_id = 'e2e-http'").fetchall()
