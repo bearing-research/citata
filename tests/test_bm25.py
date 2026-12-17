@@ -52,26 +52,26 @@ def test_tokenizers_offered(kb_bm25):
 
 
 def test_search_answers_for_the_session_date(svc):
-    old = svc(dt.date(2025, 6, 30)).kb_search("移交 清单")["hits"]
+    old = svc(dt.date(2025, 6, 30)).search_provisions("移交 清单")["hits"]
     assert [h["citation"] for h in old] == ["DAM@2024-12-01#第五条"]
-    new = svc(dt.date(2026, 8, 1)).kb_search("移交 清单")["hits"]
+    new = svc(dt.date(2026, 8, 1)).search_provisions("移交 清单")["hits"]
     assert [h["citation"] for h in new] == ["DAM@2026-05-01#第五条"]
-    assert svc(dt.date(2024, 6, 1)).kb_search("移交 清单")["hits"] == []
+    assert svc(dt.date(2024, 6, 1)).search_provisions("移交 清单")["hits"] == []
 
 
 def test_every_word_is_required(svc):
-    hits = svc().kb_search("开放 格式")["hits"]
+    hits = svc().search_provisions("开放 格式")["hits"]
     assert [h["citation"] for h in hits] == ["DAM@2024-12-01#第六条"]
     assert hits[0]["match"] == "full_text" and hits[0]["rank"] > 0
-    assert svc().kb_search("开放 飞机", match="all")["hits"] == []
+    assert svc().search_provisions("开放 飞机", match="all")["hits"] == []
 
 
 def test_any_word_when_every_word_finds_nothing(svc):
-    r = svc().kb_search("开放 飞机")
+    r = svc().search_provisions("开放 飞机")
     assert r["match_mode"] == "any" and "DAM@2024-12-01#第六条" in [h["citation"] for h in r["hits"]]
-    assert svc().kb_search("开放 格式")["match_mode"] == "all"
+    assert svc().search_provisions("开放 格式")["match_mode"] == "all"
     # A question typed as one run of characters: BM25 ranks the article holding its rarer bigrams first.
-    r = svc().kb_search("电子档案应该用什么格式保存？")
+    r = svc().search_provisions("电子档案应该用什么格式保存？")
     assert r["match_mode"] == "any" and r["hits"][0]["citation"] == "DAM@2024-12-01#第六条"
 
 
@@ -88,26 +88,26 @@ def test_bm25_ranks_any_word_only(kb_bm25):
 
 
 def test_filters_and_ranking(svc):
-    hits = svc().kb_search("档案", filters={"doc_type": "办法"}, limit=50)["hits"]
+    hits = svc().search_provisions("档案", filters={"doc_type": "办法"}, limit=50)["hits"]
     assert len(hits) >= 5
     ranks = [h["rank"] for h in hits]
     assert ranks == sorted(ranks, reverse=True) and all(r > 0 for r in ranks)
-    assert svc().kb_search("档案", filters={"doc_type": "规程"})["hits"] == []
+    assert svc().search_provisions("档案", filters={"doc_type": "规程"})["hits"] == []
 
 
 def test_synonyms(svc):
-    assert "DAM@2024-12-01#第六条" in [h["citation"] for h in svc().kb_search("数字档案")["hits"]]
-    r = svc().kb_search("数字档案应当 开放格式")  # a listed term inside a compound word
+    assert "DAM@2024-12-01#第六条" in [h["citation"] for h in svc().search_provisions("数字档案")["hits"]]
+    r = svc().search_provisions("数字档案应当 开放格式")  # a listed term inside a compound word
     assert r["match_mode"] == "all" and "DAM@2024-12-01#第六条" in [h["citation"] for h in r["hits"]]
 
 
 def test_numbers_match_however_written(svc):
     for q in ("三十日 移交", "30日 移交", "３０日 移交"):
-        assert [h["citation"] for h in svc().kb_search(q, match="all")["hits"]] == ["DAM@2024-12-01#第四条"], q
+        assert [h["citation"] for h in svc().search_provisions(q, match="all")["hits"]] == ["DAM@2024-12-01#第四条"], q
 
 
 def test_english_stems(svc):
-    hits = svc().kb_search("spread rising", corpus="paper")["hits"]
+    hits = svc().search_provisions("spread rising", corpus="paper")["hits"]
     assert [h["citation"] for h in hits] == ["OB2025@2025-01-01#Results"]
     assert hits[0]["rank"] > 0
 
@@ -144,7 +144,7 @@ def test_a_token_is_searched_as_it_was_counted(kb_bm25):
 
 
 def test_expansion(svc):
-    r = svc().kb_expand(["DAM#第四条"], "经办人员多久内要交档案")
+    r = svc().expand_question(["DAM#第四条"], "经办人员多久内要交档案")
     assert "DAM@2024-12-01#第五条" in [h["citation"] for h in r["hits"]]
 
 
@@ -166,7 +166,7 @@ def test_leaving_bm25_drops_the_copy(make_db, bm25, texts):
 
 def test_any_word_without_its_bm25_index(make_db, bm25, texts):
     """A corpus whose tokenizer names a BM25 index the database lacks (set by hand) is found every word as its
-    tsvector finds it; any word raises UnknownTokenizer, which kb_search skips, instead of failing in SQL."""
+    tsvector finds it; any word raises UnknownTokenizer, which search_provisions skips, instead of failing in SQL."""
     if not bm25:
         pytest.skip("needs pg_textsearch (the image in deploy/postgres)")
     dsn = make_db()
@@ -237,10 +237,10 @@ def test_chinese_word_splitters(make_db, bm25, texts, service, name):
         assert _count(conn, "kb.search_bm25") == _count(conn, "kb.search_doc") > 0
         assert "开放" in fts.query_tokens(conn.cursor(), tok, "开放格式")["tokens"]
     svc = service(dsn, dt.date(2025, 6, 30))
-    assert [h["citation"] for h in svc.kb_search("开放 格式")["hits"]] == ["DAM@2024-12-01#第六条"]
+    assert [h["citation"] for h in svc.search_provisions("开放 格式")["hits"]] == ["DAM@2024-12-01#第六条"]
     for q in ("三十日 移交", "30日 移交"):
-        assert "DAM@2024-12-01#第四条" in [h["citation"] for h in svc.kb_search(q)["hits"]], q
-    r = svc.kb_search("电子档案应该用什么格式保存？")
+        assert "DAM@2024-12-01#第四条" in [h["citation"] for h in svc.search_provisions(q)["hits"]], q
+    r = svc.search_provisions("电子档案应该用什么格式保存？")
     assert r["hits"] and r["hits"][0]["citation"] == "DAM@2024-12-01#第六条", r
 
 

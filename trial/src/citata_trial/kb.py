@@ -28,12 +28,12 @@ class KB:
 
     def search(self, person: str, as_of: dt.date, query: str, limit: int = 10) -> dict:
         with self.service(person, as_of) as svc:
-            return svc.kb_search(query, None, None, limit)
+            return svc.search_provisions(query, None, None, limit)
 
     def get(self, person: str, as_of: dt.date, ref: str) -> dict:
         """Raises NotFound when the reference does not resolve to one provision."""
         with self.service(person, as_of) as svc:
-            return svc.kb_get(ref)
+            return svc.read_provision(ref)
 
     def languages(self) -> list[str]:
         """The languages of the corpora everyone may read (no group), for choosing the app's language."""
@@ -49,7 +49,7 @@ class KB:
     def contents(self, person: str, as_of: dt.date) -> dict:
         """Each readable corpus with the documents in force on as_of."""
         with self.service(person, as_of) as svc:
-            return svc.contents()
+            return svc.list_contents()
 
     def check(self, person: str, as_of: dt.date, ref: str, quote: str | None) -> dict:
         with self.service(person, as_of) as svc:

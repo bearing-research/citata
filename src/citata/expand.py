@@ -1,4 +1,4 @@
-"""Term expansion for kb_expand: from provisions an agent has judged to answer part of a question, the words most
+"""Term expansion for expand_question: from provisions an agent has judged to answer part of a question, the words most
 likely to lead to the next provision it needs, and the provisions each of those words finds.
 
 Some questions need two provisions, and the second shares words with the first but not with the question: the

@@ -67,7 +67,7 @@ def test_optional_parts_are_left_out(client):
     r = client.get("/api/provision", params={"ref": "DAM#第一条", "as_of": "2027-01-01"}, headers=H).json()
     assert "pinpoint" not in r and "context" not in r and r["version"]["effective_to"] is None
     r = client.get("/api/check", params={"ref": "DAM#第一条"}, headers=H).json()
-    assert r == {"resolves": True, "citation": "DAM@2026-05-01#第一条"}
+    assert set(r) == {"resolves", "citation", "cite_as", "text_hash"} and r["citation"] == "DAM@2026-05-01#第一条"
 
 
 def test_openapi(client):
@@ -115,23 +115,27 @@ def test_page_escapes_the_query(client):
 
 def test_mcp_tools(kb):
     with connect(kb) as conn:
-        _mcp_tools(build(Session(person="agent-user", as_of=dt.date(2025, 6, 30), session_id="sess"), conn))
+        _mcp_tools(build(Session(person="agent-user", as_of=dt.date(2025, 6, 30), session_id="sess"), conn, True))
 
 
 def _mcp_tools(server):
     async def go():
         tools = {t.name: t for t in await server.list_tools()}
-        assert set(tools) == {"kb_search", "kb_expand", "kb_get", "kb_versions", "kb_related"}
-        assert "as_of" not in json.dumps(tools["kb_expand"].input_schema)
-        description = tools["kb_search"].description or ""
+        assert set(tools) == {
+            *{"search_provisions", "read_provision", "list_versions", "list_related", "check_quotes", "list_contents"},
+            "expand_question",
+        }
+        # every tool may ask about another day; none is required to
+        assert all("as_of" in t.input_schema["properties"] for t in tools.values())
+        assert all("as_of" not in t.input_schema.get("required", []) for t in tools.values())
+        description = tools["search_provisions"].description or ""
         assert "law (Test regulations, zh)" in description
         assert "restricted" not in description
-        assert "as_of" not in json.dumps(tools["kb_search"].input_schema)
-        assert tools["kb_search"].input_schema["properties"]["match"]["enum"] == ["auto", "all", "any"]
-        res = await server.call_tool("kb_expand", {"seeds": ["DAM#第四条"], "question": "经办人员多久内要交档案"})
+        assert tools["search_provisions"].input_schema["properties"]["match"]["enum"] == ["auto", "all", "any"]
+        res = await server.call_tool("expand_question", {"seeds": ["DAM#第四条"], "question": "经办人员多久内要交档案"})
         data = res.structured_content or json.loads(res.content[0].text)
         assert "DAM@2024-12-01#第五条" in [h["citation"] for h in data["hits"]]
-        res = await server.call_tool("kb_get", {"ref": "DAM#第六条之一"})
+        res = await server.call_tool("read_provision", {"ref": "DAM#第六条之一"})
         return res
 
     res = asyncio.run(go())
@@ -201,16 +205,23 @@ def test_mcp_over_http(client):
     who = {**H, "X-Citata-As-Of": "2025-06-30", "X-Citata-Session": "http-sess"}
     r = _rpc(client, "tools/list", {}, who)
     tools = {t["name"]: t for t in r.json()["result"]["tools"]}
-    assert set(tools) == {"kb_search", "kb_expand", "kb_get", "kb_versions", "kb_related"}
-    assert "ctx" not in json.dumps(tools["kb_get"]["inputSchema"])
+    assert set(tools) == {
+        "search_provisions",
+        "read_provision",
+        "list_versions",
+        "list_related",
+        "check_quotes",
+        "list_contents",
+    }
+    assert "ctx" not in json.dumps(tools["read_provision"]["inputSchema"])
     assert "restricted" not in json.dumps(tools)
-    res = _tool(client, "kb_get", {"ref": "DAM#第四条"}, who)
+    res = _tool(client, "read_provision", {"ref": "DAM#第四条"}, who)
     assert not res.get("isError") and res["data"]["citation"] == "DAM@2024-12-01#第四条"
-    later = _tool(client, "kb_get", {"ref": "DAM#第四条"}, {**who, "X-Citata-As-Of": "2026-08-01"})
+    later = _tool(client, "read_provision", {"ref": "DAM#第四条"}, {**who, "X-Citata-As-Of": "2026-08-01"})
     assert later["data"]["citation"] == "DAM@2026-05-01#第四条"
     # read rules hold per caller
-    assert _tool(client, "kb_get", {"ref": "SECRET#第一条"}, who)["isError"]
-    legal = _tool(client, "kb_get", {"ref": "SECRET#第一条"}, {**who, "X-Remote-Groups": "legal"})
+    assert _tool(client, "read_provision", {"ref": "SECRET#第一条"}, who)["isError"]
+    legal = _tool(client, "read_provision", {"ref": "SECRET#第一条"}, {**who, "X-Remote-Groups": "legal"})
     assert not legal.get("isError")
     with connect(client.app.state.pool.conninfo) as conn:
         log = conn.execute("SELECT person FROM kb.access_log WHERE session_id = 'http-sess'").fetchall()
@@ -218,7 +229,7 @@ def test_mcp_over_http(client):
 
 
 def test_mcp_over_http_refusals(client):
-    bad_date = _tool(client, "kb_get", {"ref": "DAM#第四条"}, {**H, "X-Citata-As-Of": "June"})
+    bad_date = _tool(client, "read_provision", {"ref": "DAM#第四条"}, {**H, "X-Citata-As-Of": "June"})
     assert bad_date["isError"] and "X-Citata-As-Of" in bad_date["content"][0]["text"]
     # another host name than the allowed ones (DNS rebinding)
     r = _rpc(client, "tools/list", {}, {**H, "Host": "evil.example"})
@@ -274,8 +285,8 @@ def test_busy_is_503(client, monkeypatch):
     monkeypatch.setattr(Service, "corpora", stuck)
     r = client.get("/api/corpora", headers=H)
     assert r.status_code == 503 and r.headers["retry-after"]
-    monkeypatch.setattr(Service, "kb_get", stuck)
-    res = _tool(client, "kb_get", {"ref": "DAM#第四条"}, H)
+    monkeypatch.setattr(Service, "read_provision", stuck)
+    res = _tool(client, "read_provision", {"ref": "DAM#第四条"}, H)
     assert res["isError"] and "busy" in res["content"][0]["text"]
 
 
@@ -294,3 +305,44 @@ def test_pool_size_setting(kb, monkeypatch):
         monkeypatch.setenv("CITATA_DB_POOL", bad)
         with pytest.raises(ValueError, match="CITATA_DB_POOL"):
             pool(kb)
+
+
+def test_mcp_without_expand(kb):
+    """expand_question is a prototype: offered only when asked for."""
+    with connect(kb) as conn:
+        server = build(Session(person="agent-user", as_of=dt.date(2025, 6, 30)), conn)
+
+        async def go():
+            return {t.name for t in await server.list_tools()}
+
+        assert "expand_question" not in asyncio.run(go())
+
+
+def test_check_and_contents_over_mcp_and_api(client):
+    who = {**H, "X-Citata-As-Of": "2025-06-30"}
+    quotes = [{"ref": "DAM#第三条第二款", "quote": "遵守 保密纪律"}, {"ref": "DAM#第四条", "quote": "不存在"}]
+    res = _tool(client, "check_quotes", {"quotes": quotes}, who)
+    assert not res.get("isError")
+    assert res["data"]["all_pass"] is False
+    assert [c["quote_found"] for c in res["data"]["checks"]] == [True, False]
+    api = client.post("/api/check", json={"quotes": quotes}, params={"as_of": "2025-06-30"}, headers=H)
+    assert api.status_code == 200 and api.json() == res["data"]
+    assert client.post("/api/check", json={"quotes": []}, headers=H).status_code == 422
+    contents = _tool(client, "list_contents", {}, who)["data"]
+    works = {w["cite_key"] for c in contents["corpora"] for w in c["works"]}
+    assert "DAM" in works and "SECRET" not in works
+    assert client.get("/api/contents", params={"as_of": "2025-06-30"}, headers=H).json() == contents
+
+
+def test_a_tool_call_can_ask_about_another_day(client):
+    """The session's date is the default; as_of on one call answers for that day, and the next call is back."""
+    who = {**H, "X-Citata-As-Of": "2025-06-30"}
+    later = _tool(client, "read_provision", {"ref": "DAM#第四条", "as_of": "2026-08-01"}, who)
+    assert later["data"]["citation"] == "DAM@2026-05-01#第四条" and later["data"]["as_of"] == "2026-08-01"
+    again = _tool(client, "read_provision", {"ref": "DAM#第四条"}, who)
+    assert again["data"]["citation"] == "DAM@2024-12-01#第四条" and again["data"]["as_of"] == "2025-06-30"
+    checked = _tool(client, "check_quotes", {"quotes": [{"ref": "DAM@2024-12-01#第四条"}], "as_of": "2026-08-01"}, who)
+    assert checked["data"]["checks"][0]["in_force_on"] is False
+    hits = _tool(client, "search_provisions", {"query": "移交 档案管理人员", "as_of": "2026-08-01"}, who)
+    assert hits["data"]["hits"][0]["citation"].startswith("DAM@2026-05-01#")
+    assert _tool(client, "list_versions", {"work": "DAM", "as_of": "not a day"}, who)["isError"]

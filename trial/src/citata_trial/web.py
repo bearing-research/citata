@@ -348,7 +348,9 @@ def create_app(settings: Settings | None = None, model: Model | None = None) -> 
 
         async def on_step(step: dict) -> None:
             await asyncio.to_thread(write, store.add_step, answer_id, step)
-            if step["tool"] == "kb_search":
+            # a search the model ran for another day is not a search for this question: kept as a step only
+            other_day = step.get("as_of") not in (None, question["as_of"].isoformat())
+            if step["tool"] == "search_provisions" and not other_day:
                 hits = [{"citation": h} for h in step.get("hits", []) if h]
                 await asyncio.to_thread(
                     write,

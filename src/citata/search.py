@@ -636,7 +636,7 @@ def matches(cur, tokenizer: str, provision_id: int, text: str) -> bool | None:
 
 
 # ----------------------------------------------------------------------------------------------- expanding
-# For kb_expand (`citata.expand`): the tokens of a text as the index cuts them, and how many provisions of a corpus
+# For expand_question (`citata.expand`): the tokens of a text as the index cuts them, and how many provisions of a corpus
 # hold each token. Read only.
 
 

@@ -27,6 +27,7 @@ from citata_trial.config import ConfigError, Site, load_site
 DAM4 = "DAM@2024-01-01#第四条"
 AS_OF = dt.date(2024, 6, 1)
 QUOTE = "经办人员应当将档案移交档案管理人员"
+LONG = "DAM@2024-01-01#第六条之二"  # longer than a search hit carries whole
 
 
 def returns(messages: list[ModelMessage]) -> list[ToolReturnPart]:
@@ -45,10 +46,10 @@ def script(quote: str = QUOTE, ref: str | None = None) -> Callable[[list[ModelMe
     def fn(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
         done = returns(messages)
         if not done:
-            return ModelResponse(parts=[ToolCallPart("kb_search", {"query": "档案 移交"})])
+            return ModelResponse(parts=[ToolCallPart("search_provisions", {"query": "档案 移交"})])
         if len(done) == 1:
             hit = as_dict(done[0].content)["hits"][0]["citation"]
-            return ModelResponse(parts=[ToolCallPart("kb_get", {"ref": hit})])
+            return ModelResponse(parts=[ToolCallPart("read_provision", {"ref": hit})])
         cited = ref or as_dict(done[-1].content)["citation"]
         out = {"text": "业务结束后三十日内移交。[1]", "citations": [{"ref": cited, "quote": quote}]}
         return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, out)])
@@ -126,8 +127,8 @@ def test_a_long_search_ends_in_an_answer(signed_in, settings, wait):
         if info.function_tools:
             if len(done) == 1:
                 hit = as_dict(done[0].content)["hits"][0]["citation"]
-                return ModelResponse(parts=[ToolCallPart("kb_get", {"ref": hit})])
-            return ModelResponse(parts=[ToolCallPart("kb_search", {"query": f"档案 移交 {len(done)}"})])
+                return ModelResponse(parts=[ToolCallPart("read_provision", {"ref": hit})])
+            return ModelResponse(parts=[ToolCallPart("search_provisions", {"query": f"档案 移交 {len(done)}"})])
         out = {"text": "业务结束后三十日内移交。[1]", "citations": [{"ref": DAM4, "quote": QUOTE}]}
         return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, out)])
 
@@ -351,9 +352,9 @@ def test_the_models_cut_searches_are_recorded(signed_in, trial_conn, wait):
     def fn(messages, info):
         done = returns(messages)
         if len(done) == 0:
-            return ModelResponse(parts=[ToolCallPart("kb_search", {"query": "档案", "limit": 1})])
+            return ModelResponse(parts=[ToolCallPart("search_provisions", {"query": "档案", "limit": 1})])
         if len(done) == 1:
-            return ModelResponse(parts=[ToolCallPart("kb_search", {"query": "档案 移交"})])
+            return ModelResponse(parts=[ToolCallPart("search_provisions", {"query": "档案 移交"})])
         # then as usual, from the second search on
         return base([m for m in messages if not any(p is done[0] for p in getattr(m, "parts", []))], info)
 
@@ -408,13 +409,13 @@ def test_a_refused_read_shows_in_the_steps(signed_in, wait):
 
     def fn(messages, info):
         if not returns(messages):
-            return ModelResponse(parts=[ToolCallPart("kb_get", {"ref": "DAM@2024-01-01#第九十九条"})])
+            return ModelResponse(parts=[ToolCallPart("read_provision", {"ref": "DAM@2024-01-01#第九十九条"})])
         return base(
             [
                 m
                 for m in messages
                 if not any(  # forget the refused read, then go on as usual
-                    isinstance(p, ToolReturnPart) and p.tool_name == "kb_get" and p.outcome == "retried"
+                    isinstance(p, ToolReturnPart) and p.tool_name == "read_provision" and p.outcome == "retried"
                     for p in getattr(m, "parts", [])
                 )
             ],
@@ -487,7 +488,9 @@ def test_a_follow_on_search_shows_in_the_steps(signed_in, missing, wait):
         done = returns(messages)
         if len(done) == 2:  # searched and read: follow on from what was read, then answer as usual
             seed = gone if missing else as_dict(done[-1].content)["citation"]
-            return ModelResponse(parts=[ToolCallPart("kb_expand", {"seeds": [seed], "question": "档案多久要移交？"})])
+            return ModelResponse(
+                parts=[ToolCallPart("expand_question", {"seeds": [seed], "question": "档案多久要移交？"})]
+            )
         if len(done) == 3:
             return base(messages[:-2], info)
         return base(messages, info)
@@ -519,17 +522,21 @@ def test_a_forced_tool_choice_can_be_turned_off(monkeypatch, value, forced):
 
 
 def snippet_citer(read_on_retry: bool) -> FunctionModel:
-    """Search, then cite the first hit from its snippet without reading it; when sent back, read it or not."""
+    """Search, then cite the first hit from its snippet without reading it (第六条之二 of the test text is longer
+    than a hit carries whole); when sent back, read it or not."""
 
     def fn(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
         done = returns(messages)
         answered = info.output_tools[0].name
         sent_back = any(p.tool_name == answered for p in done)  # an answer came back, refused
         if not done:
-            return ModelResponse(parts=[ToolCallPart("kb_search", {"query": "档案 移交"})])
-        if sent_back and read_on_retry and done[-1].tool_name != "kb_get":
-            return ModelResponse(parts=[ToolCallPart("kb_get", {"ref": DAM4})])
-        out = {"text": "业务结束后三十日内移交。[1]", "citations": [{"ref": DAM4, "quote": QUOTE}]}
+            return ModelResponse(parts=[ToolCallPart("search_provisions", {"query": "备份 介质"})])
+        if sent_back and read_on_retry and done[-1].tool_name != "read_provision":
+            return ModelResponse(parts=[ToolCallPart("read_provision", {"ref": LONG})])
+        out = {
+            "text": "电子档案应当定期备份。[1]",
+            "citations": [{"ref": LONG, "quote": "电子档案应当定期备份到离线介质"}],
+        }
         return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, out)])
 
     return FunctionModel(fn, model_name="scripted")
@@ -568,11 +575,11 @@ def test_the_read_check_runs_after_another_retry(signed_in, wait):
 
 def test_a_provision_read_as_context_counts_as_read():
     ret = ToolReturnPart(
-        "kb_get",
+        "read_provision",
         {"citation": "A@2024-01-01#第四条", "context": [{"citation": "A@2024-01-01#第五条"}, {"text": "x"}]},
         tool_call_id="1",
     )
-    other = ToolReturnPart("kb_search", {"citation": "A@2024-01-01#第六条"}, tool_call_id="2")
+    other = ToolReturnPart("search_provisions", {"citation": "A@2024-01-01#第六条"}, tool_call_id="2")
     assert agent.read_citations([ModelRequest(parts=[ret, other])]) == {"A@2024-01-01#第四条", "A@2024-01-01#第五条"}
 
 
@@ -664,3 +671,49 @@ def test_stopping_the_app_lets_running_answers_finish(settings, signed_in, trial
     assert rows[0]["status"] == ("done" if finished else "failed")
     # the waiting one never starts: it is refused as soon as the app starts stopping, not when a slot frees
     assert rows[1]["status"] == "failed" and rows[1]["error"] == "app restarted"
+
+
+def test_a_hit_with_its_whole_text_counts_as_read():
+    hits = {
+        "hits": [
+            {"citation": "A@2024-01-01#第四条", "snippet": "…", "text": "第四条 全文"},
+            {"citation": "A@2024-01-01#第五条", "snippet": "…"},  # a snippet alone is not read
+        ]
+    }
+    ret = ToolReturnPart("search_provisions", hits, tool_call_id="1")
+    assert agent.read_citations([ModelRequest(parts=[ret])]) == {"A@2024-01-01#第四条"}
+
+
+def test_a_search_for_another_day_is_a_step_not_a_query_of_the_question(signed_in, trial_conn, wait):
+    """The model may ask about another day; that search is not one for the question's day, so it is not kept as one
+    of the question's queries (which are exported for measuring search)."""
+
+    def fn(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        done = returns(messages)
+        if not done:
+            return ModelResponse(
+                parts=[ToolCallPart("search_provisions", {"query": "档案 移交", "as_of": "2021-01-01"})]
+            )
+        if len(done) == 1:
+            return ModelResponse(parts=[ToolCallPart("search_provisions", {"query": "档案 移交"})])
+        if len(done) == 2:
+            return ModelResponse(parts=[ToolCallPart("read_provision", {"ref": DAM4})])
+        out = {"text": "业务结束后三十日内移交。[1]", "citations": [{"ref": DAM4, "quote": QUOTE}]}
+        return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, out)])
+
+    c = signed_in(FunctionModel(fn, model_name="scripted"))
+    qid = ask(c)
+    assert "引文与原文一致" in wait(c, qid)
+    steps = trial_conn.execute("SELECT steps FROM trial.answer WHERE question_id = %s", (qid,)).fetchone()["steps"]
+    assert steps[0]["tool"] == "search_provisions" and steps[0]["as_of"] == "2021-01-01"
+    queries = trial_conn.execute("SELECT text FROM trial.query WHERE question_id = %s", (qid,)).fetchall()
+    assert [r["text"] for r in queries] == ["档案 移交"]  # the script's own search, for the question's day
+
+
+def test_an_expansion_reference_with_its_whole_text_counts_as_read():
+    out = {
+        "references": [{"citation": "A@2024-01-01#第四条", "text": "第四条 全文"}, {"citation": "A@2024-01-01#第九条"}],
+        "hits": [{"citation": "A@2024-01-01#第五条", "text": "第五条 全文"}],
+    }
+    ret = ToolReturnPart("expand_question", out, tool_call_id="1")
+    assert agent.read_citations([ModelRequest(parts=[ret])]) == {"A@2024-01-01#第四条", "A@2024-01-01#第五条"}

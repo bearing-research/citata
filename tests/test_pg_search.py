@@ -23,26 +23,26 @@ def test_rows_go_to_the_bm25_table(kb_pdb):
 
 
 def test_search_answers_for_the_session_date(svc):
-    old = svc(dt.date(2025, 6, 30)).kb_search("移交 清单")["hits"]
+    old = svc(dt.date(2025, 6, 30)).search_provisions("移交 清单")["hits"]
     assert [h["citation"] for h in old] == ["DAM@2024-12-01#第五条"]
-    new = svc(dt.date(2026, 8, 1)).kb_search("移交 清单")["hits"]
+    new = svc(dt.date(2026, 8, 1)).search_provisions("移交 清单")["hits"]
     assert [h["citation"] for h in new] == ["DAM@2026-05-01#第五条"]
-    assert svc(dt.date(2024, 6, 1)).kb_search("移交 清单")["hits"] == []
+    assert svc(dt.date(2024, 6, 1)).search_provisions("移交 清单")["hits"] == []
 
 
 def test_every_word_is_required(svc):
-    hits = svc().kb_search("开放 格式")["hits"]
+    hits = svc().search_provisions("开放 格式")["hits"]
     assert [h["citation"] for h in hits] == ["DAM@2024-12-01#第六条"]
     assert hits[0]["match"] == "full_text" and hits[0]["rank"] > 0
-    assert svc().kb_search("开放 飞机", match="all")["hits"] == []
+    assert svc().search_provisions("开放 飞机", match="all")["hits"] == []
 
 
 def test_any_word_when_every_word_finds_nothing(svc):
-    r = svc().kb_search("开放 飞机")
+    r = svc().search_provisions("开放 飞机")
     assert r["match_mode"] == "any" and "DAM@2024-12-01#第六条" in [h["citation"] for h in r["hits"]]
-    assert svc().kb_search("开放 格式")["match_mode"] == "all"
+    assert svc().search_provisions("开放 格式")["match_mode"] == "all"
     # A question typed as one run of characters: ParadeDB cuts it into words and BM25 ranks the article first.
-    r = svc().kb_search("电子档案应该用什么格式保存？")
+    r = svc().search_provisions("电子档案应该用什么格式保存？")
     assert r["match_mode"] == "any" and r["hits"][0]["citation"] == "DAM@2024-12-01#第六条"
 
 
@@ -77,36 +77,36 @@ def three_corpora(kb_pdb, make_db, texts) -> str:
 def test_any_word_stays_inside_the_corpus_and_the_filters(three_corpora, service):
     svc = service(three_corpora)
     # The word that matches comes last: the condition joined without brackets let it escape what stood before it.
-    r = svc.kb_search("飞机 开放", limit=50)
+    r = svc.search_provisions("飞机 开放", limit=50)
     assert r["match_mode"] == "any"
     cites = [h["citation"] for h in r["hits"]]
     assert cites and len(cites) == len(set(cites))
     assert {h["corpus"] for h in r["hits"]} == {"law", "other"}  # never the corpus this session may not read
-    one = svc.kb_search("飞机 开放", corpus="law", limit=50)
+    one = svc.search_provisions("飞机 开放", corpus="law", limit=50)
     assert one["match_mode"] == "any" and {h["corpus"] for h in one["hits"]} == {"law"}
-    kind = svc.kb_search("开放 飞机", filters={"doc_type": "规程"}, limit=50)
+    kind = svc.search_provisions("开放 飞机", filters={"doc_type": "规程"}, limit=50)
     assert kind["match_mode"] == "any" and {h["corpus"] for h in kind["hits"]} == {"other"}
-    legal = service(three_corpora, groups=["legal"]).kb_search("飞机 开放", corpus="restricted", limit=50)
+    legal = service(three_corpora, groups=["legal"]).search_provisions("飞机 开放", corpus="restricted", limit=50)
     assert {h["corpus"] for h in legal["hits"]} == {"restricted"}
 
 
 def test_synonyms(svc):
-    assert "DAM@2024-12-01#第六条" in [h["citation"] for h in svc().kb_search("数字档案")["hits"]]
+    assert "DAM@2024-12-01#第六条" in [h["citation"] for h in svc().search_provisions("数字档案")["hits"]]
     # a listed term inside a compound word (数字档案应当 -> 电子档案应当), every word required
-    r = svc().kb_search("数字档案应当 开放格式")
+    r = svc().search_provisions("数字档案应当 开放格式")
     assert r["match_mode"] == "all" and "DAM@2024-12-01#第六条" in [h["citation"] for h in r["hits"]]
 
 
 def test_filters_and_ranking(svc):
-    hits = svc().kb_search("档案", filters={"doc_type": "办法"}, limit=50)["hits"]
+    hits = svc().search_provisions("档案", filters={"doc_type": "办法"}, limit=50)["hits"]
     assert len(hits) >= 5
     ranks = [h["rank"] for h in hits]
     assert ranks == sorted(ranks, reverse=True)
-    assert svc().kb_search("档案", filters={"doc_type": "规程"})["hits"] == []
+    assert svc().search_provisions("档案", filters={"doc_type": "规程"})["hits"] == []
 
 
 def test_citation_still_found_first(svc):
-    hits = svc().kb_search("《示例档案管理办法》第3条")["hits"]
+    hits = svc().search_provisions("《示例档案管理办法》第3条")["hits"]
     assert hits[0]["citation"] == "DAM@2024-12-01#第三条" and hits[0]["match"] == "citation"
 
 
@@ -119,14 +119,14 @@ def test_tokenizers_offered(kb_pdb):
 
 
 def test_icu_field(svc):
-    hits = svc().kb_search("depth", corpus="paper_icu")["hits"]
+    hits = svc().search_provisions("depth", corpus="paper_icu")["hits"]
     assert [h["citation"] for h in hits] == ["OB_ICU@2025-01-01#Results"]
 
 
 def test_english_field_stems(svc):
-    hits = svc().kb_search("spread rising", corpus="paper_english")["hits"]
+    hits = svc().search_provisions("spread rising", corpus="paper_english")["hits"]
     assert [h["citation"] for h in hits] == ["OB_ENGLISH@2025-01-01#Results"]
-    assert svc().kb_search("spread rising", corpus="paper_icu")["hits"] == []  # icu does not stem
+    assert svc().search_provisions("spread rising", corpus="paper_icu")["hits"] == []  # icu does not stem
 
 
 def test_explaining(svc):
@@ -148,7 +148,7 @@ def test_explaining(svc):
     assert fts.matches(cur, "pdb:jieba", pid, "，") is None  # nothing to search
     out = browse.Browser(s).explain("开放 飞机", None, pid)
     (law,) = out["corpora"]
-    # No provision has both words, so it is explained as kb_search runs it: any word.
+    # No provision has both words, so it is explained as search_provisions runs it: any word.
     assert law["match_mode"] == "any" and law["target"]["position"] == 1
     assert [a["matches"] for t in law["target"]["words"] for a in t["alternatives"]] == [True, False]
     for tok in ("icu", "english"):  # the fields of other tokenizers are aliased
@@ -166,11 +166,11 @@ def test_explaining(svc):
 def test_numbers_match_however_written(svc):
     # The text says 三十日内; the index and the query are both normalised (citata.normalize).
     for q in ("三十日 移交", "30日 移交", "３０日 移交"):
-        assert [h["citation"] for h in svc().kb_search(q, match="all")["hits"]] == ["DAM@2024-12-01#第四条"], q
+        assert [h["citation"] for h in svc().search_provisions(q, match="all")["hits"]] == ["DAM@2024-12-01#第四条"], q
 
 
 def test_expansion_on_dictionary_words(svc):
-    r = svc().kb_expand(["DAM#第四条"], "经办人员多久内要交档案")
+    r = svc().expand_question(["DAM#第四条"], "经办人员多久内要交档案")
     terms = [t["term"] for t in r["terms"]]
     assert "移交" in terms and "经办" not in terms  # jieba's words; the question's own are left out
     hit = next(h for h in r["hits"] if h["citation"] == "DAM@2024-12-01#第五条")
@@ -178,7 +178,7 @@ def test_expansion_on_dictionary_words(svc):
 
 
 def test_expansion_on_an_aliased_field(svc):
-    r = svc().kb_expand(["OB_ENGLISH#Results"], "what happens to spreads")
+    r = svc().expand_question(["OB_ENGLISH#Results"], "what happens to spreads")
     assert all(t["term"] != "spread" for t in r["terms"])
 
 

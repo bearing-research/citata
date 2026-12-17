@@ -77,10 +77,10 @@
           <summary>{{ t('q.steps', n=a.steps|length) }}</summary>
           <ul class="steps">
             {% for s in a.steps %}
-              <li>{% if s.tool == 'kb_search' %}
+              <li>{% if s.tool in ('search_provisions', 'kb_search') %}
                 <span>{{ t('q.step_search', q=s.query, n=(s.hits or [])|length) }}</span>
                 <form method="post" action="/q/{{ q.question_id }}/search"><input type="hidden" name="text" value="{{ s.query }}"><button class="linkbtn">{{ t('q.open_judge') }}</button></form>
-              {% elif s.tool == 'kb_expand' %}{% set seeds = (s.seeds or [])|join(t('q.sep')) %}<span>{% if s.error %}{{ t('q.step_expand_failed', r=seeds) }}{% else %}{{ t('q.step_expand', r=seeds, n=(s.hits or [])|length) }}{% endif %}</span>
+              {% elif s.tool in ('expand_question', 'kb_expand') %}{% set seeds = (s.seeds or [])|join(t('q.sep')) %}<span>{% if s.error %}{{ t('q.step_expand_failed', r=seeds) }}{% else %}{{ t('q.step_expand', r=seeds, n=(s.hits or [])|length) }}{% endif %}</span>
               {% else %}<span>{{ t('q.step_read', r=s.ref or s.tool) }}{% if s.error %}{{ t('q.step_none') }}{% endif %}</span>{% endif %}</li>
             {% endfor %}
           </ul>

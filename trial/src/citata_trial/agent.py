@@ -55,7 +55,13 @@ ENV_PASSED = (
     "PGSSLROOTCERT",
 )
 MIN_QUOTE = 4  # characters, white space aside: a shorter "quotation" is found anywhere and proves nothing
-TOOLS = ("kb_search", "kb_expand", "kb_get", "kb_versions", "kb_related")  # the calls shown as steps
+TOOLS = (
+    "search_provisions",
+    "expand_question",
+    "read_provision",
+    "list_versions",
+    "list_related",
+)  # the calls shown as steps
 OUTPUT_RETRIES = 2  # times a refused answer is sent back to the model
 # the last model calls of an answer are kept for answering (an answer and its retries): from then on the model has no
 # knowledge-base tools and is told to answer from what it has read
@@ -102,23 +108,31 @@ def usage_dict(u: RunUsage, price: tuple[Decimal, Decimal] | None) -> dict:
 def toolset(s: Settings, person: str, as_of: dt.date) -> MCPToolset:
     """citata's MCP server for one answer, started as the tester for the question's date."""
     env = {k: os.environ[k] for k in ENV_PASSED if k in os.environ} | {"CITATA_DSN": s.kb_dsn}
-    args = ["mcp", "--person", person, "--as-of", as_of.isoformat()]
+    args = ["mcp", "--person", person, "--as-of", as_of.isoformat(), "--expand"]  # the trial tries expand_question too
     # keep_alive=False: the subprocess ends with the answer, not whenever the transport is garbage collected
     transport = StdioTransport(s.citata_cmd, args, env=env, keep_alive=False)
     return MCPToolset(Client(transport), max_retries=2)
 
 
 def read_citations(messages: list[ModelMessage]) -> set[str]:
-    """The provisions whose whole text a kb_get call returned to the model, its context included."""
+    """The provisions whose whole text a tool returned to the model: read_provision's, its context included, and the search
+    and expansion hits that carry `text` (a short provision comes whole; a snippet alone is not read)."""
     out: set[str] = set()
     for m in messages:
         if not isinstance(m, ModelRequest):
             continue
         for part in m.parts:
-            if not isinstance(part, ToolReturnPart) or part.tool_name != "kb_get" or part.outcome in ERROR_OUTCOMES:
+            if not isinstance(part, ToolReturnPart) or part.outcome in ERROR_OUTCOMES:
                 continue
             got = _result_dict(part.content) or {}
-            for p in [got, *got.get("context", [])]:
+            if part.tool_name == "read_provision":
+                whole = [got, *got.get("context", [])]
+            elif part.tool_name in ("search_provisions", "expand_question"):
+                found = [*got.get("hits", []), *got.get("references", [])]  # expand_question returns both
+                whole = [h for h in found if isinstance(h, dict) and isinstance(h.get("text"), str)]
+            else:
+                continue
+            for p in whole:
                 if isinstance(p, dict) and isinstance(p.get("citation"), str):
                     out.add(p["citation"])
     return out
@@ -181,7 +195,7 @@ async def run(
             raise ModelRetry(
                 "You cited provisions whose whole text you have not read: "
                 + ", ".join(unread)
-                + ". Read each with kb_get, then answer again, citing only what the text you read supports."
+                + ". Read each with read_provision, then answer again, citing only what the text you read supports."
             )
         return reply
 
@@ -205,9 +219,11 @@ async def run(
                     if isinstance(part, ToolCallPart) and part.tool_name in TOOLS:
                         args = part.args_as_dict()
                         step = {"tool": part.tool_name}
-                        if part.tool_name == "kb_search":
+                        if args.get("as_of"):  # the model asked about another day than the question's
+                            step["as_of"] = str(args["as_of"])
+                        if part.tool_name == "search_provisions":
                             step["query"] = str(args.get("query", ""))
-                        elif part.tool_name == "kb_expand":
+                        elif part.tool_name == "expand_question":
                             seeds = args.get("seeds")
                             seeds = [seeds] if isinstance(seeds, str) else seeds  # one seed not in a list
                             step["seeds"] = [str(x) for x in seeds] if isinstance(seeds, list) else []
@@ -226,11 +242,11 @@ async def run(
                         await on_step(step)
                         continue
                     out = _result_dict(part.content)
-                    if step["tool"] == "kb_search" and out is not None:
+                    if step["tool"] == "search_provisions" and out is not None:
                         step["hits"] = [h.get("citation") for h in out.get("hits", []) if isinstance(h, dict)]
                         step["match_mode"] = out.get("match_mode")
                         step["truncated"] = out.get("truncated")
-                    elif step["tool"] == "kb_expand" and out is not None:
+                    elif step["tool"] == "expand_question" and out is not None:
                         found = [*out.get("references", []), *out.get("hits", [])]
                         step["hits"] = [h.get("citation") for h in found if isinstance(h, dict)]
                     await on_step(step)
@@ -273,8 +289,8 @@ def unread_refs(kb: KB, person: str, as_of: dt.date, refs: list[str], read: set[
 
 def check(kb: KB, person: str, as_of: dt.date, ref: str, quote: str, read: set[str] = frozenset()) -> dict:
     """A citation as the model gave it, checked by citata: does it resolve, is the quote in the provision, and did
-    the model read the provision's whole text (kb_get) or only a search snippet, and was the version cited in force
-    on the question's day (the model can reach others: kb_get names the version that replaced the one it read)."""
+    the model read the provision's whole text (read_provision) or only a search snippet, and was the version cited in force
+    on the question's day (the model can reach others: read_provision names the version that replaced the one it read)."""
     c = kb.check(person, as_of, ref, quote)
     found = c.get("quote_found") and len("".join(quote.split())) >= MIN_QUOTE
     out = {"ref": ref, "quote": quote, "resolves": c.get("resolves", False), "quote_found": bool(found)}

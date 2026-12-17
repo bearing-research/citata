@@ -68,6 +68,7 @@ services:
       CITATA_STATEMENT_TIMEOUT: ${CITATA_STATEMENT_TIMEOUT:-30s}
       CITATA_UI_LANG: ${CITATA_UI_LANG:-en}
       CITATA_BROWSE_GROUP: ${CITATA_BROWSE_GROUP:-}
+      CITATA_MCP_EXPAND: ${CITATA_MCP_EXPAND:-}
     volumes:
       - objects:/objects:ro
 

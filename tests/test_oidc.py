@@ -49,7 +49,7 @@ def client(kb, issuer, monkeypatch, web_app):
     return web_app()
 
 
-def _call(client, token: str | None, name="kb_get", args=None, **headers):
+def _call(client, token: str | None, name="read_provision", args=None, **headers):
     body = {
         "jsonrpc": "2.0",
         "id": 1,

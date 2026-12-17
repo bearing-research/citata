@@ -101,7 +101,7 @@ def test_explain(browser):
     assert "数字档案" in page and "synonym" in page  # the word is widened by its synonym
     assert "电子 | 子档 | 档案" in page  # cjk_bigram cuts the word into overlapping pairs
     assert "ts_rank_cd" in page and "DAM@2024-12-01#第六条" in page and "every word" in page
-    # As kb_search does: any word when no provision has every word.
+    # As search_provisions does: any word when no provision has every word.
     page = browser.get("/browse/search", params={**q, "q": "电子档案 飞机"}, headers=H).text
     assert "any word (no provision has every word)" in page and "DAM@2024-12-01#第六条" in page
 
