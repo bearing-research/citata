@@ -708,3 +708,12 @@ def test_a_search_for_another_day_is_a_step_not_a_query_of_the_question(signed_i
     assert steps[0]["tool"] == "search_provisions" and steps[0]["as_of"] == "2021-01-01"
     queries = trial_conn.execute("SELECT text FROM trial.query WHERE question_id = %s", (qid,)).fetchall()
     assert [r["text"] for r in queries] == ["档案 移交"]  # the script's own search, for the question's day
+
+
+def test_an_expansion_reference_with_its_whole_text_counts_as_read():
+    out = {
+        "references": [{"citation": "A@2024-01-01#第四条", "text": "第四条 全文"}, {"citation": "A@2024-01-01#第九条"}],
+        "hits": [{"citation": "A@2024-01-01#第五条", "text": "第五条 全文"}],
+    }
+    ret = ToolReturnPart("expand_question", out, tool_call_id="1")
+    assert agent.read_citations([ModelRequest(parts=[ret])]) == {"A@2024-01-01#第四条", "A@2024-01-01#第五条"}

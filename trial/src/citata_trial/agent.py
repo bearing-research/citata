@@ -128,7 +128,8 @@ def read_citations(messages: list[ModelMessage]) -> set[str]:
             if part.tool_name == "read_provision":
                 whole = [got, *got.get("context", [])]
             elif part.tool_name in ("search_provisions", "expand_question"):
-                whole = [h for h in got.get("hits", []) if isinstance(h, dict) and isinstance(h.get("text"), str)]
+                found = [*got.get("hits", []), *got.get("references", [])]  # expand_question returns both
+                whole = [h for h in found if isinstance(h, dict) and isinstance(h.get("text"), str)]
             else:
                 continue
             for p in whole:
