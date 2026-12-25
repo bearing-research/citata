@@ -10,7 +10,8 @@ the layout:
 - header or footer lines repeated on a third of the pages or more are dropped, and page numbers: a number that is
   the outermost line of its page and counts on from another page's, or stands apart from the text;
 - a line starts a new paragraph when it is indented or centred (Chinese text indents every paragraph), when the
-  line above stopped short of the right margin, or when the gap above it is wider than the usual line spacing;
+  line above stopped short of the right margin or ended an entry of a table of contents (dot leaders and a page
+  number), or when the gap above it is wider than the usual line spacing;
   otherwise it continues the line above, joined without a space (a space only between two Latin letters or digits);
 - words are told apart by a gap of 1.5 points on pages without Chinese, Japanese or Korean text (TeX sets English
   tightly; pdfplumber's usual 3 points run its words together) and of 3 points on pages with it;
@@ -602,6 +603,9 @@ def _page_lines(page, pno: int, em: float) -> list[_Line]:
     cjk = sum(1 for c in page.chars if RE_CJK.match(c["text"]))
     latin = sum(1 for c in page.chars if "A" <= c["text"] <= "z" and c["text"].isalpha())
     tolerance = 1.5 if latin and cjk < 0.1 * (cjk + latin) else 3
+    # Digits set in a Latin font can sit a third of a character lower than the Chinese around them. pdfplumber's 3
+    # points would make a line of their own of them, and 比例达到80%以上 would lose its number to the next line.
+    same_line = max(3, 0.35 * em)
     tables = [t for t in page.find_tables() if len(t.rows) > 1 and len(t.columns) > 1]
     boxes = [t.bbox for t in tables]
     for t in tables:
@@ -616,7 +620,9 @@ def _page_lines(page, pno: int, em: float) -> list[_Line]:
                 return True
             return x0 <= (o["x0"] + o["x1"]) / 2 < x1 and top <= (o["top"] + o["bottom"]) / 2 < bottom
 
-        for ln in page.filter(inside).extract_text_lines(layout=False, strip=True, x_tolerance=tolerance):
+        for ln in page.filter(inside).extract_text_lines(
+            layout=False, strip=True, x_tolerance=tolerance, y_tolerance=same_line
+        ):
             mid = (ln["top"] + ln["bottom"]) / 2
             if any(b[1] <= mid <= b[3] and b[0] <= ln["x0"] <= b[2] for b in boxes):
                 continue
@@ -812,6 +818,7 @@ RE_HEADING_NUMBER = re.compile(
     r"^(?:(?:Appendix|APPENDIX)\s+)?(?P<num>\d{1,2}(?:\.\d{1,2})*|[A-Z](?:\.\d{1,2})*|[IVX]{1,5})\.?\s+(?P<title>[^\W\d_].*)$"
 )
 RE_TITLE_START = re.compile(r"[^\W\d_a-z]")  # a capital, or a letter of a script without case
+RE_LEADER_END = re.compile(r"(?:[.…·]\s*){4,}\d+\s*$")  # dot leaders and a page number at the end
 RE_CONTENTS_ENTRY = re.compile(r"(?:\.\s*){3,}\d*$|\s\d{1,3}$")  # dot leaders, or a page number at the end
 
 
@@ -999,6 +1006,8 @@ def _starts_paragraph(ln: _Line, prev: _Line, margins: dict, em: float, gap: flo
     if ln.x0 > left + 0.5 * em:  # indented or centred
         return True
     if prev.x1 < p_right - 1.5 * em:  # the line above stopped short: its paragraph ended
+        return True
+    if RE_LEADER_END.search(prev.text):  # an entry of a table of contents, set out to the right margin
         return True
     return (ln.page, ln.block) == (prev.page, prev.block) and ln.top - prev.bottom > 1.8 * gap
 

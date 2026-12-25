@@ -41,6 +41,7 @@ RE_FUZE = re.compile(r"^[ \t　]*附[ \t　]*则[ \t　]*$")  # an unnumbered to
 RE_TOC = re.compile(r"^[ \t　]*目[ \t　]*录[ \t　]*$")
 RE_ITEM = re.compile(rf"^[（(]({NUM})[）)]")
 RE_PIN = re.compile(rf"^第({NUM})(款|项)$")
+RE_SUBITEM = re.compile(r"^(?:\d+[.．、](?!\d)|[（(]\d+[）)])")  # 1. or （1）, under an item
 RE_ANNEX = re.compile(rf"^[ \t　]*(附件|附表|附录)[ \t　]*([{CHARS}0-9A-Z]*)[ \t　]*(?:[（(：:].{{0,60}})?$")
 RE_ANNEX_COLON = re.compile(r"^[ \t　]*附[ \t　]*[：:][ \t　]*(\S.{0,40}?)[ \t　]*$")
 RE_CJK_GAP = re.compile(r"(?<=[\u4e00-\u9fff])[ \t　]+(?=[\u4e00-\u9fff])")
@@ -93,7 +94,7 @@ def _wraps(above: str, line: str) -> bool:
     return len(above.strip()) >= WRAPPED_MIN and _short_title_line(line) and not line.strip().startswith(("（", "("))
 
 
-def _annex(line: str, next_line: str | None, prev_blank: bool):
+def annex_path(line: str, next_line: str | None, prev_blank: bool):
     """The path of an annex that starts at this line (after the last article), or None. A line with no 附 marker
     starts one only as a table's title: directly above a table, and either after a blank line or naming a table
     (…表, …表一（…）); otherwise it is the last article's own text, such as a line introducing its table."""
@@ -119,6 +120,46 @@ def _article(line: str):
     except ValueError:  # not a numeral, or one no article has (第0条): body text, which the checks then see
         return None
     return path, n, sub, m.group(1)
+
+
+def pinpoint_paragraphs(paras: list[str], parts: list[str]) -> str | None:
+    """The paragraph (款) or item (项) that `parts` names among a provision's paragraphs, its number already taken off
+    the first; None if there is none."""
+    # Paragraphs (款), each with the items (项) that follow it.
+    kuan: list[tuple[str, list[str]]] = []
+    for p in paras:
+        if RE_ITEM.match(p) and kuan:
+            kuan[-1][1].append(p)
+        elif RE_SUBITEM.match(p) and kuan and kuan[-1][1]:  # 目, the parts of the item above
+            kuan[-1][1][-1] += "\n" + p
+        else:
+            kuan.append((p, []))
+    k_index: int | None = None
+    out: str | None = None
+    for part in parts:
+        m = RE_PIN.match(part)
+        if not m:
+            return None
+        try:
+            n = cn2int(m.group(1))
+        except ValueError:  # 第万款: not a numeral
+            return None
+        kind = m.group(2)
+        if kind == "款":
+            if not 1 <= n <= len(kuan):
+                return None
+            k_index = n - 1
+            out = "\n".join([kuan[k_index][0], *kuan[k_index][1]])
+        else:
+            if k_index is None:
+                k_index = next((i for i, k in enumerate(kuan) if k[1]), None)
+                if k_index is None:
+                    return None
+            items = kuan[k_index][1]
+            if not 1 <= n <= len(items):
+                return None
+            out = items[n - 1]
+    return out
 
 
 class LegalZhProfile:
@@ -167,7 +208,7 @@ class LegalZhProfile:
             ln = lines[i]
             nxt = after.get(i)
             annex = (
-                _annex(ln, lines[nxt] if nxt is not None else None, i > 0 and _blank(lines[i - 1]))
+                annex_path(ln, lines[nxt] if nxt is not None else None, i > 0 and _blank(lines[i - 1]))
                 if i > last_article
                 else None
             )
@@ -312,36 +353,4 @@ class LegalZhProfile:
         m = RE_ARTICLE.match(paras[0] + " ")
         if m:
             paras[0] = paras[0][m.end() :].strip() if m.end() <= len(paras[0]) else ""
-        # Paragraphs (款), each with the items (项) that follow it.
-        kuan: list[tuple[str, list[str]]] = []
-        for p in paras:
-            if RE_ITEM.match(p) and kuan:
-                kuan[-1][1].append(p)
-            else:
-                kuan.append((p, []))
-        k_index: int | None = None
-        out: str | None = None
-        for part in parts:
-            m = RE_PIN.match(part)
-            if not m:
-                return None
-            try:
-                n = cn2int(m.group(1))
-            except ValueError:  # 第万款: not a numeral
-                return None
-            kind = m.group(2)
-            if kind == "款":
-                if not 1 <= n <= len(kuan):
-                    return None
-                k_index = n - 1
-                out = "\n".join([kuan[k_index][0], *kuan[k_index][1]])
-            else:
-                if k_index is None:
-                    k_index = next((i for i, k in enumerate(kuan) if k[1]), None)
-                    if k_index is None:
-                        return None
-                items = kuan[k_index][1]
-                if not 1 <= n <= len(items):
-                    return None
-                out = items[n - 1]
-        return out
+        return pinpoint_paragraphs(paras, parts)

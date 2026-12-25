@@ -53,6 +53,12 @@ Health: the app's `/healthz` answers 200 when both databases answer and 503 othe
 `https://<TRIAL_DOMAIN>/robots.txt`. Logs: `docker compose logs app`; each container's log is kept to five files of
 10 MB.
 
+The read API: another program on the same machine can read provisions by citation (`GET /api/provision`, `/api/check`)
+from the `api` service, off by default. Set `CITATA_PROXY_SECRET` in `.env` (letters and digits, `openssl rand -hex 32`),
+then `docker compose --profile api up -d api`. The program joins this project's network (`citata-trial_default`), asks
+`http://citata-api:8000` and sends the secret in `X-Citata-Proxy-Secret`, with the person in `X-Remote-User`. It has no
+port on the machine and Caddy does not serve it. After an update, `docker compose --profile api up -d --build`.
+
 Backups: the `backup` service makes, every night (`BACKUP_AT`, default 03:00 in `TRIAL_TZ`), a dump of each
 database, a tar of citata's object store (the original files) and a tar of the ingestion ledger's files in
 `trial/deploy/backups/`, and keeps the newest
