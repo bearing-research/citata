@@ -113,6 +113,18 @@ def test_pdf_paragraphs_rebuilt_from_layout():
     assert [p.path for p in r.provisions] == ["第一条", "第二条", "第三条"]
 
 
+def test_pdf_contents_entries_that_reach_the_margin_stay_apart():
+    # as in a rulebook whose sections are indented and whose next chapter starts at the margin
+    rows = [
+        (90, 505, "第一章 总 则 .......... 5"),
+        (118, 505, "第一节 基本原则 .......... 6"),
+        (90, 505, "第二章 信息披露……………… 12"),
+        (90, 505, "第三章 附 则 .......... 23"),
+    ]
+    text = paragraphs(_page(1, rows), em=14, page_width=595, page_height=842)
+    assert text.splitlines() == [t for _, _, t in rows]
+
+
 def test_pdf_short_document_of_single_line_paragraphs():
     # Most lines indented: the left margin is still the outer edge that several lines share, not the commonest one.
     rows = [(118, 400, f"第{n}条 短条文。") for n in "一二三四五六"]

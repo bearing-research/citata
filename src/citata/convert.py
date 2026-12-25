@@ -10,7 +10,8 @@ the layout:
 - header or footer lines repeated on a third of the pages or more are dropped, and page numbers: a number that is
   the outermost line of its page and counts on from another page's, or stands apart from the text;
 - a line starts a new paragraph when it is indented or centred (Chinese text indents every paragraph), when the
-  line above stopped short of the right margin, or when the gap above it is wider than the usual line spacing;
+  line above stopped short of the right margin or ended an entry of a table of contents (dot leaders and a page
+  number), or when the gap above it is wider than the usual line spacing;
   otherwise it continues the line above, joined without a space (a space only between two Latin letters or digits);
 - words are told apart by a gap of 1.5 points on pages without Chinese, Japanese or Korean text (TeX sets English
   tightly; pdfplumber's usual 3 points run its words together) and of 3 points on pages with it;
@@ -817,6 +818,7 @@ RE_HEADING_NUMBER = re.compile(
     r"^(?:(?:Appendix|APPENDIX)\s+)?(?P<num>\d{1,2}(?:\.\d{1,2})*|[A-Z](?:\.\d{1,2})*|[IVX]{1,5})\.?\s+(?P<title>[^\W\d_].*)$"
 )
 RE_TITLE_START = re.compile(r"[^\W\d_a-z]")  # a capital, or a letter of a script without case
+RE_LEADER_END = re.compile(r"(?:[.…·]\s*){4,}\d+\s*$")  # dot leaders and a page number at the end
 RE_CONTENTS_ENTRY = re.compile(r"(?:\.\s*){3,}\d*$|\s\d{1,3}$")  # dot leaders, or a page number at the end
 
 
@@ -1004,6 +1006,8 @@ def _starts_paragraph(ln: _Line, prev: _Line, margins: dict, em: float, gap: flo
     if ln.x0 > left + 0.5 * em:  # indented or centred
         return True
     if prev.x1 < p_right - 1.5 * em:  # the line above stopped short: its paragraph ended
+        return True
+    if RE_LEADER_END.search(prev.text):  # an entry of a table of contents, set out to the right margin
         return True
     return (ln.page, ln.block) == (prev.page, prev.block) and ln.top - prev.bottom > 1.8 * gap
 
