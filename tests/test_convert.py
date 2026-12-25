@@ -1,7 +1,9 @@
 """Conversion of Word and PDF originals to the text a splitter reads."""
 
 import importlib
+import re
 from collections.abc import Sequence
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -625,3 +627,47 @@ def test_pdf_dehyphenation_keeps_a_hyphen_the_text_uses():
     assert _dehyphenate([f"we re-{j}cover the value", "and re-cover it", "then recover"])[0] == "we re-cover the value"
     assert _dehyphenate([f"volatil-{j}ity is high", "volatility"])[0] == "volatility is high"
     assert _dehyphenate([f"long-{j}range"])[0] == "long-range"
+
+
+def _cjk_pdf(path: Path, runs: Sequence[tuple[float, float, str]]) -> None:
+    """A one-page PDF of (x, y, text): Chinese in a CJK font, ASCII runs in Helvetica, 14pt."""
+    ops = []
+    for x, y, text in runs:
+        shown = f"/F2 14 Tf 1 0 0 1 {x} {y} Tm ({text}) Tj" if text.isascii() else ""
+        ops.append(shown or f"/F1 14 Tf 1 0 0 1 {x} {y} Tm <{text.encode('utf-16-be').hex()}> Tj")
+    stream = "BT " + " ".join(ops) + " ET"
+    objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 4 0 R "
+        "/Resources << /Font << /F1 5 0 R /F2 7 0 R >> >> >>",
+        f"<< /Length {len(stream)} >>\nstream\n{stream}\nendstream",
+        "<< /Type /Font /Subtype /Type0 /BaseFont /STSong-Light /Encoding /UniGB-UCS2-H /DescendantFonts [6 0 R] >>",
+        "<< /Type /Font /Subtype /CIDFontType0 /BaseFont /STSong-Light /DW 1000 "
+        "/CIDSystemInfo << /Registry (Adobe) /Ordering (GB1) /Supplement 2 >> >>",
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    ]
+    out, offsets = "%PDF-1.4\n", []
+    for n, body in enumerate(objects, 1):
+        offsets.append(len(out))
+        out += f"{n} 0 obj\n{body}\nendobj\n"
+    table = "".join(f"{at:010d} 00000 n \n" for at in offsets)
+    size = len(objects) + 1
+    path.write_bytes(
+        f"{out}xref\n0 {size}\n0000000000 65535 f \n{table}trailer\n<< /Size {size} /Root 1 0 R >>\n"
+        f"startxref\n{len(out)}\n%%EOF\n".encode("ascii")
+    )
+
+
+def test_pdf_digits_set_lower_than_the_chinese_stay_in_their_line(tmp_path):
+    # as in a regulator's PDF whose digits, in a Latin font, sit about a third of a character below the Chinese
+    _cjk_pdf(
+        tmp_path / "a.pdf",
+        [
+            (118, 700, "第一条 累计质押比例达到"),
+            (286, 698.4, "80%"),
+            (314, 700, "以上的，应当披露质押用途。"),
+        ],
+    )
+    text = convert(tmp_path / "a.pdf").text
+    assert re.sub(r"[ \t]", "", text) == "第一条累计质押比例达到80%以上的，应当披露质押用途。\n"

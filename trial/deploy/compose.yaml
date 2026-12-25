@@ -57,6 +57,7 @@ services:
       CITATA_OBJECTS: /objects
       TRIAL_SITE: /etc/citata-trial/site.toml
       PGPASSWORD: ""  # the owner's, from .env: never inside the app or its tool servers
+      CITATA_PROXY_SECRET: ""  # the api service's
     volumes:
       - objects:/objects:ro
       # the prompt and wording: copy site.example.toml; compose refuses to start without it
@@ -66,6 +67,37 @@ services:
         read_only: true
         bind:
           create_host_path: false
+
+  # citata's read API for another program on this machine (the VM's Docker network only: Caddy does not serve it, and it
+  # has no port). Started by `docker compose --profile api up -d` once CITATA_PROXY_SECRET is set in .env; without it
+  # the server refuses to start. Whoever holds the secret names the person and groups, so give it to that program alone
+  api:
+    build:
+      context: ../..
+      dockerfile: trial/deploy/Dockerfile
+    profiles: [api]
+    restart: unless-stopped
+    mem_limit: ${CITATA_API_MEM:-300m}
+    logging: *logging
+    command: ["citata", "serve", "--host", "0.0.0.0", "--port", "8000"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/healthz', timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      start_period: 30s
+      retries: 3
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      CITATA_DSN: postgresql://trial_app:${TRIAL_APP_PASSWORD}@db/citata  # reads the knowledge base, writes its access log
+      CITATA_OBJECTS: /objects
+      CITATA_PROXY_SECRET: ${CITATA_PROXY_SECRET:-}
+      CITATA_DB_POOL: ${CITATA_API_DB_POOL:-4}
+    volumes:
+      - objects:/objects:ro
+    networks:
+      default: {aliases: [citata-api]}  # its name for a program of another compose project on this network
 
   # the owner's login, for what changes the databases: `citata init`, loads, confirmations, `citata-trial init`.
   # Not started by `up`: `docker compose run --rm loader citata ...`

@@ -602,6 +602,9 @@ def _page_lines(page, pno: int, em: float) -> list[_Line]:
     cjk = sum(1 for c in page.chars if RE_CJK.match(c["text"]))
     latin = sum(1 for c in page.chars if "A" <= c["text"] <= "z" and c["text"].isalpha())
     tolerance = 1.5 if latin and cjk < 0.1 * (cjk + latin) else 3
+    # Digits set in a Latin font can sit a third of a character lower than the Chinese around them. pdfplumber's 3
+    # points would make a line of their own of them, and 比例达到80%以上 would lose its number to the next line.
+    same_line = max(3, 0.35 * em)
     tables = [t for t in page.find_tables() if len(t.rows) > 1 and len(t.columns) > 1]
     boxes = [t.bbox for t in tables]
     for t in tables:
@@ -616,7 +619,9 @@ def _page_lines(page, pno: int, em: float) -> list[_Line]:
                 return True
             return x0 <= (o["x0"] + o["x1"]) / 2 < x1 and top <= (o["top"] + o["bottom"]) / 2 < bottom
 
-        for ln in page.filter(inside).extract_text_lines(layout=False, strip=True, x_tolerance=tolerance):
+        for ln in page.filter(inside).extract_text_lines(
+            layout=False, strip=True, x_tolerance=tolerance, y_tolerance=same_line
+        ):
             mid = (ln["top"] + ln["bottom"]) / 2
             if any(b[1] <= mid <= b[3] and b[0] <= ln["x0"] <= b[2] for b in boxes):
                 continue

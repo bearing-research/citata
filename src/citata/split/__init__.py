@@ -113,13 +113,15 @@ class UnknownProfile(KeyError):
 
 
 def get_profile(name: str) -> Profile:
+    from citata.split.clauses_zh import ClausesZhProfile
     from citata.split.decimal import DecimalProfile
     from citata.split.headings import HeadingsProfile
     from citata.split.legal_zh import LegalZhProfile
     from citata.split.sections import SectionsProfile
 
     profiles: dict[str, Profile] = {
-        p.name: p for p in (LegalZhProfile(), DecimalProfile(), HeadingsProfile(), SectionsProfile())
+        p.name: p
+        for p in (LegalZhProfile(), ClausesZhProfile(), DecimalProfile(), HeadingsProfile(), SectionsProfile())
     }
     if name not in profiles:
         raise UnknownProfile(f"unknown splitter profile {name!r}; known: {', '.join(sorted(profiles))}")

@@ -153,7 +153,9 @@ def corpus_add(
     title: Annotated[str, typer.Option()],
     language: Annotated[str, typer.Option(help="Language code, such as zh or en.")],
     tokenizer: Annotated[str, typer.Option(help="cjk_bigram, pg:<config>, bm25:<name> or pdb:<name>.")],
-    profile: Annotated[str, typer.Option(help="Splitter profile: legal_zh, decimal, headings or sections.")],
+    profile: Annotated[
+        str, typer.Option(help="Splitter profile: legal_zh, clauses_zh, decimal, headings or sections.")
+    ],
     read_rule: Annotated[str, typer.Option(help="Who may read it: 'all', or the key of one group.")] = "all",
     confirmation: Annotated[
         bool, typer.Option(help="Versions wait for a librarian to confirm them before they are live.")
